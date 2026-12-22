@@ -65,6 +65,12 @@ function report(trials) {
     table(
       ["All trials", ...names],
       [
+        row("Seconds in the tools per trial, median (range)", (some) =>
+          range(
+            some.map((t) => t.toolSeconds),
+            (seconds) => seconds.toFixed(1),
+          ),
+        ),
         row("Tool calls that failed", (some) => some.reduce((n, t) => n + t.errors, 0)),
         row("Tokens per trial, median (range)", (some) =>
           range(

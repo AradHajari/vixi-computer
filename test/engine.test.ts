@@ -546,11 +546,11 @@ describe("typing", () => {
     });
     const read = screen(await call("computer_observe", { app: "Notes" }));
     expect(read).toContain('A1 "Item"\n');
-    const steps = [type({ ref: "C1", text: "x\ty" }), click({ ref: "B1:D3" })];
+    const steps = [type({ ref: "C1", text: "x\ty\n" }), click({ ref: "B1:D3" })];
     expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
     expect(sent(of("run_steps"))).toEqual([
       ["click", "s7:2"],
-      ["type_text", "x\ty"],
+      ["type_text", "x\ty\n"],
       ["click", "s7:1"],
       ...Array(2).fill(["hotkey", ["shift", "right"]]),
       ...Array(2).fill(["hotkey", ["shift", "down"]]),
@@ -560,8 +560,96 @@ describe("typing", () => {
     await call("computer_act", { app: "Notes", steps: [type({ ref: "F300" })] });
     expect(sent(of("run_steps").slice(calls))).toEqual([
       ["set_value", "s7:9", "F300"],
+      ["type_text", "x\n"],
+    ]);
+  });
+
+  it("enters what it types into a cell before it goes elsewhere, and leaves the cell open for more keys", async () => {
+    const cell = (label: string, index: number) => ({
+      element_index: index,
+      role: "AXCell",
+      label,
+      frame: { x: 100 + 50 * index, y: 60, w: 50, h: 20 },
+    });
+    const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
+    const elements = [...["A1", "B1", "C1", "D1"].map(cell), box];
+    const { call, of } = world({
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", elements }),
+        run_steps: ({ steps }) =>
+          /:/.test(String((steps as Array<{ args: { value?: string } }>)[0]!.args.value))
+            ? answer({}, "set_value on the Name Box takes one cell address such as H9", {
+                isError: true,
+              })
+            : answer({ steps: [] }),
+      },
+    });
+    const formula = type({ ref: "A1", text: "=B1" });
+    const escape = { tool: "press", key: "escape" };
+    const select = { tool: "set_value", name: "Name Box", value: "A1:B1" };
+    const steps = [formula, formula, escape, formula, type({ text: "*2" }), select, type({})];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(sent(of("run_steps")).filter(([tool]) => tool !== "click")).toEqual([
+      ["type_text", "=B1\n"],
+      ["type_text", "=B1"],
+      ["press_key", "escape"],
+      ["type_text", "=B1"],
+      ["type_text", "*2\n"],
+      ["set_value", "s1:9", "A1:B1"],
+      ["hotkey", ["shift", "right"]],
       ["type_text", "x"],
     ]);
+  });
+
+  it("clicks a cell that the address field did not lead to, if it is in view", async () => {
+    const cell = {
+      element_index: 1,
+      role: "AXCell",
+      label: "B1",
+      frame: { x: 9, y: 9, w: 5, h: 5 },
+    };
+    const cells = ["C1", "D1", "E1"].map((label, i) => ({ ...cell, element_index: 2 + i, label }));
+    const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
+    const { call, of } = world({
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", elements: [cell, ...cells, box] }),
+        run_steps: ({ steps }) =>
+          (steps as Array<{ tool: string }>)[0]!.tool === "set_value"
+            ? answer({}, "set_value on Calc B1 did not complete: no focus", { isError: true })
+            : answer({ steps: [] }),
+      },
+    });
+    const go = (value: string) =>
+      call("computer_act", {
+        app: "Notes",
+        steps: [{ tool: "set_value", name: "Name Box", value }],
+      });
+    expect((await go("B1")).status).toBe("ok");
+    expect(sent(of("run_steps")).at(-1)).toEqual(["click", "s1:1"]);
+    expect((await go("Z99")).status).toBe("error");
+  });
+
+  it("finds a menu item also when the dots at its end are missing or too many", async () => {
+    const items = '"New", "Open…", "Save", "Save As…"';
+    const { call, of } = world({
+      tools: {
+        invoke_menu: ({ path }) => {
+          const name = (path as string[])[1];
+          const message = `invoke_menu: path segment 1 "${name}" was not found under "File". Items there: ${items}`;
+          return items.includes(`"${name}"`) ? answer() : answer({}, message, { isError: true });
+        },
+      },
+    });
+    const pick = (item: string) =>
+      call("computer_act", { app: "Notes", steps: [{ tool: "menu", path: ["File", item] }] });
+    for (const item of ["Save…", "save as..."]) expect((await pick(item)).status).toBe("ok");
+    expect(of("invoke_menu").map(({ path }) => (path as string[])[1])).toEqual([
+      "Save…",
+      "Save",
+      "save as...",
+      "Save As…",
+    ]);
+    expect((await pick("Print")).status).toBe("error");
   });
 
   it("confirms an address that had to be typed, before it types into the cell", async () => {
@@ -582,7 +670,7 @@ describe("typing", () => {
       ["hotkey", ["cmd", "a"]],
       ["type_text", "Z99"],
       ["press_key", "return"],
-      ["type_text", "x"],
+      ["type_text", "x\n"],
     ]);
   });
 

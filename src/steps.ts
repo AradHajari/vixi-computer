@@ -6,10 +6,12 @@ import {
   NOT_THERE,
   busyWindow,
   failureOf,
+  isAddressRefused,
   isIgnored,
   isStale,
   isUnanswered,
   isUntyped,
+  menuItems,
   needsForeground,
   notSent,
   tidy,
@@ -81,6 +83,9 @@ const opensDialog = ({ tool, args }: Step) =>
     ? Array.isArray(args.path) && /(\.\.\.|…)$/.test(String(args.path.at(-1)))
     : tool === "press" && /^(cmd|command|ctrl|control)\+(shift\+)?[ops]$/i.test(String(args.key));
 
+/** A menu item without the dots that say it opens a dialog, which are easily left out or added. */
+const plain = (item = "") => item.replace(/\s*(\.\.\.|…)$/, "").toLowerCase();
+
 const byPixel = ({ args }: Step) => args.x !== undefined || args.y !== undefined;
 const onPicture = (step: Step) => byPixel(step) || step.tool === "draw";
 const named = ({ args }: Step) => (args.ref ?? args.name ?? args.role) !== undefined;
@@ -89,8 +94,8 @@ const IS_REF = /^e\d+$/;
 const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
 const MOST_TIMES = 50;
 
-/** What one step comes down to: cells are selected from the first one on, with the keys any spreadsheet has for it. */
-function partsOf(step: Step): Step[] {
+/** Cells are selected from the first one on, with the keys any spreadsheet has for it. */
+function selecting(step: Step): Step[] {
   const cells = step.tool === "click" ? rangeOf(step.args.ref) : undefined;
   if (!cells) return [step];
   const keys = (key: string, times: number): Step[] =>
@@ -105,6 +110,29 @@ function partsOf(step: Step): Step[] {
     ...keys("shift+right", cells.right),
     ...keys("shift+down", cells.down),
   ];
+}
+
+/**
+ * What the steps come down to. Text for a cell is entered, unless more keys for that cell come next: while a formula is
+ * open, a click on another cell writes that cell's address into it.
+ */
+function partsOf(steps: ReadonlyArray<Step>): Array<{ index: number; step: Step }> {
+  let inCell = false;
+  return steps.flatMap((step, index) => {
+    const { tool, args } = step;
+    if (named(step) || byPixel(step)) {
+      inCell = ADDRESS.test(rangeOf(args.ref)?.first ?? String(args.ref));
+    }
+    const next = steps[index + 1];
+    const goesOn =
+      next !== undefined &&
+      /^(type|press)$/.test(next.tool) &&
+      !named(next) &&
+      (next.args.window_id ?? args.window_id) === args.window_id;
+    const isOpen = inCell && !goesOn && tool === "type" && /[^\t\n]$/.test(String(args.text));
+    const whole = isOpen ? { tool, args: { ...args, text: `${args.text}\n` } } : step;
+    return selecting(whole).map((part) => ({ index, step: part }));
+  });
 }
 
 /** Follows the steps from window to window: a dialog on top of the window it belongs to, and back when it closes. */
@@ -272,9 +300,7 @@ export class StepRunner {
       return done.failure;
     };
 
-    const todo = steps.flatMap((step, index) =>
-      partsOf(step).map((part) => ({ index, step: part })),
-    );
+    const todo = partsOf(steps);
     for (let at = 0; at < todo.length; at++) {
       const { index, step } = todo[at]!;
       const next = todo[at + 1];
@@ -361,7 +387,8 @@ export class StepRunner {
     field: Field | undefined,
   ): Step[] | undefined {
     if (!window) return undefined;
-    const [node] = this.desk.memory(run).find(window.windowId, args);
+    const memory = this.desk.memory(run);
+    const [node] = memory.find(window.windowId, args);
     if (tool === "set_value" && node && TAKES_TEXT.test(node.role) && isIgnored(failure)) {
       const all = this.desk.platform === "darwin" ? "cmd+a" : "ctrl+a";
       const isNameBox = this.nameBox(run, window, args.value) === node.ref;
@@ -371,6 +398,20 @@ export class StepRunner {
         { tool: "type", args: { text: String(args.value) } },
         ...(isNameBox ? [{ tool: "press", args: { key: "return" } } as const] : []),
       ];
+    }
+    if (tool === "set_value" && isAddressRefused(failure)) {
+      const isInView = memory.find(window.windowId, { ref: args.value }).length > 0;
+      return isInView || rangeOf(args.value)
+        ? selecting({ tool: "click", args: { ref: args.value } })
+        : undefined;
+    }
+    if (tool === "menu") {
+      const path = args.path as string[];
+      const { at = -1, items = [] } = menuItems(failure) ?? {};
+      const item = items.find((other) => other !== path[at] && plain(other) === plain(path[at]));
+      return item === undefined
+        ? undefined
+        : [{ tool, args: { ...args, path: path.with(at, item) } }];
     }
     const box = failure.code === NOT_THERE && this.nameBox(run, window, args.ref);
     if (box && (tool === "click" || tool === "type")) {

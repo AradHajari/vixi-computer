@@ -61,6 +61,21 @@ export const notSent = ({ code, message }: Failure): boolean =>
 /** Whether an app kept what a field had, though it said that it would take another text. */
 export const isIgnored = ({ message }: Failure): boolean => /set_value did not take/.test(message);
 
+/** Whether a sheet's address field did not lead to the cells: it takes no range, and cannot be reached from a chart. */
+export const isAddressRefused = ({ message }: Failure): boolean =>
+  /set_value on (the .* takes one cell address|Calc \S+ did not complete)/.test(message);
+
+/** What a menu has instead of the item asked for, and which part of the path that is. */
+export function menuItems({ message }: Failure): { at: number; items: string[] } | undefined {
+  const [, at, items] =
+    /path segment (\d+) .* was not found under .*? Items there: ("[^"]*"(?:, "[^"]*")*)/.exec(
+      message,
+    ) ?? [];
+  return items === undefined
+    ? undefined
+    : { at: Number(at), items: [...items.matchAll(/"([^"]*)"/g)].map(([, item]) => item!) };
+}
+
 /** Whether the keyboard was not where text is wanted, and none of it was typed. */
 export const isUntyped = ({ message }: Failure): boolean => /delivered 0 of \d/.test(message);
 

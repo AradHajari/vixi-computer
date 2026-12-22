@@ -50,6 +50,7 @@
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "bench": "node bench/run.mjs",
+    "bench:reads": "node bench/reads.mjs",
     "bench:schema": "node bench/schema.mjs",
     "build:native": "node scripts/build-native.mjs"
   },

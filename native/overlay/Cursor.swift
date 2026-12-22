@@ -5,7 +5,8 @@ import AppKit
 
 private let restInset: CGFloat = 24
 private let arrowReach: CGFloat = 18
-private let narrowWidth: CGFloat = 640
+/// Below this the label of the resting cursor would lie under the bar, so it rests above the bar.
+private let narrowWidth: CGFloat = 800
 private let barClearance: CGFloat = 60
 private let backDelay = 0.6
 private let liveHold = 0.9

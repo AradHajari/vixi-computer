@@ -49,6 +49,7 @@ function readAgy(event, result) {
   }
   if (isDone && step.tool_name === "call_mcp_tool") {
     result.calls += 1;
+    result.toolSeconds = (result.toolSeconds ?? 0) + (step.duration_seconds ?? 0);
     if (step.state === "ERROR") result.errors += 1;
   }
   if (event.result) result.answer = event.result.response;
