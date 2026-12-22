@@ -5,7 +5,8 @@
 //   node scripts/demo.mjs sheet|painting|housing --image <tart image> --share <folder> [--out demo-out] [--model <model>]
 //                         [--seconds 1800] [--gif 8]
 //
-// The image is set up with bench/vm/install.sh. Needs tart, ffmpeg and the model's CLI (`agy` or `claude`).
+// The image has LibreOffice, Krita and Blender, and is set up with bench/vm/install.sh. Needs tart, ffmpeg and the model's CLI
+// (`agy` or `claude`). What the agent made is in the output folder under "Desktop".
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -46,7 +47,7 @@ const seconds = Number(opt.seconds);
 const ffmpeg = (...args) =>
   execFileSync(process.env.FFMPEG ?? "ffmpeg", ["-v", "error", "-y", ...args]);
 
-const files = join(resolve(opt.share), "vixi-demo");
+const files = join(resolve(opt.share), vm);
 cpSync(join(root, "scripts/demo"), files, { recursive: true });
 copyFileSync(join(root, "bench/lib/mcp.mjs"), join(files, "mcp.mjs"));
 for (const program of ["scripts/demo/record", "bench/vm/user"]) {
@@ -55,7 +56,7 @@ for (const program of ["scripts/demo/record", "bench/vm/user"]) {
 }
 mkdirSync(out, { recursive: true });
 
-const demo = `${SHARE}/vixi-demo`;
+const demo = `${SHARE}/${vm}`;
 /** Seconds that the result stays in the picture. */
 const REST = 5;
 let cut;
@@ -83,12 +84,15 @@ try {
   // Counted from the end of the recording, which is now.
   const ago = (time) => (Date.now() - time) / 1000;
   cut = { from: ago(run.firstCall) + 1, length: (run.lastCall - run.firstCall) / 1000 + 1 + REST };
-  const log = await exec(vm, `sleep 3; cat ~/record.log; cp ~/demo.mov '${demo}/'`, 120);
+  const copy = `cp -R ~/demo.mov ~/Desktop '${demo}/'`;
+  const log = await exec(vm, `sleep 3; cat ~/record.log; ${copy}`, 120);
   if (log !== "recording") throw new Error(`the recording did not last: ${log}`);
-  copyFileSync(join(files, "demo.mov"), join(out, "demo.mov"));
+  for (const made of ["demo.mov", "Desktop"]) {
+    cpSync(join(files, made), join(out, made), { recursive: true });
+  }
 } finally {
   await destroy(vm);
-  rmSync(join(files, "demo.mov"), { force: true });
+  rmSync(files, { recursive: true, force: true });
 }
 
 const [mov, mp4, jpg, gif] = ["demo.mov", "demo.mp4", "demo.jpg", "demo.gif"].map((f) =>

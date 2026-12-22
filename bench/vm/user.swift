@@ -14,6 +14,14 @@ let source = CGEventSource(stateID: .hidSystemState)
 
 func front() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none" }
 
+func click(at point: CGPoint) {
+  for (type, rest) in [(CGEventType.mouseMoved, 0.15), (.leftMouseDown, 0.05), (.leftMouseUp, 0.05)] {
+    CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
+      .post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: rest)
+  }
+}
+
 @MainActor func sit(seconds: Double, pace: Double, report file: URL) {
   let app = NSApplication.shared
   app.setActivationPolicy(.regular)
@@ -24,11 +32,17 @@ func front() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifi
   let page = NSTextView(frame: window.contentLayoutRect)
   page.font = .systemFont(ofSize: 14)
   window.contentView = page
-  window.makeKeyAndOrderFront(nil)
+  window.orderFrontRegardless()
   window.makeFirstResponder(page)
-  app.activate(ignoringOtherApps: true)
-  // What happens from here on is somebody else's doing.
-  while !app.isActive { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+  // The way a person comes to the front: macOS lets no program do that by itself.
+  app.finishLaunching()
+  while !app.isActive {
+    click(at: CGPoint(x: window.frame.midX, y: NSScreen.screens[0].frame.maxY - window.frame.midY))
+    let soon = Date(timeIntervalSinceNow: 0.3)
+    while let event = app.nextEvent(matching: .any, until: soon, inMode: .default, dequeue: true) {
+      app.sendEvent(event)
+    }
+  }
 
   let start = CACurrentMediaTime()
   var (sent, away, jumps) = (0, 0.0, 0)
@@ -75,12 +89,7 @@ func front() -> String { NSWorkspace.shared.frontmostApplication?.bundleIdentifi
 
 switch args.dropFirst().first {
 case "click":
-  let at = CGPoint(x: Double(args[2])!, y: Double(args[3])!)
-  for (type, rest) in [(CGEventType.mouseMoved, 0.15), (.leftMouseDown, 0.05), (.leftMouseUp, 0.05)] {
-    CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?
-      .post(tap: .cghidEventTap)
-    Thread.sleep(forTimeInterval: rest)
-  }
+  click(at: CGPoint(x: Double(args[2])!, y: Double(args[3])!))
 case "sit":
   MainActor.assumeIsolated {
     sit(seconds: Double(args[2])!, pace: Double(args[3])!, report: URL(fileURLWithPath: args[4]))

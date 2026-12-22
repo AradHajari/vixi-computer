@@ -1,0 +1,14 @@
+The drawing of a bearing housing is open in Preview (Bearing housing.pdf): a plate with a boss, a bearing seat and bore, two sets of holes, four ribs, and the bolts that go in it.
+
+Model it in Blender, which is open with an empty scene in millimetres, exactly to the drawing:
+
+- The housing as one solid part, with every dimension on the drawing, centred on the origin with the underside of the plate at Z = 0 and the long side along X.
+- The four bolts in their counterbores.
+- Round faces that look round and flat faces that look flat, an aluminium material for the housing and a dark steel one for the bolts, both metallic.
+- A camera angle that shows the whole part off well, and a final render of it. The scene has a room for the metal to reflect already.
+
+Use Blender's own interface: no scripting, no Python console, no add-ons.
+
+Read the dimensions carefully and check your model against them before you render. Save the scene on the Desktop as "Bearing housing.blend" and the render as "Bearing housing.png", and leave the render open for me to see.
+
+I am writing something in TextEdit at the same time, so leave that window alone.
