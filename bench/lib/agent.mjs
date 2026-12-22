@@ -96,7 +96,12 @@ export function runAgent({ out, seconds, ...task }) {
       return;
     }
     events.write(`${JSON.stringify({ at: Date.now() - started, ...event })}\n`);
+    const { calls } = result;
     read(event, result);
+    if (result.calls > calls) {
+      result.firstCall ??= Date.now();
+      result.lastCall = Date.now();
+    }
   });
   return new Promise((resolve) => {
     let timedOut = false;

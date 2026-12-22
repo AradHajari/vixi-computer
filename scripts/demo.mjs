@@ -1,6 +1,6 @@
-// Records a demo: a coding agent works in real apps through Vixi, in a fresh copy of a macOS virtual machine, from the
-// moment it gets its task until it says it is done. The video is the VM's screen as macOS records it, uncut and at its
-// original speed; the GIF is the same video, faster.
+// Records a demo: a coding agent works in real apps through Vixi, in a fresh copy of a macOS virtual machine. The video is
+// the VM's screen as macOS records it, at its original speed, from the agent's first call to its last: only the waits before
+// and after are cut. The GIF is the same video, faster.
 //
 //   node scripts/demo.mjs sheet|painting|housing --image <tart image> --share <folder> [--out demo-out] [--model <model>]
 //                         [--seconds 1800] [--gif 8]
@@ -56,6 +56,9 @@ for (const program of ["scripts/demo/record", "bench/vm/user"]) {
 mkdirSync(out, { recursive: true });
 
 const demo = `${SHARE}/vixi-demo`;
+/** Seconds that the result stays in the picture. */
+const REST = 5;
+let cut;
 await boot(opt.image, vm, resolve(opt.share));
 try {
   console.log(await exec(vm, `'${demo}/stage.sh' ${scene}`, 90));
@@ -76,11 +79,11 @@ try {
   });
   console.log(run);
   // The last frames show the result at rest.
-  const log = await exec(
-    vm,
-    `pkill -x user; sleep 4; pkill -TERM -x record; sleep 3; cat ~/record.log; cp ~/demo.mov '${demo}/'`,
-    120,
-  );
+  await exec(vm, `pkill -x user; sleep ${REST}; pkill -TERM -x record`);
+  // Counted from the end of the recording, which is now.
+  const ago = (time) => (Date.now() - time) / 1000;
+  cut = { from: ago(run.firstCall) + 1, length: (run.lastCall - run.firstCall) / 1000 + 1 + REST };
+  const log = await exec(vm, `sleep 3; cat ~/record.log; cp ~/demo.mov '${demo}/'`, 120);
   if (log !== "recording") throw new Error(`the recording did not last: ${log}`);
   copyFileSync(join(files, "demo.mov"), join(out, "demo.mov"));
 } finally {
@@ -92,19 +95,9 @@ const [mov, mp4, jpg, gif] = ["demo.mov", "demo.mp4", "demo.jpg", "demo.gif"].ma
   join(out, f),
 );
 ffmpeg(
-  ...[
-    "-i",
-    mov,
-    "-vf",
-    "fps=30,scale=1440:-2:flags=lanczos",
-    "-c:v",
-    "libx264",
-    "-preset",
-    "slow",
-    "-crf",
-    "23",
-  ],
-  ...["-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4],
+  ...["-sseof", `-${cut.from}`, "-t", String(cut.length), "-i", mov],
+  ...["-vf", "fps=30,scale=1440:-2:flags=lanczos", "-c:v", "libx264", "-preset", "slow"],
+  ...["-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4],
 );
 ffmpeg("-sseof", "-3", "-i", mp4, "-frames:v", "1", "-q:v", "3", jpg);
 const palette =
