@@ -97,8 +97,10 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
   move along. So Vixi waits for a pause of 1.5 seconds first, and as soon as you go on it finishes the step it is at, gives your
   window the keyboard back, and does the next one in your next pause.
 - **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
-  forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. If you
-  don't pause within 20 seconds the agent gets `user_active`, and hears how many of its steps ran.
+  forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. A click
+  in front goes to whatever is on the screen at that place, so Vixi makes sure that the window has come before it clicks, and the
+  step fails if it has not. If you don't pause within 20 seconds the agent gets `user_active`, and hears how many of its steps
+  ran.
 - **What you type in that moment is still yours** ([`KeyHold.swift`](../native/app/KeyHold.swift)). Vixi holds the keys back
   while the agent's window is in front, which is under a second, and sends them on in the same order when yours is there again.
   They go to your window or nowhere. After 5 seconds it holds back no more, so that nothing can leave you without a keyboard.
