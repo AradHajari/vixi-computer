@@ -55,7 +55,7 @@
     "build:native": "node scripts/build-native.mjs"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "js-tiktoken": "^1.0.21",
     "prettier": "^3.5.3",
