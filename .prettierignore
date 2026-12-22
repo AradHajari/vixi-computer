@@ -1,0 +1,7 @@
+dist/
+node_modules/
+demo-out/
+bench/results/*.json
+!bench/results/schema.json
+!bench/results/windows.json
+assets/vixi-overlay

@@ -1,0 +1,64 @@
+{
+  "name": "vixi-computer",
+  "version": "1.0.0",
+  "description": "Background, per-window computer use for coding agents over MCP, without stealing your mouse or keyboard focus.",
+  "license": "MIT",
+  "type": "module",
+  "homepage": "https://tavix.dev/computer",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AradHajari/vixi-computer.git"
+  },
+  "bugs": {
+    "url": "https://github.com/AradHajari/vixi-computer/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "computer-use",
+    "ai-agent",
+    "desktop-automation",
+    "macos",
+    "accessibility",
+    "vixi",
+    "cua-driver"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "vixi-computer": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "assets",
+    "LICENSE",
+    "NOTICE",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:overlay": "node scripts/build-overlay.mjs",
+    "build:all": "npm run build && npm run build:overlay",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "bench:schema": "node bench/schema.mjs",
+    "bench:windows": "node bench/windows.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
+    "js-tiktoken": "^1.0.21",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "vitest": "^5.1.2"
+  }
+}

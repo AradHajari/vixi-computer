@@ -1,0 +1,199 @@
+// Wire protocol between the `vixi-computer serve` daemon and its clients (`vixi-computer mcp`, UIs).
+// Transport: newline-delimited JSON over a 0600 Unix socket (or named pipe on Windows).
+
+export const PROTOCOL_VERSION = 1;
+
+export type ApprovalMode = "auto" | "ask";
+export type ConsentScope = "once" | "session" | "always" | "deny";
+export type PermissionName = "driver" | "accessibility" | "screen_recording" | "display";
+
+export interface CallerContext {
+  /** Stable id of the agent thread/session; leases, cursors and consent key on it. */
+  readonly threadId: string;
+  /** Short label painted on the synthetic agent cursor. */
+  readonly label?: string;
+  /** Skip routine per-app approval prompts (sensitive actions still ask). */
+  readonly autoApprove?: boolean;
+}
+
+export interface WindowRef {
+  readonly appId: string;
+  readonly windowId?: number;
+}
+
+export interface ComputerApp {
+  readonly appId: string;
+  readonly name: string;
+  readonly pid?: number;
+  readonly windows: ReadonlyArray<{ readonly windowId: number; readonly title: string }>;
+}
+
+export interface HealthReport {
+  readonly platform: "darwin" | "linux" | "win32";
+  readonly driverVersion?: string;
+  readonly ok: boolean;
+  readonly missing: ReadonlyArray<PermissionName>;
+  readonly actions?: ReadonlyArray<SetupAction>;
+}
+
+export interface SetupAction {
+  readonly permission: PermissionName;
+  readonly label: string;
+  /** OS deep link (x-apple.systempreferences:..., ms-settings:...) or command. */
+  readonly url?: string;
+}
+
+export type ErrorCode =
+  | "invalid"
+  | "background_unavailable"
+  | "no_visible_change"
+  | "lease_busy"
+  | "user_active"
+  | "stale_observation"
+  | "stopped"
+  | "driver_error";
+
+/** Every tool returns one of these. Agents branch on `status`. */
+export type ToolOutcome<T = unknown> =
+  | { readonly status: "ok"; readonly result: T }
+  | {
+      readonly status: "setup_required";
+      readonly device: string;
+      readonly missing: ReadonlyArray<PermissionName>;
+      readonly actions: ReadonlyArray<SetupAction>;
+    }
+  | {
+      readonly status: "consent_required";
+      readonly requestId: string;
+      readonly device: string;
+      readonly appId: string;
+      readonly appName?: string;
+      readonly windowId?: number;
+      readonly operation?: string;
+      readonly reason: ConsentReason;
+    }
+  | {
+      readonly status: "not_found";
+      readonly message: string;
+      readonly alternatives?: ReadonlyArray<{
+        readonly computer: string;
+        readonly hasApp: boolean;
+      }>;
+    }
+  | { readonly status: "blocked"; readonly message: string }
+  | { readonly status: "handoff"; readonly message: string }
+  | {
+      readonly status: "error";
+      readonly code: ErrorCode;
+      readonly message: string;
+    };
+
+export type ConsentReason =
+  "control_app" | "protected_app" | "clipboard" | "recording" | "kill_app" | "full_screen";
+
+export interface ConsentRequest {
+  readonly requestId: string;
+  readonly device: string;
+  readonly threadId: string;
+  readonly appId: string;
+  readonly appName?: string;
+  readonly windowId?: number;
+  readonly operation?: string;
+  readonly reason: ConsentReason;
+  readonly createdAt: number;
+}
+
+export interface StreamFrame {
+  readonly streamId: string;
+  readonly seq: number;
+  readonly windowId: number;
+  readonly width: number;
+  readonly height: number;
+  readonly mime: "image/jpeg" | "image/png";
+  /** base64 image bytes */
+  readonly data: string;
+  readonly cursor?: {
+    readonly x: number;
+    readonly y: number;
+    readonly label: string;
+    readonly action?: string;
+  };
+  readonly at: number;
+}
+
+/** The 8 MCP tools. Names are the wire contract for every client. */
+export const COMPUTER_TOOL_NAMES = [
+  "computer_list",
+  "computer_observe",
+  "computer_act",
+  "computer_draw",
+  "computer_app",
+  "computer_clipboard",
+  "computer_handoff",
+  "computer_session",
+] as const;
+export type ComputerToolName = (typeof COMPUTER_TOOL_NAMES)[number];
+
+/** Daemon RPC methods. Tool calls go through `tool.call`. */
+export type DaemonRequest =
+  | { readonly id: number; readonly method: "health" }
+  | {
+      readonly id: number;
+      readonly method: "tool.call";
+      readonly params: {
+        readonly name: ComputerToolName;
+        readonly args: Record<string, unknown>;
+        readonly caller: CallerContext;
+      };
+    }
+  | { readonly id: number; readonly method: "consent.list" }
+  | {
+      readonly id: number;
+      readonly method: "consent.respond";
+      readonly params: { readonly requestId: string; readonly scope: ConsentScope };
+    }
+  | {
+      readonly id: number;
+      readonly method: "stop";
+      readonly params: { readonly threadId?: string };
+    }
+  | {
+      readonly id: number;
+      readonly method: "stream.subscribe";
+      readonly params: { readonly windowId: number; readonly maxFps?: number };
+    }
+  | {
+      readonly id: number;
+      readonly method: "stream.unsubscribe";
+      readonly params: { readonly streamId: string };
+    }
+  | {
+      readonly id: number;
+      readonly method: "stream.ack";
+      readonly params: { readonly streamId: string; readonly seq: number };
+    }
+  | {
+      readonly id: number;
+      readonly method: "audit.tail";
+      readonly params: { readonly limit?: number };
+    }
+  | { readonly id: number; readonly method: "grants.list" }
+  | {
+      readonly id: number;
+      readonly method: "grants.revoke";
+      readonly params: { readonly appIds: ReadonlyArray<string> };
+    }
+  | { readonly id: number; readonly method: "shutdown" };
+
+export type DaemonResponse =
+  | { readonly id: number; readonly ok: true; readonly result: unknown }
+  | {
+      readonly id: number;
+      readonly ok: false;
+      readonly error: { readonly code: string; readonly message: string };
+    };
+
+export type DaemonEvent =
+  | { readonly event: "frame"; readonly frame: StreamFrame }
+  | { readonly event: "consent"; readonly request: ConsentRequest }
+  | { readonly event: "stream.ended"; readonly streamId: string };

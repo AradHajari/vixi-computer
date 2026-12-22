@@ -1,0 +1,9 @@
+Vixi Computer Use
+Copyright (c) 2026 Arad Hajari / Vixi
+
+This project is licensed under the MIT License (see LICENSE).
+
+Third-party components:
+- cua-driver (https://github.com/trycua/cua), MIT License.
+  Downloaded at runtime via `vixi-computer fetch-driver` with SHA-256 verification.
+  See the LICENSE and THIRD_PARTY_NOTICES.md files shipped inside the downloaded archive.
