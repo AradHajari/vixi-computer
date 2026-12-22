@@ -10,7 +10,7 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
 [![An agent builds a spreadsheet with formulas and a chart from a PDF and a photo, while someone types in TextEdit](docs/media/sheet-demo.gif)](https://tavix.dev/computer)
 
 - **Works in the background.** Clicks, keys and strokes go to the agent's window only. Your pointer, your keyboard and the
-  window you are in stay yours. An app that puts itself in front is sent back before it gets one of your keys.
+  window you are in stay yours. An app that puts itself in front is sent back at once.
 - **Shows what it does, as it does it.** The window in use has a red outline and a cursor that says what it is doing. The
   click happens when the cursor arrives, not before. It is the same cursor as in Vixi for Chrome.
 - **Stops when told.** **Take over** and **Stop** are on the window itself. For a password or a payment the agent hands you
