@@ -97,7 +97,7 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
   move along, so Vixi waits for a pause of 1.5 seconds first.
 - **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
   forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. If you
-  don't pause within ten seconds the agent gets `user_active` and nothing has happened.
+  don't pause within 20 seconds the agent gets `user_active` and nothing has happened.
 - **Your input is told apart from the agent's.** What is posted to a process does not count as yours, and what a step does in
   front is timed, so that an agent never waits for itself.
 - **System prompts only appear during `setup`.** The one thing that used to take the keyboard at first use was macOS asking for
@@ -124,6 +124,10 @@ would: the mouse moves before every press, and Shift goes down and up as a key o
 which name their fields but not the one with the keyboard. There Vixi clicks the field and then types. An app that lets macOS
 tell it when the pointer enters a part of its window, rather than reading the events, does not notice a `hover` in the
 background.
+
+A chart that is being edited in LibreOffice keeps the keyboard, and only a click beside it ends that, which would need the
+front. So before Vixi goes to a cell it presses F6 until the address box has the keyboard, enters an address there, which takes
+the keyboard to the sheet, and closes the chart with Escape.
 
 After the strokes Vixi compares the window with a picture from before. If nothing changed, the step fails with
 `no_visible_change` instead of letting the agent believe it drew something.

@@ -9,6 +9,8 @@ struct Focus {
   var password: Bool?
   /// Whether it is in that window.
   var isHere = false
+  /// Whether it is in an Open or Save dialog, which another process shows for the app.
+  var isInFileDialog = false
   /// Where typed text goes, as x, y, width and height in the window's own points: that control, or the insertion point in
   /// a text area.
   var frame: [CGFloat]?
@@ -29,6 +31,7 @@ struct Focus {
       || role.hasPrefix("AXText") && focused.isNamedAsSecret
     // Wherever it is: no password field of the app gets any text.
     if isSecret { password = true }
+    isInFileDialog = focused.fileDialog != nil
     guard let home = focused.element(kAXWindowAttribute), home.windowNumber == window,
       !Self.vague.contains(role)
     else { return }
@@ -54,6 +57,19 @@ extension AXUIElement {
     var number: CGWindowID = 0
     guard Self.numberOf?(self, &number) == .success else { return nil }
     return number
+  }
+
+  /// The process that shows the Open or Save dialog this is in. Other parts of macOS that show something in an app's window,
+  /// such as saved passwords, are none, and nobody but Apple can put a program under this path.
+  var fileDialog: pid_t? {
+    guard let windowNumber, let owner = SkyLight.pid(of: windowNumber) else { return nil }
+    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard proc_pidpath(owner, &path, UInt32(path.count)) > 0 else { return nil }
+    let program = String(cString: path)
+    let isOne =
+      program.hasPrefix("/System/Library/")
+      && program.hasSuffix("/com.apple.appkit.xpc.openAndSavePanelService")
+    return isOne ? owner : nil
   }
 
   func value<T>(_ attribute: String) -> T? {

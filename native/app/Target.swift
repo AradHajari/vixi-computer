@@ -148,22 +148,12 @@ struct Target {
     let elsewhere = PenError(code: "elsewhere", message: "the keyboard is in another process")
     if let number = focused.windowNumber, number > 0 {
       guard let owner = SkyLight.pid(of: number), owner != pid else { return self }
-      guard Self.isFileDialog(owner) else { throw elsewhere }
-      return Target(window: window, pid: owner, frame: frame)
+      guard let dialog = focused.fileDialog else { throw elsewhere }
+      return Target(window: window, pid: dialog, frame: frame)
     }
     let role: String? = app.element(kAXFocusedWindowAttribute)?.value(kAXRoleAttribute)
     if role == kAXSheetRole { throw elsewhere }
     return self
-  }
-
-  /// Other parts of macOS that show something in an app's window, such as saved passwords, get no keys. Nobody but Apple can put
-  /// a program under this path.
-  private static func isFileDialog(_ pid: pid_t) -> Bool {
-    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
-    guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
-    let program = String(cString: path)
-    return program.hasPrefix("/System/Library/")
-      && program.hasSuffix("/com.apple.appkit.xpc.openAndSavePanelService")
   }
 
   func post(_ event: CGEvent) { SkyLight.post?(pid, event) }

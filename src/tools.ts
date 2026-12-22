@@ -224,12 +224,18 @@ function range(args: Readonly<Record<string, unknown>>, key: string, min: number
 /** The keys of "cmd+shift+s", the last one of which is not a modifier. A plus sign may be one: "cmd++". */
 export const keysOf = (key: string): string[] => key.trim().split(/(?<=.)\+(?=.)/);
 
+/** Models leave out a step's tool now and then in a long list. These arguments belong to one tool only. */
+const TELLING = { strokes: "draw", points: "draw", key: "press", path: "menu" } as const;
+
+const toolFor = (args: Readonly<Record<string, unknown>>): StepTool | undefined =>
+  Object.entries(TELLING).find(([key]) => args[key] !== undefined)?.[1];
+
 /** The steps of a call. Those of a Vixi for Chrome batch have their arguments in `args`. */
 export const stepsOf = (raw: unknown): Step[] =>
-  (raw as ReadonlyArray<Record<string, unknown>>).map(({ tool, args, ...flat }) => ({
-    tool: tool as StepTool,
-    args: { ...(isObject(args) ? args : {}), ...flat },
-  }));
+  (raw as ReadonlyArray<Record<string, unknown>>).map(({ tool, args: nested, ...flat }) => {
+    const args = { ...(isObject(nested) ? nested : {}), ...flat };
+    return { tool: (tool ?? toolFor(args)) as StepTool, args };
+  });
 
 const columnOf = (letters: string) =>
   [...letters].reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0);

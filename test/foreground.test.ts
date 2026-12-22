@@ -55,6 +55,28 @@ describe("an app that only takes input in front", () => {
     ]);
   });
 
+  it("waits for the next pause when the user comes back at the last moment", async () => {
+    let looks = 0;
+    const { call, at } = user(safari, 5000, {
+      tools: { run_steps: refused },
+      engine: {
+        foreground: {
+          frontmost: async () => {
+            if (looks++ === 0) at.idle = 100;
+            return at.front;
+          },
+          wait: async (ms) => {
+            at.waited += ms;
+            at.idle += ms;
+          },
+        },
+      },
+    });
+    const outcome = await call("computer_act", { app: "Notes", steps: [click("Save")] });
+    expect(outcome).toMatchObject({ status: "ok", result: { foreground: true } });
+    expect(at.waited).toBe(1400);
+  });
+
   it("does not take its own clicks for the user's", async () => {
     let lastInput = Date.now() - 5000;
     const { call, of } = user(safari, 0, {

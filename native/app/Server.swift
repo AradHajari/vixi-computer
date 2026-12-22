@@ -14,6 +14,8 @@ private struct Request: Decodable {
   let bringForward: Window?
   let keepBack: FrontGuard.App?
   let letForward: Bool?
+  let reopen: pid_t?
+  let quit: pid_t?
 
   let windowId: CGWindowID?
   let click: Click?
@@ -82,7 +84,10 @@ final class Server {
       peer.send(["idleMs": idle * 1000, "pid": front?.pid, "windowId": front?.window])
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
-      peer.send(["password": focus.password, "here": focus.isHere, "frame": focus.frame])
+      peer.send([
+        "password": focus.password, "here": focus.isHere, "fileDialog": focus.isInFileDialog,
+        "frame": focus.frame,
+      ])
     } else if let window = request.bringForward {
       KeyWindow.bringForward(window.pid, window.windowId)
       peer.send(["ok": true])
@@ -97,18 +102,24 @@ final class Server {
       peer.send(["ok": true])
       peer.waitForEnd()
       onMain { FrontGuard.shared.endLift() }
+    } else if let app = request.reopen {
+      answer(peer) { try Dock.reopen(app) }
+    } else if let app = request.quit {
+      answer(peer) { try Dock.quit(app) }
     } else {
-      hand.async {
-        do {
-          try self.input(request, from: peer)
-          peer.send(["ok": true])
-        } catch let error as PenError {
-          peer.send(["code": error.code, "error": error.message])
-        } catch {
-          peer.send(["code": "failed", "error": "\(error)"])
-        }
-      }
+      hand.async { self.answer(peer) { try self.input(request, from: peer) } }
       peer.waitForEnd()
+    }
+  }
+
+  private func answer(_ peer: Peer, _ work: () throws -> Void) {
+    do {
+      try work()
+      peer.send(["ok": true])
+    } catch let error as PenError {
+      peer.send(["code": error.code, "error": error.message])
+    } catch {
+      peer.send(["code": "failed", "error": "\(error)"])
     }
   }
 

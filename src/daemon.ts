@@ -213,6 +213,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           focus: (window) => app.focus(window),
           makeKey: (window) => app.makeKey(window),
           holds: app,
+          dock: app,
           foreground: {
             idleMs: async () => (await app.user()).idleMs,
             frontmost: async () => (await app.user()).front,

@@ -1,5 +1,5 @@
 // What every tool works with: the driver, the windows and who may use them, and the cursor the user sees in them.
-import type { Focus } from "./appClient.ts";
+import type { Dock, Focus } from "./appClient.ts";
 import type { ConsentStore } from "./consent.ts";
 import { WindowControl } from "./control.ts";
 import {
@@ -94,6 +94,7 @@ export interface DeskOptions {
   readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
   readonly makeKey?: (window: { pid: number; windowId: number; again?: boolean }) => Promise<void>;
   readonly holds?: Holds;
+  readonly dock?: Dock;
   readonly platform?: HealthReport["platform"];
   /** What the cursor says, in the user's language. */
   readonly words?: Words;
@@ -110,6 +111,7 @@ export class Desk {
   /** The processes that have said what has their keyboard. Some never do. */
   readonly telling = new Set<number>();
   readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
+  readonly dock: Dock | undefined;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
   readonly now: () => number;
@@ -137,6 +139,7 @@ export class Desk {
     };
     this.makeKey = options.makeKey ?? (async () => undefined);
     this.guard = options.holds && new FrontGuard(options.holds);
+    this.dock = options.dock;
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;

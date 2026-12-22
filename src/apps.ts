@@ -8,9 +8,14 @@ import { together, type Reader } from "./reader.ts";
 import { mainFirst, type AppWindow, type Target } from "./windows.ts";
 
 const LAUNCH_WAIT_MS = 15_000;
-/** An app without a window after this long is not going to show one by itself. */
+/** An app without a window this long after its start is not going to show one by itself. */
 const NO_WINDOW_MS = 5000;
+/** How long an app gets to open one when it is asked to. */
+const REOPEN_MS = 2000;
+const QUIT_MS = 2000;
 const SETTLE_MS = 300;
+
+const NO_WINDOW = "runs without a window on the screen: quit it and launch it again";
 
 export class Apps {
   private readonly desk: Desk;
@@ -53,14 +58,33 @@ export class Apps {
     else desk.admit(run, target, `app:${action}`);
     const result = await {
       focus: () => this.focus(run, target),
-      quit: () => {
-        const keys = desk.platform === "darwin" ? ["cmd", "q"] : ["alt", "f4"];
-        return desk.drive(run, "hotkey", { ...windowArgs(target), keys });
-      },
+      quit: () => this.quit(run, target),
       kill: () => desk.drive(run, "kill_app", { pid: target.pid }),
     }[action]();
     desk.audit(run, target, { type: "app", action, ok: !result.isError });
-    return result.isError ? fail("driver_error", result.text) : { status: "ok", result: {} };
+    if (result.isError) return fail("driver_error", result.text);
+    if (action !== "quit" || (await this.hasQuit(run, target))) return { status: "ok", result: {} };
+    const note = `${target.name} has not quit yet and may be asking something: call computer_list`;
+    return { status: "ok", result: { note } };
+  }
+
+  private async quit(run: Run, target: Target): Promise<{ isError: boolean; text: string }> {
+    const { dock, platform } = this.desk;
+    if (!dock || target.pid === undefined) {
+      const keys = platform === "darwin" ? ["cmd", "q"] : ["alt", "f4"];
+      return this.desk.drive(run, "hotkey", { ...windowArgs(target), keys });
+    }
+    return dock.quit(target.pid).then(
+      () => ({ isError: false, text: "" }),
+      (error: Error) => ({ isError: true, text: error.message }),
+    );
+  }
+
+  private async hasQuit(run: Run, { pid }: Target): Promise<boolean> {
+    for (const until = this.desk.now() + QUIT_MS; ; await pause(SETTLE_MS, run.signal)) {
+      if (!(await this.desk.windows.list()).some((app) => app.pid === pid)) return true;
+      if (this.desk.now() >= until) return false;
+    }
   }
 
   /** In a pause of the user's, or what they are typing would go on in this window. */
@@ -77,7 +101,7 @@ export class Apps {
     const { desk } = this;
     // Its name may be a translation or a path, so what it may do is decided by what the system knows it as.
     const app = await desk.windows.installed(wanted);
-    await desk.windows.list();
+    const wasRunning = (await desk.windows.list()).some(({ appId }) => appId === app.appId);
     desk.claimApp(run, app, false);
     desk.admit(run, app, "app:launch");
     const byId = /^[\w-]+(\.[\w-]+)+$/.test(app.appId);
@@ -90,11 +114,9 @@ export class Apps {
     if (started.isError) return fail("driver_error", started.text);
 
     const pid = num(started.data.pid);
-    const window = pid === undefined ? undefined : await this.firstWindow(run, pid);
-    if (!window) {
-      const next = 'try {"tool":"press","key":"cmd+n"} or computer_list';
-      return { status: "ok", result: { note: `${app.name} runs but has no window yet: ${next}` } };
-    }
+    const patience = wasRunning ? 0 : NO_WINDOW_MS;
+    const window = pid === undefined ? undefined : await this.firstWindow(run, pid, patience);
+    if (!window) return { status: "ok", result: { note: `${app.name} ${NO_WINDOW}` } };
     // Known by its window now, which may be of another app than its name said.
     try {
       desk.take(run, [window], "app:launch", true);
@@ -108,26 +130,44 @@ export class Apps {
     }
     const label = desk.words.open.replace("{0}", () => safeName(app.name));
     await desk.show(run, window, { action: "move", label });
-    return { status: "ok", result: together([await this.reader.read(run, window, {})]) };
+    const reading = together([await this.reader.read(run, window, {})]);
+    // It is minimized, or an app keeps it that has closed it.
+    const note = window.isShown ? {} : { note: `${app.name} ${NO_WINDOW}` };
+    return { status: "ok", result: { ...reading, ...note } };
   }
 
   /**
    * The app's main window, once it stays the same for a moment: while an app starts, its splash screen and the windows of a
-   * first process it replaces come and go.
+   * first process it replaces come and go. An app that shows none after `patience` ms is asked for one, once.
    */
-  private async firstWindow(run: Run, pid: number): Promise<AppWindow | undefined> {
+  private async firstWindow(
+    run: Run,
+    pid: number,
+    patience: number,
+  ): Promise<AppWindow | undefined> {
     const { desk } = this;
     const start = desk.now();
+    let until = start + patience;
+    let isAsked = !desk.dock;
     let last: number | undefined;
     while (desk.now() - start < LAUNCH_WAIT_MS) {
       const main = mainFirst((await desk.drive(run, "list_windows", { pid })).data.windows)[0];
-      if (main?.window_id !== undefined && main.window_id === last) {
+      const id = main?.window_id;
+      const isShown = main?.is_on_screen !== false;
+      if (id !== undefined && id === last && (isShown || (isAsked && desk.now() >= until))) {
         await desk.windows.list();
-        const window = desk.windows.known(last);
+        const window = desk.windows.known(id);
         if (window) return window;
       }
-      last = main?.window_id;
-      if (last === undefined && desk.now() - start > NO_WINDOW_MS) return undefined;
+      if ((id === undefined || !isShown) && desk.now() >= until) {
+        if (isAsked && id === undefined) return undefined;
+        if (!isAsked) {
+          isAsked = true;
+          until = desk.now() + REOPEN_MS;
+          await desk.dock?.reopen(pid).catch(() => undefined);
+        }
+      }
+      last = id;
       await pause(SETTLE_MS, run.signal);
     }
     return undefined;

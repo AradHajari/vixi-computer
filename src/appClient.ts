@@ -20,8 +20,18 @@ export interface Focus {
   readonly password?: boolean;
   /** Whether it is in that window, and not in another one of the app. */
   readonly here?: boolean;
+  /** Whether it is in an Open or Save dialog of macOS. */
+  readonly fileDialog?: boolean;
   /** Where typed text goes, in the window's own points: its centre, or the insertion point in a text area. */
   readonly at?: WindowPoint;
+}
+
+/** What the Dock does for an app that has no window to act on. */
+export interface Dock {
+  /** As a click on its icon, but behind the user's window: an app without a window opens one or brings one back. */
+  reopen(pid: number): Promise<void>;
+  /** Asks an app to quit. */
+  quit(pid: number): Promise<void>;
 }
 
 type Answer = {
@@ -29,6 +39,7 @@ type Answer = {
   readonly ok?: boolean;
   readonly password?: boolean;
   readonly here?: boolean;
+  readonly fileDialog?: boolean;
   readonly frame?: readonly [x: number, y: number, width: number, height: number];
   readonly idleMs?: number;
   readonly pid?: number;
@@ -42,7 +53,7 @@ function isDone(answer: Answer): { value: undefined } {
   throw new PenError(answer.code ?? "failed", answer.error ?? "the app could not do it");
 }
 
-export class AppClient implements Pen, Holds {
+export class AppClient implements Pen, Holds, Dock {
   private readonly socketPath: string;
 
   constructor(socketPath: string) {
@@ -70,14 +81,15 @@ export class AppClient implements Pen, Holds {
   }
 
   focus(window: { pid: number; windowId: number }): Promise<Focus> {
-    return this.ask({ focus: window }, { silenceMs: ANSWER_MS }, ({ password, here, frame }) => {
+    return this.ask({ focus: window }, { silenceMs: ANSWER_MS }, (answer) => {
+      const { password, here, fileDialog, frame } = answer;
       const [x, y, width, height] = frame ?? [];
-      const at = frame && { x: x! + width! / 2, y: y! + height! / 2 };
       return {
         value: {
           ...(password === undefined ? {} : { password }),
           ...(here ? { here } : {}),
-          ...(at ? { at } : {}),
+          ...(fileDialog ? { fileDialog } : {}),
+          ...(frame ? { at: { x: x! + width! / 2, y: y! + height! / 2 } } : {}),
         },
       };
     }).catch(() => ({}));
@@ -100,6 +112,14 @@ export class AppClient implements Pen, Holds {
   /** Moves the keyboard of an app to one of its windows, behind the one the user is in. `again` also if it is there already. */
   makeKey(window: { pid: number; windowId: number; again?: boolean }): Promise<void> {
     return this.ask({ makeKey: window }, { silenceMs: SILENCE_MS }, isDone).catch(() => undefined);
+  }
+
+  reopen(pid: number): Promise<void> {
+    return this.ask({ reopen: pid }, { silenceMs: ANSWER_MS }, isDone);
+  }
+
+  quit(pid: number): Promise<void> {
+    return this.ask({ quit: pid }, { silenceMs: ANSWER_MS }, isDone);
   }
 
   keepBack({ appId, pid }: GuardedApp): Promise<Hold> {

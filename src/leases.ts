@@ -105,7 +105,7 @@ export class ForegroundGate {
   ) {
     this.hooks = hooks;
     this.idleRequiredMs = options.idleRequiredMs ?? 1500;
-    this.maxWaitMs = options.maxWaitMs ?? 10_000;
+    this.maxWaitMs = options.maxWaitMs ?? 20_000;
     this.now = options.now ?? Date.now;
   }
 
@@ -121,16 +121,16 @@ export class ForegroundGate {
     return next;
   }
 
-  /** Waits for a pause of the user's. */
-  async quiet(signal: AbortSignal): Promise<void> {
-    for (let waited = 0; ;) {
+  /** Waits for a pause of the user's, for so long at most. Returns how much of that is left. */
+  async quiet(signal: AbortSignal, waitMs = this.maxWaitMs): Promise<number> {
+    for (let left = waitMs; ;) {
       signal.throwIfAborted();
       const idle = await this.idleMs();
-      if (idle >= this.idleRequiredMs) return;
-      if (waited >= this.maxWaitMs) throw new UserActiveError();
+      if (idle >= this.idleRequiredMs) return left;
+      if (left <= 0) throw new UserActiveError();
       const pause = Math.max(50, this.idleRequiredMs - idle);
       await this.hooks.wait(pause, signal);
-      waited += pause;
+      left -= pause;
     }
   }
 
@@ -156,10 +156,13 @@ export class ForegroundGate {
     pids: ReadonlySet<number>,
     stays: boolean,
   ): Promise<T> {
-    await this.quiet(signal);
-    const front = await this.hooks.frontmost();
-    // Asking took a moment: the user may have come back in it.
-    if ((await this.idleMs()) < this.idleRequiredMs / 3) throw new UserActiveError();
+    let front: Front | undefined;
+    let waitMs = this.maxWaitMs;
+    do {
+      waitMs = await this.quiet(signal, waitMs);
+      front = await this.hooks.frontmost();
+      // Asking took a moment: the user may have come back in it.
+    } while ((await this.idleMs()) < this.idleRequiredMs / 3);
     let keep = false;
     try {
       const result = await this.busy(burst);

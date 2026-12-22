@@ -22,7 +22,7 @@ import {
 } from "./driver/results.ts";
 import { describeStep } from "./labels.ts";
 import { UserActiveError } from "./leases.ts";
-import { ADDRESS, contains, everyNode, isBlank } from "./outline.ts";
+import { ADDRESS, contains, everyNode, isBlank, type Node } from "./outline.ts";
 import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
 import { PenError, type Click, type KeyPress } from "./pen.ts";
@@ -116,6 +116,8 @@ const NO_PIXELS =
 const IS_REF = /^e\d+$/;
 const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
 const MOST_TIMES = 50;
+/** The toolbars F6 may go through on its way to the address box. */
+const MOST_BARS = 12;
 /** One way to do a step may lead to the next, but not on and on. */
 const MOST_WAYS = 3;
 
@@ -523,10 +525,47 @@ export class StepRunner {
     if (!goes || !(await isUnsaid())) return false;
     // A new document has no keyboard at all until its window is told once more that it is the key one.
     await this.desk.makeKey({ pid: window.pid, windowId: window.windowId, again: true });
-    for (const until = this.desk.now() + SETTLE_MS; await isUnsaid(); await pause(50)) {
-      if (this.desk.now() >= until) return true;
+    const isSaid = async () => {
+      for (const until = this.desk.now() + SETTLE_MS; await isUnsaid(); await pause(50)) {
+        if (this.desk.now() >= until) return false;
+      }
+      return true;
+    };
+    if (await isSaid()) return false;
+    return !((await this.leaveObject(run, window, box)) && (await isSaid()));
+  }
+
+  /**
+   * Leaves the chart that is being edited in a sheet, without a click, which would need the front. F6 goes from the chart to
+   * one toolbar after another, the address box among them. An address that is entered there takes the keyboard to the sheet,
+   * and there Escape closes the chart.
+   */
+  private async leaveObject(run: Run, window: AppWindow, { frame, value }: Node): Promise<boolean> {
+    const { desk } = this;
+    const { pen } = desk;
+    if (!pen || !frame) return false;
+    const press = async (...keys: KeyPress[]) => {
+      await pen.press(window.windowId, { keys }, run.signal);
+      await pause(FOCUS_MS, run.signal);
+    };
+    const key = (key: string, ...modifiers: string[]): KeyPress => ({ key, modifiers });
+    const isInBox = async () => {
+      const { at } = await desk.focus(window);
+      return at !== undefined && contains(frame, at);
+    };
+    try {
+      for (let bars = 0; !(await isInBox()); bars++) {
+        if (bars === MOST_BARS) return false;
+        await press(key("f6"));
+      }
+      const address = value !== undefined && ADDRESS.test(value) ? value : "A1";
+      await press(key("a", "cmd"), ...[...address].map((letter) => key(letter)), key("return"));
+      await press(key("escape"));
+      return true;
+    } catch (error) {
+      if (error instanceof PenError) return false;
+      throw error;
     }
-    return false;
   }
 
   /**
@@ -799,7 +838,9 @@ export class StepRunner {
     const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
     if (!isBlank(outline)) {
       if (at || window.layer !== 0) return undefined;
-      if (tool === "type" && !mustType && !(await this.isSilent(window))) return undefined;
+      const isForDriver = async () =>
+        !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
+      if (tool === "type" && !mustType && (await isForDriver())) return undefined;
     }
     if (at) return click(at, tool === "double_click" ? 2 : 1, tool === "right_click");
     const [key = "", ...held] = keysOf(String(args.key)).reverse();
@@ -952,8 +993,8 @@ export class StepRunner {
     if (!spansFields(step)) {
       // The driver moves the keyboard to a field that is named, and to nothing else.
       if (node && TAKES_TEXT.test(node.role)) return false;
-      const { password, at } = await this.desk.focus({ pid, windowId });
-      if (password !== undefined) {
+      const { password, fileDialog, at } = await this.desk.focus({ pid, windowId });
+      if (password !== undefined || fileDialog) {
         return password || this.desk.memory(run).isPasswordAt(windowId, at);
       }
       // Nobody knows what has the keyboard, and a menu command that pastes is rare.

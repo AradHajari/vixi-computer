@@ -69,6 +69,39 @@ describe("finding windows", () => {
     expect(of("bring_to_front")).toEqual([]);
   });
 
+  it("asks an app that runs without a window for one, and says so if none comes", async () => {
+    for (const opens of [true, false]) {
+      let isOpen = false;
+      const asked: string[] = [];
+      const window = { window_id: 11, title: "Groceries", pid: 100, layer: 0 };
+      const { call } = world({
+        engine: {
+          dock: {
+            reopen: async (pid) => {
+              asked.push(`reopen ${pid}`);
+              isOpen = opens;
+            },
+            quit: async (pid) => void asked.push(`quit ${pid}`),
+          },
+        },
+        tools: {
+          launch_app: () => answer({ pid: 100 }),
+          // It is still there after the app has closed it.
+          list_windows: () => answer({ windows: [{ ...window, is_on_screen: isOpen }] }),
+        },
+      });
+      const launched = result(await call("computer_app", { app: "Notes", action: "launch" }));
+      expect(asked).toEqual(["reopen 100"]);
+      expect(launched.note).toEqual(
+        opens ? undefined : expect.stringContaining("without a window on the screen"),
+      );
+      // The app is still in the list, as one that asks about a document would be.
+      const quit = result(await call("computer_app", { app: "Notes", action: "quit" }));
+      expect(asked.at(-1)).toBe("quit 100");
+      expect(quit.note).toContain("has not quit yet");
+    }
+  });
+
   it("gets a new line to an app that replaced itself while it was starting", async () => {
     const dead = {
       degraded: true,
@@ -664,6 +697,50 @@ describe("typing", () => {
     expect(of("run_steps")).toHaveLength(before);
   });
 
+  it("leaves a chart by way of the address box, before it types into a cell", async () => {
+    const cell = {
+      element_index: 5,
+      role: "AXCell",
+      label: "B2",
+      frame: { x: 200, y: 160, w: 50, h: 20 },
+    };
+    const box = {
+      ...{ element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" },
+      frame: { x: 100, y: 60, w: 80, h: 20 },
+    };
+    const inBox = { at: { x: 40, y: 20 }, password: false };
+    const bars = [{}, { at: { x: 5, y: 5 }, password: false }, inBox];
+    let focus: Focus = {};
+    const { call, of, byHand } = world({
+      engine: { focus: async () => focus },
+      press: async (_, { keys }) => {
+        const { key } = keys[0]!;
+        if (key === "f6") focus = bars.shift()!;
+        else focus = key === "escape" ? { password: false } : {};
+      },
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements: [cell, box] }) },
+    });
+    await call("computer_observe", { app: "Notes" });
+    const act = () => call("computer_act", { app: "Notes", steps: [type({ ref: "B2" })] });
+    expect((await act()).status).toBe("ok");
+    expect(byHand).toEqual(["11 f6", "11 f6", "11 f6", "11 cmd+a A 1 return", "11 escape"]);
+    expect(sent(of("run_steps"))).toEqual([
+      ["set_value", "s1:9", "B2"],
+      ["type_text", "x\n"],
+    ]);
+  });
+
+  it("types a file's name itself, as the driver does not reach into a file dialog", async () => {
+    let focus: Focus = { password: false };
+    const { call, of, byHand } = world({ engine: { focus: async () => focus } });
+    await call("computer_observe", { app: "Notes" });
+    await call("computer_act", { app: "Notes", steps: [type({})] });
+    focus = { fileDialog: true };
+    await call("computer_act", { app: "Notes", steps: [type({ text: "a.txt" })] });
+    expect(sent(of("run_steps"))).toEqual([["type_text", "x"]]);
+    expect(byHand).toEqual(["11 a . t x t"]);
+  });
+
   it("enters what it types into a cell before it goes elsewhere, and leaves the cell open for more keys", async () => {
     const cell = (label: string, index: number) => ({
       element_index: index,
@@ -1041,6 +1118,22 @@ describe("steps", () => {
     await call("computer_act", { app: "Notes", steps: [click({ x: 10, y: 20 })] });
     expect(of("run_steps")[0]).toMatchObject({ pid: 100, window_id: 11 });
     expect(of("run_steps")[0]!.steps).toEqual([{ tool: "click", args: { x: 10, y: 20 } }]);
+  });
+
+  it("are known by their arguments where a model leaves out the tool", async () => {
+    const { call, jobs, byHand } = world();
+    await call("computer_observe", { app: "Notes", screenshot: true });
+    const stroke = [
+      [200, 200],
+      [300, 300],
+    ];
+    const steps = [{ strokes: [stroke] }, { key: "return" }];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(jobs).toHaveLength(1);
+    expect(byHand).toEqual([expect.stringMatching(/^11 return/)]);
+    expect(await call("computer_act", { app: "Notes", steps: [{ text: "x" }] })).toMatchObject({
+      message: expect.stringContaining("tool must be one of"),
+    });
   });
 
   it("needs the screenshot that pixels were read from", async () => {
