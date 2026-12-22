@@ -96,13 +96,24 @@ export class ForegroundGate {
     this.maxWaitMs = options.maxWaitMs ?? 10_000;
   }
 
-  run<T>(burst: () => Promise<T>, signal: AbortSignal, target: Front): Promise<T> {
-    const next = this.tail.then(() => this.runOne(burst, signal, target));
+  /** With `stays` the target keeps the front, unless the burst fails. */
+  run<T>(
+    burst: () => Promise<T>,
+    signal: AbortSignal,
+    target: Front,
+    { stays = false } = {},
+  ): Promise<T> {
+    const next = this.tail.then(() => this.runOne(burst, signal, target, stays));
     this.tail = next.catch(() => undefined);
     return next;
   }
 
-  private async runOne<T>(burst: () => Promise<T>, signal: AbortSignal, target: Front): Promise<T> {
+  private async runOne<T>(
+    burst: () => Promise<T>,
+    signal: AbortSignal,
+    target: Front,
+    stays: boolean,
+  ): Promise<T> {
     for (let waited = 0; ;) {
       signal.throwIfAborted();
       const idle = await this.hooks.idleMs();
@@ -115,13 +126,16 @@ export class ForegroundGate {
     const front = await this.hooks.frontmost();
     // Asking took a moment: the user may have come back in it.
     if ((await this.hooks.idleMs()) < this.idleRequiredMs / 3) throw new UserActiveError();
+    let keep = false;
     try {
-      return await burst();
+      const result = await burst();
+      keep = stays;
+      return result;
     } finally {
       const now = await this.hooks.frontmost().catch(() => undefined);
       const moved = front && (front.pid !== now?.pid || front.windowId !== now?.windowId);
       const ours = now === undefined || now.pid === target.pid;
-      if (moved && ours && signal.reason !== TAKEN_OVER) {
+      if (!keep && moved && ours && signal.reason !== TAKEN_OVER) {
         await this.hooks.restore(front).catch(() => undefined);
       }
     }

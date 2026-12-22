@@ -10,47 +10,53 @@ const element = (index: number, label: string, x: number, role = "AXButton") => 
   role,
   frame: { x, y: 60, w: 40, h: 20 },
 });
-const read = (snapshot: string, elements: object[], more = {}) => ({
-  snapshot_id: snapshot,
-  window_bounds: bounds,
-  elements,
-  ...more,
-});
+const read = (snapshot: string, elements: object[]) => ({ snapshot_id: snapshot, elements });
 
 describe("window memory", () => {
-  it("knows where an element is, by token or by role and name", () => {
+  it("knows where something is, by ref or by role and name, exact names first", () => {
     const memory = new WindowMemory();
-    memory.record(1, read("s1", [element(4, "Save as", 200), element(5, "Save", 300)]));
+    memory.record(1, read("s1", [element(4, "Save as", 200), element(5, "Save", 300)]), bounds);
     const at = (args: object) => memory.target(1, "click", args as never, bounds).at;
-    expect(at({ element_token: "s1:5" })).toEqual({ x: 220, y: 20 });
+    expect(at({ ref: "e2" })).toEqual({ x: 220, y: 20 });
     expect(at({ name: "save" })).toEqual({ x: 220, y: 20 });
     expect(at({ name: "save a" })).toEqual({ x: 120, y: 20 });
     expect(at({ role: "text field", name: "Save" })).toBeUndefined();
-    expect(at({ element_token: "s0:5" })).toBeUndefined();
+    expect(at({ ref: "e9" })).toBeUndefined();
   });
 
-  it("keeps what a read of the changes leaves out, and replaces everything after a full one", () => {
+  it("keeps a ref for as long as the thing is there, and never gives it to another", () => {
     const memory = new WindowMemory();
-    memory.record(1, read("s1", [element(1, "Save", 200), element(2, "Name", 300)]));
-    memory.record(1, read("s2", [element(2, "Name", 400)], { since_status: "diff" }));
-    const at = (token: string) => memory.element(1, { element_token: token })?.at?.x;
-    expect([at("s1:1"), at("s2:1"), at("s2:2")]).toEqual([undefined, 120, 320]);
-    memory.record(1, read("s3", [element(1, "Other", 200)]));
-    expect([at("s2:1"), at("s3:1"), at("s3:2")]).toEqual([undefined, 120, undefined]);
+    const token = (ref: string) => {
+      const [node] = memory.find(1, { ref });
+      return node && memory.token(1, node);
+    };
+    memory.record(1, read("s1", [element(1, "Save", 200), element(2, "Name", 300)]), bounds);
+    memory.record(1, read("s2", [element(1, "New", 100), element(2, "Name", 300)]), bounds);
+    expect([token("e1"), token("e2"), token("e3")]).toEqual([undefined, "s2:2", "s2:1"]);
+    memory.record(2, read("s3", [element(1, "Save", 200)]), bounds);
+    expect([memory.windowOf("e2"), memory.windowOf("e4"), memory.windowOf("e1")]).toEqual([
+      1,
+      2,
+      undefined,
+    ]);
+  });
+
+  it("tells changes from what the agent was told, not from what Vixi read in between", () => {
+    const memory = new WindowMemory();
+    memory.record(1, read("s1", [element(1, "Save", 200)]), bounds);
+    memory.record(1, read("s2", [element(1, "Saving", 200)]), bounds, false);
+    const { before, after } = memory.record(1, read("s3", [element(1, "Saved", 200)]), bounds);
+    expect([before, after].map((outline) => outline?.nodes[0]?.label)).toEqual(["Save", "Saved"]);
   });
 
   it("knows the password fields, by what the system says before what they are called", () => {
     const memory = new WindowMemory();
     const secure = { ...element(2, "Code", 300, "AXTextField"), subrole: "AXSecureTextField" };
     const plain = [element(1, "Code", 200, "AXTextField"), element(3, "Name", 400, "AXTextField")];
-    memory.record(1, read("s1", [...plain, secure, element(4, "Your PIN", 500, "Edit")]));
+    const pin = element(4, "Your PIN", 500, "Edit");
+    memory.record(1, read("s1", [...plain, secure, pin]), bounds);
     const is = (args: object) => memory.isPassword(1, args as never);
-    expect([1, 2, 3, 4].map((row) => is({ element_token: `s1:${row}` }))).toEqual([
-      false,
-      true,
-      false,
-      true,
-    ]);
+    expect(["e1", "e2", "e3", "e4"].map((ref) => is({ ref }))).toEqual([false, false, true, true]);
     expect([is({ name: "Code" }), is({ name: "Name" }), is({ name: "Other" })]).toEqual([
       true,
       false,
@@ -58,22 +64,24 @@ describe("window memory", () => {
     ]);
   });
 
-  it("knows where elements are when only the window list says where the window is", () => {
-    const memory = new WindowMemory();
-    const { window_bounds: _, ...withoutBounds } = read("s1", [element(1, "Save", 200)]);
-    memory.record(1, withoutBounds, bounds);
-    expect(memory.element(1, { name: "Save" })?.at).toEqual({ x: 120, y: 20 });
-  });
-
   it("remembers where the last click was for typing, until a key or menu may have moved the focus", () => {
     const memory = new WindowMemory();
-    memory.record(1, read("s1", [element(1, "Name", 200)]), bounds, { width: 1200, height: 800 });
+    memory.recordShot(1, { width: 1200, height: 800 }, "a", bounds);
     const at = (tool: string, args = {}) => memory.target(1, tool, args, bounds).last;
     at("click", { x: 20, y: 40 });
-    expect(at("type_text", { text: "a" })).toEqual({ x: 10, y: 20 });
-    expect(at("type_text", { text: "b" })).toEqual({ x: 10, y: 20 });
-    at("press_key", { key: "tab" });
-    expect(at("type_text", { text: "c" })).toBeUndefined();
+    expect(at("type", { text: "a" })).toEqual({ x: 10, y: 20 });
+    expect(at("type", { text: "b" })).toEqual({ x: 10, y: 20 });
+    at("press", { key: "tab" });
+    expect(at("type", { text: "c" })).toBeUndefined();
+  });
+
+  it("forgets the size of a screenshot when the window has another one", () => {
+    const memory = new WindowMemory();
+    const size = { width: 1200, height: 800 };
+    expect(memory.recordShot(1, size, "a", bounds)).toBe(true);
+    expect(memory.recordShot(1, size, "a", bounds)).toBe(false);
+    expect(memory.toPoint(1, 100, 100, bounds)).toEqual({ x: 50, y: 50 });
+    expect(memory.toPoint(1, 100, 100, { ...bounds, width: 700 })).toBeUndefined();
   });
 
   it("reads the size of a PNG and of a JPEG, and survives anything else", () => {

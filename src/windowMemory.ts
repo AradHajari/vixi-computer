@@ -1,161 +1,135 @@
-// What the engine remembers of each window it has shown an agent: the screenshot the agent's pixels refer to and where
-// each element was. It turns a step's arguments into a point in the window, which is where the cursor goes.
-import type { Named } from "./labels.ts";
+// What the engine remembers of each window it has shown an agent: the outline with its refs, and the screenshot the agent's
+// pixels refer to. It turns a step's arguments into the thing they mean and into a point in the window, which is where the
+// cursor goes.
+import {
+  adopt,
+  everyNode,
+  outlineOf,
+  pairsOf,
+  plainRole,
+  type Node,
+  type Outline,
+  type Rect,
+  type Size,
+} from "./outline.ts";
 import type { WindowPoint } from "./overlay.ts";
-import { isPasswordField, type RawElement } from "./passwords.ts";
 
 type Json = Readonly<Record<string, unknown>>;
 
-export interface Rect {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
+interface Shot extends Size {
+  /** The size of the window when it was taken: after a resize its pixels mean nothing. */
+  readonly of: Size;
+  /** Tells one picture from another. */
+  readonly hash: string;
 }
 
-export interface Size {
-  readonly width: number;
-  readonly height: number;
-}
-
-interface Element extends Named {
-  /** Centre, in the window's own points. Not every element has a place. */
-  readonly at?: WindowPoint;
-  /** All of it, if it is a text area: what is typed appears at the insertion point and not in the middle. */
-  readonly area?: Rect;
-}
-
-interface Memory {
-  shot?: Size;
-  /** By row: `[N]` in the tree, `<snapshot>:N` in a token. */
-  elements: Map<number, Element>;
-  /** The last read. The driver no longer knows the tokens of any read before it. */
+interface Seen {
+  outline?: Outline;
+  /** The outline the agent was given last. Vixi reads for itself in between. */
+  told?: Outline;
+  refs: Map<string, Node>;
+  /** The last read. The driver no longer knows the rows of any read before it. */
   snapshot?: string;
+  shot?: Shot;
   /** Where the last click or typing went: text typed next probably goes to the same place. */
   focus?: WindowPoint | undefined;
+}
+
+export interface Recorded {
+  /** What the agent knows. */
+  readonly before: Outline | undefined;
+  readonly after: Outline;
+  readonly pairs: ReadonlyMap<Node, Node>;
 }
 
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-export function parseRect(raw: unknown): Rect | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const r = raw as Json;
-  const width = r.width ?? r.w;
-  const height = r.height ?? r.h;
-  if (!finite(r.x) || !finite(r.y) || !finite(width) || !finite(height)) return undefined;
-  return width > 1 && height > 1 ? { x: r.x, y: r.y, width, height } : undefined;
-}
-
-export const contains = ({ x, y, width, height }: Rect, at: WindowPoint) =>
-  at.x >= x && at.y >= y && at.x <= x + width && at.y <= y + height;
-
-/** "AXTextField" and "text field" are the same role to an agent. */
-const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-]/g, "");
-
 export class WindowMemory {
-  private readonly windows = new Map<number, Memory>();
+  private readonly windows = new Map<number, Seen>();
+  private refs = 0;
 
-  /** Remembers a `get_window_state` result. Only a read with a screenshot says where the window is, so `bounds` does too. */
-  record(windowId: number, state: Json, bounds?: Rect, shot?: Size): void {
-    const memory: Memory = this.windows.get(windowId) ?? { elements: new Map() };
-    this.windows.set(windowId, memory);
-    if (shot && shot.width > 0 && shot.height > 0) memory.shot = shot;
-    if (typeof state.snapshot_id === "string") memory.snapshot = state.snapshot_id;
-    // A read of what changed lists only those rows; the others are as they were.
-    if (state.since_status !== "diff" && state.since_status !== "no_change") {
-      memory.elements = new Map();
-    }
-    const frame = parseRect(state.window_bounds) ?? bounds;
-    for (const raw of (Array.isArray(state.elements) ? state.elements : []) as RawElement[]) {
-      if (!finite(raw.element_index)) continue;
-      const box = frame && parseRect(raw.frame);
-      const inside = (v: number, size: number) => Math.min(Math.max(v, 0), size);
-      const role = String(raw.role ?? "");
-      // Without a name, a field that holds text is listed by that text, which is no name to show.
-      const content = /^text(area|field)$/.test(plainRole(role)) ? raw.value : undefined;
-      const label = [raw.label, raw.title, raw.description].find(
-        (text) => typeof text === "string" && text.trim() !== "" && text !== content,
-      );
-      memory.elements.set(raw.element_index, {
-        ...(box
-          ? {
-              at: {
-                x: inside(box.x + box.width / 2 - frame.x, frame.width),
-                y: inside(box.y + box.height / 2 - frame.y, frame.height),
-              },
-              ...(plainRole(role) === "textarea"
-                ? { area: { ...box, x: box.x - frame.x, y: box.y - frame.y } }
-                : {}),
-            }
-          : {}),
-        label: typeof label === "string" ? label : "",
-        role,
-        password: isPasswordField(raw),
-      });
-    }
+  /**
+   * Remembers a `get_window_state` result, which the agent is told or not. Only a read with a screenshot says where the
+   * window is, so `bounds` does too.
+   */
+  record(windowId: number, state: Json, bounds?: Rect, told = true): Recorded {
+    const seen = this.seen(windowId);
+    const before = seen.told;
+    const after = outlineOf(state, bounds);
+    const since = adopt(seen.outline, after, () => `e${++this.refs}`);
+    const pairs = before === seen.outline ? since : pairsOf(before, after);
+    seen.outline = after;
+    if (told) seen.told = after;
+    seen.refs = new Map([...everyNode(after.nodes)].flatMap((n) => (n.ref ? [[n.ref, n]] : [])));
+    if (typeof state.snapshot_id === "string") seen.snapshot = state.snapshot_id;
+    return { before, after, pairs };
   }
 
-  /** The size of the last screenshot the agent was given of this window. */
-  shot(windowId: number): Size | undefined {
-    return this.windows.get(windowId)?.shot;
+  /** Remembers the picture an agent was given. Returns whether it is another one than the last. */
+  recordShot(windowId: number, size: Size, hash: string, bounds: Size | undefined): boolean {
+    const seen = this.seen(windowId);
+    const isNew = seen.shot?.hash !== hash;
+    if (size.width > 0 && size.height > 0 && bounds) {
+      seen.shot = { ...size, hash, of: { width: bounds.width, height: bounds.height } };
+    }
+    return isNew;
   }
 
-  /** The element a step names, by token or by role and name. */
-  element(windowId: number, args: Json): Element | undefined {
-    const row = this.rows(windowId, args)[0];
-    return row === undefined ? undefined : this.windows.get(windowId)?.elements.get(row);
+  /** The size of the last screenshot the agent was given, as long as the window still has the size it had then. */
+  shot(windowId: number, bounds: Size | undefined): Size | undefined {
+    const shot = this.windows.get(windowId)?.shot;
+    if (!shot || !bounds) return undefined;
+    return shot.of.width === bounds.width && shot.of.height === bounds.height ? shot : undefined;
+  }
+
+  /** The things a step may mean: the one with its ref, or those with its name, exact matches before others. */
+  find(windowId: number, { ref, name, role }: Json): Node[] {
+    const seen = this.windows.get(windowId);
+    if (!seen) return [];
+    if (typeof ref === "string") {
+      const node = seen.refs.get(ref);
+      return node ? [node] : [];
+    }
+    const wanted = typeof name === "string" ? name.toLowerCase() : "";
+    const kind = typeof role === "string" ? plainRole(role) : "";
+    if (!wanted && !kind) return [];
+    const fits = [...seen.refs.values()].filter(
+      (node) => (!kind || node.role === kind) && node.label.toLowerCase().includes(wanted),
+    );
+    const exact = fits.filter((node) => node.label.toLowerCase() === wanted);
+    // "B" is no short name for every cell of column B.
+    return exact.length > 0 ? exact : fits.filter((node) => !node.cell);
+  }
+
+  /** What the driver calls a node of the last read. */
+  token(windowId: number, { row }: Node): string | undefined {
+    const snapshot = this.windows.get(windowId)?.snapshot;
+    return snapshot === undefined || row === undefined ? undefined : `${snapshot}:${row}`;
+  }
+
+  /** The window something with this ref is in. A cell's address says nothing about its window. */
+  windowOf(ref: string): number | undefined {
+    return [...this.windows].find(([, seen]) => {
+      const node = seen.refs.get(ref);
+      return node !== undefined && !node.cell;
+    })?.[0];
   }
 
   /**
-   * Whether the element a step names is a password field. Undefined when it is not among those last read. Of elements with
-   * the same name one password field is enough: the driver may choose another than the first.
+   * Whether what a step names is a password field. Undefined when it is not among those last read. Of things with the same
+   * name one password field is enough: the driver may choose another than the first.
    */
   isPassword(windowId: number, args: Json): boolean | undefined {
-    const elements = this.windows.get(windowId)?.elements;
-    const named = this.rows(windowId, args).flatMap((row) => elements?.get(row) ?? []);
+    const named = this.find(windowId, args);
     return named.length > 0 ? named.some(({ password }) => password === true) : undefined;
   }
 
-  /** Whether a step names an element of an earlier read, or of another window. */
-  isOutdated(windowId: number, { element_token: token }: Json): boolean {
-    const snapshot = this.windows.get(windowId)?.snapshot;
-    return typeof token === "string" && token.split(":")[0] !== snapshot;
-  }
-
-  /** The window that the first element token among some steps was read from. */
-  windowOf(steps: ReadonlyArray<{ readonly args?: Json }>): number | undefined {
-    const token = steps.map((step) => step.args?.element_token).find((t) => typeof t === "string");
-    if (typeof token !== "string") return undefined;
-    const [snapshot] = token.split(":");
-    return [...this.windows].find(([, memory]) => memory.snapshot === snapshot)?.[0];
-  }
-
-  /** The rows a step may mean, best first. */
-  private rows(windowId: number, args: Json): number[] {
-    const memory = this.windows.get(windowId);
-    if (!memory) return [];
-    if (typeof args.element_token === "string") {
-      return this.isOutdated(windowId, args) ? [] : [Number(args.element_token.split(":")[1])];
-    }
-    const name = typeof args.name === "string" ? args.name.toLowerCase() : "";
-    const role = typeof args.role === "string" ? plainRole(args.role) : "";
-    if (!name && !role) return [];
-    const fits = [...memory.elements].filter(
-      ([, e]) => (!role || plainRole(e.role) === role) && e.label.toLowerCase().includes(name),
-    );
-    const exact = ([, e]: [number, Element]) => Number(e.label.toLowerCase() === name);
-    return fits.toSorted((a, b) => exact(b) - exact(a)).map(([row]) => row);
-  }
-
   /** A pixel of the last screenshot as a point in the window. */
-  toPoint(windowId: number, pixel: WindowPoint, bounds: Rect | undefined): WindowPoint | undefined {
-    const shot = this.shot(windowId);
-    if (!shot || !bounds) return undefined;
-    return {
-      x: (pixel.x * bounds.width) / shot.width,
-      y: (pixel.y * bounds.height) / shot.height,
-    };
+  toPoint(windowId: number, x: unknown, y: unknown, bounds?: Rect): WindowPoint | undefined {
+    const shot = this.shot(windowId, bounds);
+    if (!shot || !bounds || !finite(x) || !finite(y)) return undefined;
+    return { x: (x * bounds.width) / shot.width, y: (y * bounds.height) / shot.height };
   }
 
   /**
@@ -168,25 +142,35 @@ export class WindowMemory {
     args: Json,
     bounds: Rect | undefined,
   ): { at?: WindowPoint; to?: WindowPoint; last?: WindowPoint } {
-    const pixel = (x: unknown, y: unknown) =>
-      finite(x) && finite(y) ? this.toPoint(windowId, { x, y }, bounds) : undefined;
+    const middle = (node: Node | undefined) =>
+      node?.frame && {
+        x: clamp(node.frame.x + node.frame.width / 2, bounds?.width),
+        y: clamp(node.frame.y + node.frame.height / 2, bounds?.height),
+      };
     const at =
-      pixel(args.x ?? args.from_x, args.y ?? args.from_y) ?? this.element(windowId, args)?.at;
-    const to = pixel(args.to_x, args.to_y);
-    const memory = this.windows.get(windowId);
-    const typing = tool === "type_text" || tool === "set_value";
-    const last = at || !typing ? undefined : memory?.focus;
+      this.toPoint(windowId, args.x, args.y, bounds) ?? middle(this.find(windowId, args)[0]);
+    const to = this.toPoint(windowId, args.to_x, args.to_y, bounds);
+    const seen = this.windows.get(windowId);
+    const typing = tool === "type" || tool === "set_value";
+    const last = at || !typing ? undefined : seen?.focus;
     // Keys, menus and scrolling may move the focus, and so does a tab or line break in some text.
     const stays = typing ? !/[\t\n]/.test(String(args.text)) : tool.includes("click");
-    if (memory) memory.focus = stays ? (at ?? last) : undefined;
+    if (seen) seen.focus = stays ? (at ?? last) : undefined;
     return { ...(at ? { at } : {}), ...(to ? { to } : {}), ...(last ? { last } : {}) };
   }
 
-  forget(windowId?: number): void {
-    if (windowId === undefined) this.windows.clear();
-    else this.windows.delete(windowId);
+  forget(windowId: number): void {
+    this.windows.delete(windowId);
+  }
+
+  private seen(windowId: number): Seen {
+    const seen: Seen = this.windows.get(windowId) ?? { refs: new Map() };
+    this.windows.set(windowId, seen);
+    return seen;
   }
 }
+
+const clamp = (value: number, most = Infinity) => Math.min(Math.max(value, 0), most);
 
 /** Width and height of a base64 PNG or JPEG, read from its header. */
 export function imageSize(base64: string): Size {

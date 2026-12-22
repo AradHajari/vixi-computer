@@ -15,11 +15,11 @@ const ACTIONS: Readonly<Record<string, CursorAction>> = {
   click: "click",
   double_click: "dblclick",
   right_click: "rightclick",
-  type_text: "type",
+  type: "type",
   set_value: "type",
   scroll: "scroll",
   drag: "drag",
-  move_cursor: "hover",
+  hover: "hover",
 };
 
 /** One line, no control characters, at most 40 characters. A name that looks like a credential is left out. */
@@ -54,7 +54,7 @@ export function describeStep(
       return { action, label: on(words.dblclick, words.dblclickAny) };
     case "right_click":
       return { action, label: on(words.rightclick, words.rightclickAny) };
-    case "type_text":
+    case "type":
     case "set_value": {
       return { action, label: target?.password ? words.typePw : on(words.type, words.typeAny) };
     }
@@ -68,16 +68,15 @@ export function describeStep(
     }
     case "drag":
       return { action, label: on(words.drag, words.dragAny) };
-    case "move_cursor":
+    case "hover":
       return { action, label: on(words.hover, words.hoverAny) };
-    case "press_key":
-    case "hotkey": {
-      const key = Array.isArray(args.keys) ? args.keys.join("+") : String(args.key ?? "");
+    case "press": {
+      const key = String(args.key ?? "");
       // A single character may be part of something typed: say that a key is pressed, not which.
       const known = key.includes("+") || [...key].length > 1;
       return { action, label: on(words.press, words.pressAny, known ? safeName(key) : "") };
     }
-    case "invoke_menu": {
+    case "menu": {
       const path = Array.isArray(args.path) ? args.path.map(safeName).filter(Boolean) : [];
       return { action, label: on(words.select, words.selectAny, path.join(" › ")) };
     }

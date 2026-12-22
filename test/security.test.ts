@@ -140,22 +140,27 @@ describe("Security & hardening", () => {
     expect(wrapped).toContain("<\\/screen_text>");
   });
 
-  it("validates every tool schema and ships MCP annotations on 8/8 tools", () => {
-    expect(COMPUTER_TOOLS).toHaveLength(8);
+  it("validates every tool schema and ships MCP annotations on every tool", () => {
+    expect(COMPUTER_TOOLS).toHaveLength(7);
     expect(COMPUTER_TOOLS.every((t) => Boolean(t.annotations))).toBe(true);
     expect(validateToolArgs("computer_act", { app: "Calc", steps: [] })).toMatch(/must be a list/);
     expect(validateToolArgs("computer_act", { app: "Calc", steps: [{ tool: "rm_rf" }] })).toMatch(
       /tool must be one of/,
     );
     expect(
-      validateToolArgs("computer_draw", {
+      validateToolArgs("computer_act", {
         app: "Calc",
-        points: [
-          { x: Number.NaN, y: 1 },
-          { x: 2, y: 2 },
+        steps: [
+          {
+            tool: "draw",
+            points: [
+              [Number.NaN, 1],
+              [2, 2],
+            ],
+          },
         ],
       }),
-    ).toMatch(/points \{x, y\}/);
+    ).toMatch(/points \[x, y\]/);
     expect(validateToolArgs("computer_clipboard", { action: "write" })).toMatch(/text is required/);
   });
 

@@ -1,0 +1,418 @@
+// A window as an agent reads it: a short line for each thing it can use or read, with a ref that stays the same for as long
+// as the thing is there. Built from the driver's list of elements and never from its text, where the content of a window
+// could pose as more rows.
+import type { Named } from "./labels.ts";
+import type { WindowPoint } from "./overlay.ts";
+import { isPasswordField, type RawElement } from "./passwords.ts";
+
+type Json = Readonly<Record<string, unknown>>;
+
+export interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface Rect extends Size {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface Node extends Named {
+  /** What an agent calls it: "e12", or a spreadsheet cell's own address. Plain text has none. */
+  ref?: string;
+  /** Its row in the driver's read. Plain text has none. */
+  readonly row?: number;
+  /** The developer's name for it, which does not change with the language or the content. */
+  readonly id: string;
+  readonly value?: string;
+  readonly notes: ReadonlyArray<string>;
+  /** In the window's own points. Not everything has a place. */
+  readonly frame?: Rect;
+  readonly cell?: boolean;
+  readonly children: ReadonlyArray<Node>;
+}
+
+export interface Outline {
+  readonly title: string;
+  /** Menus of the app, all of them closed. */
+  readonly menus: ReadonlyArray<string>;
+  readonly nodes: ReadonlyArray<Node>;
+  /** The window has more than was read. */
+  readonly partial: boolean;
+}
+
+const finite = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+export function parseRect(raw: unknown): Rect | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = raw as Json;
+  const width = r.width ?? r.w;
+  const height = r.height ?? r.h;
+  if (!finite(r.x) || !finite(r.y) || !finite(width) || !finite(height)) return undefined;
+  return width > 1 && height > 1 ? { x: r.x, y: r.y, width, height } : undefined;
+}
+
+export const contains = ({ x, y, width, height }: Rect, at: WindowPoint) =>
+  at.x >= x && at.y >= y && at.x <= x + width && at.y <= y + height;
+
+/** "AXTextField" and "text field" are the same role to an agent. */
+export const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-]/g, "");
+
+// Reading the driver's list
+
+/** Only there to hold other things. Without a name they are left out, and what they hold takes their place. */
+const HOLDERS =
+  /^(window|group|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
+/** What can be pressed. */
+const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|button)$/;
+const FURNITURE = /^(scrollbar|valueindicator|splitter|growarea|ruler|rulermarker|matte)$/;
+/** What is worth reading without being of any use to a mouse. */
+const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
+/** An agent has the scroll step, the menus and the shortcuts for these. */
+const FRAME_BUTTONS = /^AX(Minimize|FullScreen|Zoom)Button$/;
+const ADDRESS = /^[A-Z]{1,3}[1-9]\d{0,6}$/;
+/** Fewer than this is a field that happens to be called "A1". */
+const SHEET_CELLS = 4;
+
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+
+function nodeOf(raw: RawElement, origin: Rect | undefined, children: Node[]): Node {
+  const role = plainRole(String(raw.role ?? "")).replace(/^statictext$/, "text");
+  const box = parseRect(raw.frame);
+  const value = typeof raw.value === "string" ? raw.value : undefined;
+  const named = [raw.label, raw.title, raw.description].map(text).filter(Boolean);
+  // Without a name, a field is listed by the text in it, which is no name to call it by.
+  const label = named.find((name) => name !== value?.trim()) ?? text(raw.placeholder);
+  const row = finite(raw.element_index) ? raw.element_index : undefined;
+  const toggles = BUTTON.test(role);
+  const isHolder = HOLDERS.test(role);
+  // On or off, the level of a heading, or nothing at all. In a spreadsheet it is what the cell says.
+  const code =
+    role === "heading"
+      ? /^\d$/
+      : (toggles || role === "popupbutton" || (isHolder && !ADDRESS.test(label))) && /^[01]$/;
+  const password = isPasswordField(raw);
+  const range = finite(raw.min) && finite(raw.max) && role === "slider";
+  const shown = role === "text" ? value || label : value;
+  const notes = [
+    ...(raw.enabled === false && !isHolder && !READABLE.test(role) ? ["disabled"] : []),
+    ...(toggles && value === "1" ? ["on"] : raw.selected === true ? ["selected"] : []),
+    ...(range ? [`${raw.min} to ${raw.max}`] : []),
+    ...(password ? ["password"] : []),
+  ];
+  return {
+    ...(row === undefined ? {} : { row }),
+    role,
+    id: text(raw.automation_id),
+    label: raw.subrole === "AXCloseButton" ? "close window" : label || text(raw.help),
+    ...(!shown || (code && code.test(shown)) ? {} : { value: shown }),
+    notes,
+    password,
+    ...(box && origin ? { frame: { ...box, x: box.x - origin.x, y: box.y - origin.y } } : {}),
+    children,
+  };
+}
+
+/** Whether something is read before another thing: above it, or left of it on the same line. */
+function precedes(a: Rect | undefined, b: Rect | undefined): boolean {
+  if (!a || !b) return false;
+  const middle = a.y + a.height / 2;
+  return middle < b.y || (middle <= b.y + b.height && a.x < b.x);
+}
+
+const isLeaf = (node: Node) => node.children.length === 0;
+const says = (node: Node) => [node.label, node.value].filter(Boolean).join(" ");
+
+/** A row of a table is one line, unless it has something in it to use. */
+function rowOf(node: Node, children: ReadonlyArray<Node>): Node[] {
+  const [only, ...more] = children;
+  if (!only) return node.label ? [{ ...node, children }] : [];
+  if (more.length === 0) return [{ ...only, notes: [...new Set([...node.notes, ...only.notes])] }];
+  if (children.some((child) => child.cell || !/^(text|cell|image)$/.test(child.role))) {
+    return [...children];
+  }
+  const label = children.map(says).filter(Boolean).join(" · ");
+  return [{ ...node, label, children: [] }];
+}
+
+/** What is worth a line of a node and of everything in it. */
+function worth(node: Node): Node[] {
+  if (FURNITURE.test(node.role)) return [];
+  let children = node.children.flatMap(worth);
+  if (children.filter((child) => ADDRESS.test(child.label)).length >= SHEET_CELLS) {
+    children = children.map((child) =>
+      ADDRESS.test(child.label) && isLeaf(child) ? { ...child, cell: true } : child,
+    );
+  }
+  if (node.role === "row") return rowOf(node, children);
+  if (HOLDERS.test(node.role)) {
+    // One that cannot be used is known only by what it holds, and that is listed beside it.
+    if (node.row === undefined || !node.label || node.label === node.id) return children;
+    if (children.length === 1 && children[0]!.label === node.label) return children;
+    const told = (child: Node) =>
+      child.row === undefined && (child.role === "image" || says(child) === node.label);
+    return [{ ...node, children: children.filter((child) => !told(child)) }];
+  }
+  if (node.row === undefined && !READABLE.test(node.role)) return children;
+  const inner = children.filter((child) => child.row === undefined).map(says);
+  const label = node.label || (node.value ? "" : inner.filter(Boolean).join(" "));
+  if (!label && !node.value) {
+    // Nobody can say which one they mean if it is nowhere either.
+    if (node.row === undefined || node.role === "text" || !node.frame?.width) return children;
+  }
+  // The text field inside a combo box is the combo box.
+  const own = (child: Node) => child.row !== undefined && says(child) !== says({ ...node, label });
+  return [{ ...node, label: label.slice(0, 400), children: children.filter(own) }];
+}
+
+/** The outline of a `get_window_state` result. `bounds` is where the window is, as elements say where they are on the screen. */
+export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
+  const list = (value: unknown) => (Array.isArray(value) ? value : []) as RawElement[];
+  const origin = parseRect(state.window_bounds) ?? bounds;
+  const inside = new Map<number | undefined, RawElement[]>();
+  const put = (raw: RawElement, before?: (other: RawElement) => boolean) => {
+    const parent = finite(raw.parent_index) ? raw.parent_index : undefined;
+    const siblings = inside.get(parent) ?? [];
+    inside.set(parent, siblings);
+    const at = before ? siblings.findIndex(before) : -1;
+    siblings.splice(at < 0 ? siblings.length : at, 0, raw);
+  };
+  for (const raw of list(state.elements)) put(raw);
+  // Text that cannot be used comes in a list of its own, without its place in the first one.
+  for (const raw of list(state.observations)) {
+    const frame = parseRect(raw.frame);
+    put(raw, (other) => precedes(frame, parseRect(other.frame)));
+  }
+
+  const title = text(state.window_title);
+  const menus: string[] = [];
+  const build = (raw: RawElement): Node[] => {
+    if (FRAME_BUTTONS.test(String(raw.subrole))) return [];
+    const index = finite(raw.element_index) ? raw.element_index : undefined;
+    const children = index === undefined ? [] : (inside.get(index) ?? []).flatMap(build);
+    const node = nodeOf(raw, origin, children);
+    if (node.role === "menubar") return children;
+    if (node.role === "menubaritem" && isLeaf(node)) {
+      if (node.label && node.label !== "Apple") menus.push(node.label);
+      return [];
+    }
+    return node.role === "text" && says(node) === title ? [] : [node];
+  };
+  const roots = (inside.get(undefined) ?? []).flatMap(build);
+  // A window's own name is its title.
+  const holder = { ...nodeOf({ role: "group" }, undefined, []), id: "" };
+  const nodes = worth({
+    ...holder,
+    children: roots.flatMap((root) => (root.role === "window" ? root.children : [root])),
+  });
+  return { title, menus, nodes, partial: state.truncated === true };
+}
+
+export function* everyNode(nodes: ReadonlyArray<Node>): Generator<Node> {
+  for (const node of nodes) {
+    yield node;
+    yield* everyNode(node.children);
+  }
+}
+
+// Refs
+
+function groupBy(nodes: ReadonlyArray<Node>, keyOf: (node: Node) => string | undefined) {
+  const groups = new Map<string, Node[]>();
+  for (const node of nodes) {
+    const key = keyOf(node);
+    if (key !== undefined) groups.set(key, [...(groups.get(key) ?? []), node]);
+  }
+  return groups;
+}
+
+/**
+ * Pairs what was there with what is there now. Things that look alike are paired in order as long as there are as many as
+ * before; otherwise nobody can say which is which, and they count as new.
+ */
+function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Map<Node, Node>) {
+  const match = (keyOf: (node: Node) => string | undefined) => {
+    const taken = new Set(pairs.values());
+    const old = groupBy(
+      before.filter((node) => !taken.has(node)),
+      keyOf,
+    );
+    const now = groupBy(
+      after.filter((node) => !pairs.has(node)),
+      keyOf,
+    );
+    for (const [key, nodes] of now) {
+      const olds = old.get(key);
+      if (olds?.length === nodes.length) nodes.forEach((node, i) => pairs.set(node, olds[i]!));
+    }
+  };
+  match(({ role, id, label }) => JSON.stringify([role, id, label]));
+  // A button may say "Play" now and "Pause" then.
+  match(({ role, id }) => (id ? JSON.stringify([role, id]) : undefined));
+  for (const node of after) {
+    const old = pairs.get(node);
+    if (old) pair(old.children, node.children, pairs);
+  }
+}
+
+/** What each thing was before. */
+export function pairsOf(before: Outline | undefined, after: Outline): Map<Node, Node> {
+  const pairs = new Map<Node, Node>();
+  if (before) pair(before.nodes, after.nodes, pairs);
+  return pairs;
+}
+
+/** Gives everything its ref: the one it had, or a new one. Returns what each thing was before. */
+export function adopt(
+  before: Outline | undefined,
+  after: Outline,
+  next: () => string,
+): Map<Node, Node> {
+  const pairs = pairsOf(before, after);
+  for (const node of everyNode(after.nodes)) {
+    if (node.row === undefined) continue;
+    node.ref = node.cell ? node.label : (pairs.get(node)?.ref ?? next());
+  }
+  return pairs;
+}
+
+// Writing it down
+
+const LINE = 240;
+
+export interface Writing {
+  readonly maxChars: number;
+  /** Pixels of the last screenshot for each point of the window: tells unnamed things apart. */
+  readonly scale?: { readonly x: number; readonly y: number } | undefined;
+}
+
+/** As JSON, so that a line break or a quote in it cannot look like another line. */
+function quote(value: string, max: number): string {
+  if (value.length <= max) return JSON.stringify(value);
+  return `${JSON.stringify(value.slice(0, max))} and ${value.length - max} more characters`;
+}
+
+/** The part of a long text that is not as it was, with a little of what is around it. */
+function changedPart(was: string, is: string): string {
+  let start = 0;
+  while (start < was.length && was[start] === is[start]) start++;
+  let end = 0;
+  const most = Math.min(was.length, is.length) - start;
+  while (end < most && was.at(-1 - end) === is.at(-1 - end)) end++;
+  const [from, to] = [Math.max(0, start - 40), Math.min(is.length, is.length - end + 40)];
+  return `${from > 0 ? "…" : ""}${is.slice(from, to)}${to < is.length ? "…" : ""}`;
+}
+
+/** A node without its role, which things in one line share. */
+function words(node: Node, { maxChars, scale }: Writing, was?: Node): string {
+  const { ref, label, value, notes, frame, role } = node;
+  const at =
+    scale && frame && ref && !label && !value
+      ? `at ${Math.round((frame.x + frame.width / 2) * scale.x)},${Math.round((frame.y + frame.height / 2) * scale.y)}`
+      : "";
+  const part =
+    value && was?.value && value.length > 200 ? changedPart(was.value, value) : (value ?? "");
+  const said = value && (role !== "text" || label !== value) ? quote(part, maxChars / 2) : "";
+  const name = role === "text" && !label ? said : label ? quote(label, 400) : "";
+  return [ref, node.cell ? "" : name, name === said ? "" : said && (node.cell ? said : `= ${said}`)]
+    .concat(at, notes.length > 0 ? `(${notes.join(", ")})` : "")
+    .filter(Boolean)
+    .join(" ");
+}
+
+const line = (node: Node, writing: Writing, was?: Node) =>
+  node.cell ? words(node, writing, was) : `${node.role} ${words(node, writing, was)}`;
+
+const cellRow = ({ label }: Node) => label.replace(/^[A-Z]+/, "");
+const joins = (a: Node, b: Node) =>
+  isLeaf(a) &&
+  isLeaf(b) &&
+  a.role === b.role &&
+  (a.cell ? cellRow(a) === cellRow(b) : a.role === "text" || (!a.value && !b.value));
+
+/** Things of one kind that follow each other share a line, and so do the cells of a row. Empty cells are left out. */
+function* linesOf(
+  nodes: ReadonlyArray<Node>,
+  writing: Writing,
+  depth = 0,
+): Generator<string, void> {
+  const shown = nodes.filter((node) => !node.cell || node.value || node.notes.length > 0);
+  for (let i = 0; i < shown.length;) {
+    const node = shown[i++]!;
+    let row = `${"  ".repeat(depth)}${line(node, writing)}`;
+    while (i < shown.length && joins(node, shown[i]!) && row.length < LINE) {
+      row += `${node.cell ? " | " : ", "}${words(shown[i++]!, writing)}`;
+    }
+    yield row;
+    yield* linesOf(node.children, writing, depth + 1);
+  }
+}
+
+function within(lines: Iterable<string>, maxChars: number): string {
+  const kept: string[] = [];
+  let length = 0;
+  let left = 0;
+  for (const row of lines) {
+    if (left > 0 || length + row.length > maxChars) left++;
+    else {
+      kept.push(row);
+      length += row.length + 1;
+    }
+  }
+  if (left > 0) kept.push(`${left} more lines: narrow with query, or raise max_chars`);
+  return kept.join("\n");
+}
+
+const menuLine = ({ menus }: Outline) =>
+  menus.length > 0 ? [`menus: ${menus.map((menu) => menu.replace(/\s+/g, " ")).join(", ")}`] : [];
+const partialLine = ({ partial }: Outline) =>
+  partial ? ["the window has more than could be read: scroll, or narrow with query"] : [];
+
+/** Everything in the outline, or what matches a query: "a|b" for either. */
+export function write(outline: Outline, writing: Writing, query?: string): string {
+  if (query === undefined) {
+    const all = [...linesOf(outline.nodes, writing), ...menuLine(outline), ...partialLine(outline)];
+    return within(all, writing.maxChars);
+  }
+  const wanted = query.toLowerCase().split("|").filter(Boolean);
+  const found = [...everyNode(outline.nodes)].filter((node) => {
+    const said = `${node.ref ?? ""} ${node.role} ${node.label} ${node.value ?? ""}`.toLowerCase();
+    return wanted.some((part) => said.includes(part));
+  });
+  const rows = found.map((node) => ({ ...node, children: [] }));
+  return rows.length > 0
+    ? within([...linesOf(rows, writing), ...partialLine(outline)], writing.maxChars)
+    : "nothing matches the query";
+}
+
+/** What is new (+), different (~) and gone (-) since the last read. Undefined when nothing is. */
+export function writeChanges(
+  before: Outline,
+  after: Outline,
+  pairs: ReadonlyMap<Node, Node>,
+  writing: Writing,
+): string | undefined {
+  const plain = { ...writing, scale: undefined };
+  const lines: string[] = [];
+  for (const node of everyNode(after.nodes)) {
+    const was = pairs.get(node);
+    if (!was) {
+      if (!node.cell || node.value) lines.push(`+ ${line(node, writing)}`);
+    } else if (
+      line(was, plain) !== line({ ...node, ...(was.ref ? { ref: was.ref } : {}) }, plain)
+    ) {
+      lines.push(`~ ${line(node, writing, was)}`);
+    }
+  }
+  const kept = new Set(pairs.values());
+  const gone = [...everyNode(before.nodes)].filter((node) => !kept.has(node));
+  const refs = gone
+    .filter((node) => node.ref && (!node.cell || node.value))
+    .map((node) => node.ref);
+  if (refs.length > 0) lines.push(`- ${refs.join(" ")}`);
+  for (const node of gone)
+    if (!node.ref) lines.push(`- ${line(node, { ...plain, maxChars: 160 })}`);
+  if (before.menus.join() !== after.menus.join()) lines.push(...menuLine(after));
+  return lines.length > 0 ? within(lines, writing.maxChars) : undefined;
+}

@@ -1,5 +1,5 @@
 // Nothing is typed into a password field: what counts as one, and which steps use the keyboard.
-import type { Step } from "./tools.ts";
+import { keysOf, type Step } from "./tools.ts";
 
 /** An element of a window as the driver lists it. */
 export type RawElement = Readonly<Record<string, unknown>>;
@@ -24,20 +24,16 @@ const NAVIGATION =
  */
 export function usesKeyboard({ tool, args }: Step): boolean {
   switch (tool) {
-    case "type_text":
+    case "type":
     case "set_value":
-    case "invoke_menu":
+    case "menu":
       return true;
-    case "press_key":
-      return !NAVIGATION.test(String(args?.key).trim());
-    case "hotkey": {
-      const keys = (Array.isArray(args?.keys) ? args.keys : []).map((key) => String(key).trim());
-      return !keys.every((key) => MODIFIER.test(key) || NAVIGATION.test(key));
-    }
+    case "press":
+      return !keysOf(String(args.key)).every((key) => MODIFIER.test(key) || NAVIGATION.test(key));
     default:
       return false;
   }
 }
 
 /** Whether text goes on in the next field: a tab in it presses Tab. */
-export const spansFields = ({ args }: Step) => /\t./s.test(String(args?.text ?? ""));
+export const spansFields = ({ args }: Step) => /\t./s.test(String(args.text ?? ""));

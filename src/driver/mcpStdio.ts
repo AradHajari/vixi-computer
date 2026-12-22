@@ -35,6 +35,8 @@ export interface Drivers {
   get(session: string): Promise<Driver>;
   /** Ends one session, or all of them. */
   close(session?: string): Promise<void>;
+  /** Starts the driver itself again, once the calls under way are done. Sessions go on, but it has forgotten its reads. */
+  restart(): Promise<void>;
 }
 
 /** What the engine needs of one session. The stdio client implements it; tests use a fake. */
@@ -266,6 +268,11 @@ export class McpStdioDriver implements Driver {
         .then((result) => resolve(flattenToolResult(result)), reject)
         .finally(() => signal?.removeEventListener("abort", stop));
     });
+  }
+
+  /** When every call made so far has been answered. */
+  async idle(): Promise<void> {
+    await this.tail;
   }
 
   /** Close stdin (the driver exits on EOF), SIGTERM after a grace period. Idempotent. */

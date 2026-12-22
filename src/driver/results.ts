@@ -40,12 +40,26 @@ export function needsForeground(failure: Failure): boolean {
 
 /** The driver's words without its advice about options agents do not have here, and without a sentence it cut short. */
 export function tidy(message: string): string {
-  const text = message.replace(/ To run it, send the batch again[\s\S]*$/, "").trim();
+  const text = message
+    .replace(/ To run it, send the batch again[\s\S]*$/, "")
+    .replaceAll("element_token", "ref")
+    .trim();
   return (/\.\.\.$/.test(text) ? text.replace(/(?<=[.:]) [^.:]*\.\.\.$/, "") : text).replace(
     /\.+$/,
     "",
   );
 }
+
+/** What a step names is not in its window. */
+export const NOT_THERE = "not_there";
+
+/** Whether a step did nothing because its window or what it names is not there, or something else has the app's keyboard. */
+export const notSent = ({ code, message }: Failure): boolean =>
+  code === NOT_THERE ||
+  /\bwindow_not_found\b|is not a live window|focused window is Some\(/.test(message);
+
+/** Whether the driver has forgotten the read a token is from. */
+export const isStale = ({ message }: Failure): boolean => /element_token is stale/.test(message);
 
 /** The window that has the app's keyboard, when that is why the driver sent nothing. */
 export function busyWindow(message: string): number | undefined {

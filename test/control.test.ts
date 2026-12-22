@@ -4,7 +4,7 @@ import { IDLE_MS, RELEASE_MS, STOP_MS, TAKEOVER_MS } from "../src/control.ts";
 import { noOverlay } from "../src/overlay.ts";
 import { answer, result, settle, world } from "./helpers.ts";
 
-const save = { app: "Notes", steps: [{ tool: "click", args: { name: "Save" } }] };
+const save = { app: "Notes", steps: [{ tool: "click", name: "Save" }] };
 const two = { app: "Notes", steps: [...save.steps, ...save.steps] };
 const button = (action: "stop" | "takeover" | "handback" | "dismiss" | "handoff_continue") =>
   ({ event: "button", windowId: 11, action }) as const;
@@ -133,7 +133,7 @@ describe("the outline", () => {
     await call("computer_observe", { app: "Notes" });
     press(button("stop"));
     press({ event: "window_closed", windowId: 11 });
-    const byPixel = { app: "Notes", steps: [{ tool: "click", args: { x: 1, y: 1 } }] };
+    const byPixel = { app: "Notes", steps: [{ tool: "click", x: 1, y: 1 }] };
     expect(await call("computer_act", byPixel)).toMatchObject({ code: "stale_observation" });
   });
 });

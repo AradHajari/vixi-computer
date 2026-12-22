@@ -1,0 +1,514 @@
+// Runs the steps of computer_act, one after another and each in its window. Before a step acts, the cursor the user sees has
+// arrived at what it acts on.
+import type { Canvas } from "./canvas.ts";
+import { num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
+import {
+  NOT_THERE,
+  busyWindow,
+  failureOf,
+  isStale,
+  needsForeground,
+  notSent,
+  tidy,
+  type Failure,
+} from "./driver/results.ts";
+import { describeStep, safeName } from "./labels.ts";
+import { contains, everyNode, type Node } from "./outline.ts";
+import type { CursorMessage } from "./overlay.ts";
+import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
+import { pause } from "./presence.ts";
+import { Refused } from "./protocol.ts";
+import { WindowGone, type Reader } from "./reader.ts";
+import { keysOf, type Step } from "./tools.ts";
+import { isDialog, type AppWindow } from "./windows.ts";
+
+const DRAG_MS = 400;
+const FOLLOW_MS = 60;
+/** How long something that was not there at the last read gets to appear. */
+const APPEAR_MS = 1500;
+const DIALOG_MS = 600;
+const CLOSE_MS = 500;
+const WAIT_MS = 10_000;
+
+export const PASSWORD_FIELD = "password_field";
+const PASSWORD_ADVICE =
+  "This goes to a password field, or the window has one and does not say what has the keyboard. Passwords are for the user to type: call computer_handoff. If you mean another field, name it with ref.";
+const NO_SCREENSHOT: Failure = {
+  code: "stale_observation",
+  message:
+    "x and y are pixels of the last screenshot you got of this window, and there is none or the window has another size now: call computer_observe with screenshot first",
+};
+
+const GONE: Failure = { code: NOT_THERE, message: "the window is gone" };
+/** Another window is in front of the one a step was meant for. */
+const MOVED: Failure = { code: "", message: "another window opened" };
+
+export interface StepsOutcome {
+  /** The user's front window was changed for a moment. */
+  readonly foreground: boolean;
+  /** The windows the steps were in, the last one last. */
+  readonly used: ReadonlyArray<AppWindow>;
+  /** The windows the steps opened that are still there. */
+  readonly opened: ReadonlyArray<AppWindow>;
+  /** The windows that have opened since. */
+  readonly later: () => Promise<ReadonlyArray<AppWindow>>;
+  /** The window under one that is closing, once it has closed. */
+  readonly under: () => Promise<AppWindow | undefined>;
+  readonly failure?: Failure & { readonly index: number };
+}
+
+interface Circumstances {
+  /** No step comes after it. */
+  readonly last: boolean;
+  /** Whether its window is still the one steps go to. */
+  readonly still: () => Promise<boolean>;
+  /** The window steps go to by now. */
+  readonly latest: () => Promise<AppWindow | undefined>;
+}
+
+/** By convention: a menu item that ends in an ellipsis, and the keys for Open, Print and Save. */
+const opensDialog = ({ tool, args }: Step) =>
+  tool === "menu"
+    ? Array.isArray(args.path) && /(\.\.\.|…)$/.test(String(args.path.at(-1)))
+    : tool === "press" && /^(cmd|command|ctrl|control)\+(shift\+)?[ops]$/i.test(String(args.key));
+
+const byPixel = ({ args }: Step) => args.x !== undefined || args.y !== undefined;
+const named = ({ args }: Step) => (args.ref ?? args.name ?? args.role) !== undefined;
+
+const describe = ({ ref, role, label }: Node) => `${ref} ${role} ${JSON.stringify(label)}`;
+
+/** Follows the steps from window to window: a dialog on top of the window it belongs to, and back when it closes. */
+class Trail {
+  /** The windows that have opened, in order. */
+  readonly opened: number[] = [];
+  /** Window ids, the one the steps are in last. */
+  private stack: number[];
+  private readonly known: Set<number>;
+  private readonly desk: Desk;
+
+  constructor(desk: Desk, start: AppWindow) {
+    this.desk = desk;
+    const own = desk.windows.ofApp(start.pid).map((w) => w.windowId);
+    // Under a dialog is the app's main window.
+    this.stack = [...new Set([own[0] ?? start.windowId, start.windowId])];
+    this.known = new Set(own);
+  }
+
+  /** The window steps go to when they do not say. Pixels are of a picture the agent has seen, so not of a new dialog. */
+  top(run: Run, step?: Step): AppWindow | undefined {
+    const windows = this.stack.flatMap((id) => this.desk.windows.known(id) ?? []);
+    if (!step || !(byPixel(step) || step.tool === "draw")) return windows.at(-1);
+    const memory = this.desk.memory(run);
+    return windows.findLast((w) => memory.shot(w.windowId, w.bounds)) ?? windows.at(-1);
+  }
+
+  goTo(windowId: number): void {
+    const at = this.stack.indexOf(windowId);
+    this.stack = at < 0 ? [windowId] : this.stack.slice(0, at + 1);
+    const window = this.desk.windows.known(windowId);
+    if (at >= 0 || !window) return;
+    for (const other of this.desk.windows.ofApp(window.pid)) this.known.add(other.windowId);
+  }
+
+  /** Looks for windows that came and went. Returns whether the next step has another window now. */
+  async update(): Promise<boolean> {
+    const before = this.stack.at(-1);
+    const pid = this.stack.map((id) => this.desk.windows.known(id)?.pid).findLast(Boolean);
+    await this.desk.windows.list();
+    this.stack = this.stack.filter((id) => this.desk.windows.known(id));
+    for (const window of this.desk.windows.ofApp(pid)) {
+      if (this.known.has(window.windowId) || !isDialog(window)) continue;
+      this.known.add(window.windowId);
+      this.stack.push(window.windowId);
+      this.opened.push(window.windowId);
+    }
+    return this.stack.at(-1) !== before;
+  }
+
+  async updateWithin(ms: number, signal: AbortSignal): Promise<boolean> {
+    for (const until = this.desk.now() + ms; ;) {
+      if (await this.update()) return true;
+      if (this.desk.now() >= until) return false;
+      await pause(40, signal);
+    }
+  }
+
+  /** Whether the window steps are in is on top of another one, and may close. */
+  get mayClose(): boolean {
+    return this.stack.length > 1;
+  }
+}
+
+export class StepRunner {
+  private readonly desk: Desk;
+  private readonly reader: Reader;
+  private readonly canvas: Canvas;
+
+  constructor(desk: Desk, reader: Reader, canvas: Canvas) {
+    this.desk = desk;
+    this.reader = reader;
+    this.canvas = canvas;
+  }
+
+  /** The windows some steps name themselves, by id or by the ref of something in them. */
+  windowsOf(run: Run, steps: ReadonlyArray<Step>): number[] {
+    return steps.flatMap((step) => this.windowOf(run, step) ?? []);
+  }
+
+  private windowOf(run: Run, { args: { window_id, ref } }: Step): number | undefined {
+    if (typeof window_id === "number") return window_id;
+    return typeof ref === "string" ? this.desk.memory(run).windowOf(ref) : undefined;
+  }
+
+  /** Why the steps cannot run, as far as that can be known before the first one does. */
+  problem(run: Run, start: AppWindow, steps: ReadonlyArray<Step>): Failure | undefined {
+    const memory = this.desk.memory(run);
+    let window: AppWindow | undefined = start;
+    for (const step of steps) {
+      const id = this.windowOf(run, step);
+      if (id !== undefined) window = this.desk.windows.known(id);
+      if (!window)
+        return { code: "not_found", message: `window ${id} is gone: call computer_list` };
+      const { windowId, bounds } = window;
+      const picture = byPixel(step) || step.tool === "draw";
+      if (picture && !memory.shot(windowId, bounds)) return NO_SCREENSHOT;
+      const { ref } = step.args;
+      // A cell's address may be one in the window the steps before this one lead to.
+      const known = id !== undefined || step === steps[0];
+      if (ref !== undefined && known && memory.find(windowId, step.args).length === 0) {
+        return {
+          code: "stale_observation",
+          message: `${ref} is not in window ${windowId} at the last read: call computer_observe`,
+        };
+      }
+      if (usesKeyboard(step) && memory.isPassword(windowId, step.args)) {
+        return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
+      }
+    }
+    return undefined;
+  }
+
+  async run(
+    run: Run,
+    start: AppWindow,
+    steps: ReadonlyArray<Step>,
+    delayMs: number,
+  ): Promise<StepsOutcome> {
+    const { windows } = this.desk;
+    const trail = new Trail(this.desk, start);
+    const used = new Map<number, AppWindow>();
+    let foreground = false;
+    let moves = false;
+    const opened = () => trail.opened.flatMap((id) => windows.known(id) ?? []);
+    const outcome = (failure?: StepsOutcome["failure"]): StepsOutcome => ({
+      foreground,
+      used: [...used.values()],
+      opened: opened(),
+      later: async () => {
+        const before = new Set(trail.opened);
+        await trail.update();
+        return opened().filter((window) => !before.has(window.windowId));
+      },
+      under: async () =>
+        (await trail.updateWithin(CLOSE_MS, run.signal)) ? trail.top(run) : undefined,
+      ...(failure ? { failure } : {}),
+    });
+    for (const [index, step] of steps.entries()) {
+      if (index > 0 && delayMs > 0) await pause(delayMs, run.signal);
+      const last = index === steps.length - 1;
+      const wanted = this.windowOf(run, step);
+      if (wanted !== undefined) trail.goTo(wanted);
+      // What a click, a key or a menu opens has had the time of the cursor's way here to appear.
+      const stays = async () => !moves || wanted !== undefined || !(await trail.update());
+      const attempt = async (still: () => Promise<boolean>): Promise<Failure | undefined> => {
+        const window = trail.top(run, step);
+        if (!window) return GONE;
+        this.desk.take(run, window, "act", true);
+        used.delete(window.windowId);
+        used.set(window.windowId, window);
+        const latest = async () => {
+          if (wanted === undefined) await trail.update();
+          return trail.top(run);
+        };
+        const done = await this.perform(run, window, step, { last, still, latest }).catch(
+          (error: unknown) => {
+            if (error instanceof WindowGone) return { failure: GONE, foreground: false };
+            throw error;
+          },
+        );
+        foreground ||= done.foreground;
+        return done.failure;
+      };
+      let failure = await attempt(stays);
+      // Nothing was sent, because a dialog has opened or closed since: the step was meant for the window that is next.
+      const mayMove = wanted === undefined && failure !== undefined && notSent(failure);
+      if (failure === MOVED || (mayMove && (await trail.updateWithin(CLOSE_MS, run.signal)))) {
+        failure = await attempt(async () => true);
+      }
+      if (failure) {
+        await trail.update();
+        return outcome({ ...failure, index });
+      }
+      moves = /click|press|menu/.test(step.tool);
+      const next = steps[index + 1];
+      if (opensDialog(step)) await trail.updateWithin(DIALOG_MS, run.signal);
+      else if (!next) await trail.update();
+      // Keys do not fail in a window that is closing: they are lost.
+      else if (moves && trail.mayClose && /type|press/.test(next.tool) && !named(next)) {
+        await trail.updateWithin(CLOSE_MS, run.signal);
+      }
+    }
+    return outcome();
+  }
+
+  /** What went wrong, in words an agent can act on. */
+  reason({ message }: Failure, window: AppWindow | undefined): string {
+    const busy = busyWindow(message);
+    if (busy === undefined || busy === window?.windowId) return tidy(message);
+    const title = safeName(this.desk.windows.known(busy)?.title ?? "");
+    return `window ${busy}${title && ` "${title}"`} of the app has its keyboard: finish or close that one first`;
+  }
+
+  private async perform(
+    run: Run,
+    window: AppWindow,
+    step: Step,
+    { last, still, latest }: Circumstances,
+  ): Promise<{ failure?: Failure | undefined; foreground: boolean }> {
+    const { desk } = this;
+    const done = (failure?: Failure, foreground = false) => ({ failure, foreground });
+    if (step.tool === "wait") return done(await this.wait(run, latest, step.args));
+    if (step.tool === "draw") return done(await this.canvas.draw(run, window, step.args));
+    const memory = desk.memory(run);
+    if (byPixel(step) && !memory.shot(window.windowId, window.bounds)) return done(NO_SCREENSHOT);
+    const missing = named(step) ? await this.locate(run, window, step) : undefined;
+    if (missing) return done(missing);
+
+    const message = await this.message(run, window, step);
+    const seen = await desk.show(run, window, message);
+    if (!(await still())) return done(MOVED);
+    if (await this.typesPassword(run, window, step)) {
+      return done({ code: PASSWORD_FIELD, message: PASSWORD_ADVICE });
+    }
+    const watch = seen ? this.accompany(window, message, step) : undefined;
+    try {
+      const failure = await this.send(run, window, step, { last });
+      if (!failure || !needsForeground(failure)) return done(failure);
+      const again = await desk.inForeground(run, window, async () => {
+        // Real clicks are coming: none may land on the bar.
+        desk.overlay.interactive(false);
+        try {
+          return await this.send(run, window, step, { last, inForeground: true });
+        } finally {
+          desk.overlay.interactive(true);
+        }
+      });
+      return done(again, true);
+    } finally {
+      watch?.();
+      desk.bump(window.windowId);
+    }
+  }
+
+  /** Finds what a step names, in a new read if need be. Returns why it is not to be found. */
+  private async locate(run: Run, window: AppWindow, step: Step): Promise<Failure | undefined> {
+    const { args } = step;
+    const find = () => this.desk.memory(run).find(window.windowId, args);
+    // Something that had a ref and is gone does not come back with the same one.
+    const isGone = /^e\d+$/.test(String(args.ref));
+    let found = find();
+    for (const until = this.desk.now() + APPEAR_MS; found.length === 0 && !isGone;) {
+      await this.reader.refresh(run, window);
+      found = find();
+      if (this.desk.now() >= until) break;
+      if (found.length === 0) await pause(150, run.signal);
+    }
+    if (found.length === 1) return undefined;
+    if (found.length > 1) {
+      const some = found.slice(0, 6).map(describe).join(", ");
+      return { code: "", message: `${found.length} things fit, give one's ref: ${some}` };
+    }
+    const what = [args.ref, args.role, args.name && JSON.stringify(args.name)].filter(Boolean);
+    return { code: NOT_THERE, message: `${what.join(" ")} is not in window ${window.windowId}` };
+  }
+
+  private async send(
+    run: Run,
+    window: AppWindow,
+    step: Step,
+    how: { last: boolean; inForeground?: boolean },
+    fresh = false,
+  ): Promise<Failure | undefined> {
+    const { desk } = this;
+    const { inForeground } = how;
+    if (step.tool === "menu") {
+      const delivery_mode = inForeground ? "foreground" : "background";
+      const args = { ...windowArgs(window), path: step.args.path, delivery_mode };
+      return failureOf(await desk.drive(run, "invoke_menu", args));
+    }
+    const failure = failureOf(
+      await desk.drive(run, "run_steps", {
+        ...windowArgs(window),
+        steps: this.driverSteps(run, window, step, how.last),
+        ...(inForeground ? { foreground_fallback: true } : {}),
+      }),
+    );
+    // The driver was started again and has forgotten the window. The refs outlast that.
+    if (failure && !fresh && isStale(failure)) {
+      await this.reader.refresh(run, window);
+      return this.send(run, window, step, how, true);
+    }
+    return failure;
+  }
+
+  /** A step in the driver's words. */
+  private driverSteps(run: Run, { windowId }: AppWindow, { tool, args }: Step, last: boolean) {
+    const memory = this.desk.memory(run);
+    const node = memory.find(windowId, args)[0];
+    const token = node && memory.token(windowId, node);
+    const { ref, name, role, window_id, modifiers, ...rest } = args;
+    const where: Args = token ? { element_token: token } : {};
+    const held = modifiers === undefined ? {} : { modifier: modifiers };
+    // The driver waits about 300 ms after a step for the window to settle. Between steps the next one looks for itself.
+    const settles = last || this.desk.platform !== "darwin";
+    const one = (name: string, more: Args, waits = settles) => ({
+      tool: name,
+      args: { ...more, ...(waits || name === "move_cursor" ? {} : { post_action_wait: "none" }) },
+    });
+    switch (tool) {
+      case "type":
+        // A spreadsheet takes text into the cell that is selected, and no other way.
+        return node?.cell
+          ? [one("click", where, false), one("type_text", rest)]
+          : [one("type_text", { ...where, ...rest })];
+      case "press": {
+        const keys = keysOf(String(args.key));
+        const press = keys.length > 1 ? { keys } : { key: keys[0] };
+        const times = num(args.times) ?? 1;
+        return Array.from({ length: times }, (_, i) =>
+          one(
+            keys.length > 1 ? "hotkey" : "press_key",
+            { ...where, ...press },
+            settles && i === times - 1,
+          ),
+        );
+      }
+      case "drag": {
+        const { x: from_x, y: from_y, duration_ms = DRAG_MS, ...ends } = rest;
+        return [one("drag", { from_x, from_y, ...ends, ...held, duration_ms })];
+      }
+      case "hover":
+        return [one("move_cursor", rest)];
+      default:
+        return [one(tool, { ...where, ...rest, ...held })];
+    }
+  }
+
+  /** Waits for a time, or until some text is in the window or gone from it. */
+  private async wait(
+    run: Run,
+    latest: Circumstances["latest"],
+    args: Args,
+  ): Promise<Failure | undefined> {
+    const wanted = (args.text ?? args.gone) as string | undefined;
+    if (wanted === undefined) {
+      await pause(num(args.ms) ?? 1000, run.signal);
+      return undefined;
+    }
+    const { desk } = this;
+    const part = wanted.toLowerCase();
+    for (const until = desk.now() + (num(args.timeout_ms) ?? WAIT_MS); ;) {
+      const window = await latest();
+      if (!window) return GONE;
+      desk.pointer.follow(window.windowId, { action: "move", label: desk.words.working });
+      const { title, nodes } = await this.reader.refresh(run, window);
+      const texts = [title, ...[...everyNode(nodes)].map((n) => `${n.label} ${n.value ?? ""}`)];
+      const there = texts.some((text) => text.toLowerCase().includes(part));
+      if (there === (args.gone === undefined)) return undefined;
+      if (desk.now() >= until) {
+        const what = args.gone === undefined ? "did not appear" : "is still there";
+        return { code: "", message: `${JSON.stringify(wanted)} ${what} in time` };
+      }
+      await pause(200, run.signal);
+    }
+  }
+
+  // What the user sees
+
+  /**
+   * What the cursor shows for a step, and where: at what the step names, or else at what has the keyboard. In a text area it
+   * is the insertion point. When the app does not say what has the keyboard, it is probably where the last click went.
+   */
+  private async message(run: Run, window: AppWindow, step: Step): Promise<CursorMessage> {
+    const { pid, windowId, bounds } = window;
+    const { tool, args } = step;
+    const memory = this.desk.memory(run);
+    const [node] = memory.find(windowId, args);
+    const { at: named, to, last } = memory.target(windowId, tool, args, bounds);
+    const area = tool === "type" && node?.role === "textarea" ? node.frame : undefined;
+    const asks = (tool === "type" || tool === "press") && (!named || area);
+    const focus = asks ? (await this.desk.focus({ pid, windowId })).at : undefined;
+    const at = named && !(area && focus && contains(area, focus)) ? named : (focus ?? last);
+    return {
+      ...describeStep(tool, args, node, this.desk.words),
+      ...(at ? { at } : {}),
+      ...(to ? { to } : {}),
+      ...(tool === "drag" ? { ms: num(args.duration_ms) ?? DRAG_MS } : {}),
+    };
+  }
+
+  /**
+   * Keeps the cursor true while a step runs: along with text that fills one cell or field after another, and otherwise
+   * "Still working…" after a while. Returns what ends it.
+   */
+  private accompany({ pid, windowId }: AppWindow, message: CursorMessage, { args }: Step) {
+    const { pointer, focus } = this.desk;
+    if (!/[\t\n]./s.test(String(args.text ?? ""))) return pointer.stillWorking(windowId);
+    let { at } = message;
+    let ended = false;
+    const follow = async () => {
+      for (let quiet = 1; ; quiet++) {
+        await pause(FOLLOW_MS);
+        const now = (await focus({ pid, windowId })).at ?? at;
+        if (ended || !now) return;
+        // Said again now and then, or the cursor would go back to rest.
+        if (now.x === at?.x && now.y === at.y && quiet * FOLLOW_MS < 400) continue;
+        pointer.follow(windowId, { ...message, at: (at = now) });
+        quiet = 0;
+      }
+    };
+    void follow();
+    return () => {
+      ended = true;
+    };
+  }
+
+  // Passwords
+
+  /**
+   * Whether a step would type, or paste, into a password field. Asked as the step is about to run: a click, a Tab or the page
+   * itself may have moved the keyboard since the agent last looked.
+   */
+  private async typesPassword(run: Run, window: AppWindow, step: Step): Promise<boolean> {
+    const { pid, windowId } = window;
+    if (!usesKeyboard(step)) return false;
+    if (!spansFields(step)) {
+      const known = named(step)
+        ? this.desk.memory(run).isPassword(windowId, step.args)
+        : (await this.desk.focus({ pid, windowId })).password;
+      if (known !== undefined) return known;
+      // Nobody knows what has the keyboard, and a menu command that pastes is rare.
+      if (step.tool === "menu") return false;
+    }
+    // Then a password field anywhere in the window is one too many. Vixi's own session: a read ends the agent's tokens.
+    const look = await this.desk.system("get_window_state", {
+      ...windowArgs(window),
+      include_screenshot: false,
+      tree_format: "elements",
+      max_elements: 2000,
+    });
+    if (look.isError)
+      throw new Refused({ status: "error", code: "driver_error", message: look.text });
+    return ((look.data.elements ?? []) as RawElement[]).some(isPasswordField);
+  }
+}

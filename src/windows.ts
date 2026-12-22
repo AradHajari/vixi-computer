@@ -2,22 +2,36 @@
 import type { DriverResult } from "./driver/mcpStdio.ts";
 import type { Front } from "./leases.ts";
 import { isBlockedApp, plainName } from "./policy.ts";
-import type { ComputerApp, ToolOutcome } from "./protocol.ts";
+import { Refused, type ComputerApp, type ToolOutcome } from "./protocol.ts";
 import { redactSecrets } from "./redact.ts";
-import { parseRect, type Rect } from "./windowMemory.ts";
+import { parseRect, type Rect } from "./outline.ts";
 
 type Args = Readonly<Record<string, unknown>>;
 
-export interface WindowTarget {
+/** An app a call is about. One that is not running has no pid, and a running one may have no window. */
+export interface Target {
   readonly appId: string;
   readonly name: string;
   readonly pid?: number;
   readonly windowId?: number;
-  readonly title?: string;
+}
+
+export interface AppWindow extends Target {
+  readonly pid: number;
+  readonly windowId: number;
+  readonly title: string;
   /** Menus, tooltips and floating palettes sit above normal windows, which are on layer 0. */
-  readonly layer?: number;
+  readonly layer: number;
   readonly bounds?: Rect;
 }
+
+/** Open and Save panels are on macOS's layer for modal panels. */
+const MODAL_LAYER = 8;
+
+/** A window to answer, not a menu, a tooltip or a hint that comes and goes. */
+export const isDialog = ({ layer, title, bounds }: AppWindow) =>
+  (layer === 0 || layer === MODAL_LAYER) &&
+  Boolean(title || !bounds || (bounds.width >= 160 && bounds.height >= 80));
 
 interface RawApp {
   readonly name?: string;
@@ -70,7 +84,7 @@ export function mainFirst(raw: unknown): RawWindow[] {
 
 export class WindowDirectory {
   /** Every window of the last listing, blocked apps included: the live view has to know what it must not show. */
-  private targets = new Map<number, WindowTarget>();
+  private targets = new Map<number, AppWindow>();
   /** The user's front window at the last listing. */
   front: Front | undefined;
   private readonly read: (tool: string) => Promise<DriverResult>;
@@ -79,12 +93,12 @@ export class WindowDirectory {
     this.read = read;
   }
 
-  known(windowId: number): WindowTarget | undefined {
+  known(windowId: number): AppWindow | undefined {
     return this.targets.get(windowId);
   }
 
-  /** The windows of an app in the last listing. */
-  ofApp(pid: number | undefined): WindowTarget[] {
+  /** The windows of an app in the last listing, its main window first. */
+  ofApp(pid: number | undefined): AppWindow[] {
     return [...this.targets.values()].filter((w) => pid !== undefined && w.pid === pid);
   }
 
@@ -109,7 +123,7 @@ export class WindowDirectory {
       .filter((w) => w.pid === pid && !w.layer)
       .toSorted((a, b) => (b.z_index ?? -1) - (a.z_index ?? -1))[0]?.window_id;
     this.front = pid === undefined ? undefined : { pid, windowId };
-    const targets = new Map<number, WindowTarget>();
+    const targets = new Map<number, AppWindow>();
     for (const w of windows) {
       if (w.window_id === undefined || w.pid === undefined) continue;
       const name = w.app_name ?? `pid ${w.pid}`;
@@ -133,7 +147,7 @@ export class WindowDirectory {
   }
 
   /** What the system knows an app as, running or not, by its id, name or path. */
-  async installed(wanted: string): Promise<{ appId: string; name: string } | ToolOutcome> {
+  async installed(wanted: string): Promise<Target> {
     const name = plainName(wanted);
     const apps = ((await this.read("list_apps")).data.apps ?? []) as RawApp[];
     const same = (known: string | undefined) => known?.toLowerCase() === name.toLowerCase();
@@ -142,17 +156,22 @@ export class WindowDirectory {
       apps.find((a) => same(a.name) || a.launch_path === wanted);
     if (app) return { appId: app.bundle_id ?? app.name ?? name, name: app.name ?? name };
     // Not every place an app can be in is searched, so a plain name may still start one.
-    return /[\\/]/.test(name)
-      ? { status: "not_found", message: `${wanted} is not an installed app: give its name or id` }
-      : { appId: name, name };
+    if (!/[\\/]/.test(name)) return { appId: name, name };
+    throw new Refused({
+      status: "not_found",
+      message: `${wanted} is not an installed app: give its name or id`,
+    });
   }
 
-  /** The window a call names, or its app's main window. An explicit window_id has to exist and belong to the named app. */
-  async resolve(args: Args): Promise<WindowTarget | ToolOutcome> {
+  /**
+   * The window a call names, or its app's main window, or the app if it has none. An explicit window_id has to exist and
+   * belong to the named app.
+   */
+  async resolve(args: Args): Promise<Target> {
     const named = typeof args.app === "string" ? args.app : undefined;
     const app = named && plainName(named).toLowerCase();
     const windowId = typeof args.window_id === "number" ? args.window_id : undefined;
-    if (app && isBlockedApp({ appId: app })) return blocked(named!);
+    if (app && isBlockedApp({ appId: app })) throw new Refused(blocked(named!));
     const match = (await this.list()).find(
       (a) =>
         (!app || a.appId.toLowerCase() === app || a.name.toLowerCase() === app) &&
@@ -160,10 +179,10 @@ export class WindowDirectory {
     );
     if (!match) {
       const what = windowId === undefined ? `app ${named}` : `window ${windowId}`;
-      return {
+      throw new Refused({
         status: "not_found",
         message: `no running ${what}${windowId !== undefined && named ? ` of ${named}` : ""}: call computer_list`,
-      };
+      });
     }
     const window = windowId ?? match.windows[0]?.windowId;
     return (window === undefined ? undefined : this.targets.get(window)) ?? match;

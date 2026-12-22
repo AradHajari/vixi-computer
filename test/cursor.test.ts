@@ -5,7 +5,7 @@ import { ENGLISH, languageOf, pickLanguage } from "../src/words.ts";
 import table from "../src/words.json" with { type: "json" };
 import { answer, settle, world } from "./helpers.ts";
 
-const click = (args: Record<string, unknown>) => ({ tool: "click", args });
+const click = (args: Record<string, unknown>) => ({ tool: "click", ...args });
 
 describe("the cursor and the action are one motion", () => {
   beforeEach(() => {
@@ -51,16 +51,16 @@ describe("the cursor and the action are one motion", () => {
 
   it("points at what the step acts on: an element, a pixel, or where the typing goes", async () => {
     const { call, cursors } = world();
-    await call("computer_observe", { app: "Notes" });
+    await call("computer_observe", { app: "Notes", screenshot: true });
     cursors.length = 0;
     await call("computer_act", {
       app: "Notes",
       steps: [
-        click({ element_token: "s1:1" }),
+        click({ ref: "e1" }),
         click({ x: 500, y: 100 }),
-        { tool: "set_value", args: { element_token: "s1:2", value: "milk" } },
-        { tool: "drag", args: { from_x: 0, from_y: 0, to_x: 200, to_y: 100, duration_ms: 700 } },
-        { tool: "press_key", args: { key: "escape" } },
+        { tool: "set_value", ref: "e2", value: "milk" },
+        { tool: "drag", x: 0, y: 0, to_x: 200, to_y: 100, duration_ms: 700 },
+        { tool: "press", key: "escape" },
       ],
     });
     expect(cursors).toEqual([
@@ -81,8 +81,8 @@ describe("the cursor and the action are one motion", () => {
 
   it("finds an element also when the agent read the window without a screenshot", async () => {
     const { call, cursors } = world();
-    await call("computer_observe", { app: "Notes", screenshot: false });
-    await call("computer_act", { app: "Notes", steps: [click({ element_token: "s1:1" })] });
+    await call("computer_observe", { app: "Notes" });
+    await call("computer_act", { app: "Notes", steps: [click({ ref: "e1" })] });
     expect(cursors.at(-1)).toMatchObject({ label: "Clicking Save", at: { x: 30, y: 20 } });
   });
 
@@ -90,9 +90,9 @@ describe("the cursor and the action are one motion", () => {
     const { call, cursors } = world();
     await call("computer_observe", { app: "Notes" });
     cursors.length = 0;
-    const type = { tool: "type_text", args: { text: "a" } };
-    const tab = { tool: "press_key", args: { key: "tab" } };
-    const steps = [click({ element_token: "s1:1" }), type, tab, type];
+    const type = { tool: "type", text: "a" };
+    const tab = { tool: "press", key: "tab" };
+    const steps = [click({ ref: "e1" }), type, tab, type];
     await call("computer_act", { app: "Notes", steps });
     const save = { x: 30, y: 20 };
     expect(cursors.map((c) => c.at)).toEqual([save, save, undefined, undefined]);
@@ -104,16 +104,17 @@ describe("the cursor and the action are one motion", () => {
     await call("computer_observe", { app: "Notes" });
     cursors.length = 0;
     const steps = [
-      click({ element_token: "s1:1" }),
-      { tool: "type_text", args: { text: "a" } },
-      { tool: "press_key", args: { key: "tab" } },
-      { tool: "invoke_menu", args: { path: ["File", "Save"] } },
+      click({ ref: "e1" }),
+      { tool: "type", text: "a" },
+      { tool: "press", key: "tab" },
+      { tool: "menu", path: ["File", "Save"] },
     ];
     await call("computer_act", { app: "Notes", steps });
     expect(cursors.map((c) => c.at)).toEqual([{ x: 30, y: 20 }, at, at, undefined]);
   });
 
   it("types into a text area at its insertion point, once that is where the keyboard is", async () => {
+    vi.setTimerTickMode("nextTimerAsync");
     let at = { x: 40, y: 60 };
     const area = {
       element_index: 2,
@@ -128,7 +129,7 @@ describe("the cursor and the action are one motion", () => {
     });
     await call("computer_observe", { app: "Notes" });
     cursors.length = 0;
-    const steps = [{ tool: "type_text", args: { element_token: "s1:2", text: "a" } }];
+    const steps = [{ tool: "type", ref: "e1", text: "a" }];
     await call("computer_act", { app: "Notes", steps });
     at = { x: 40, y: 400 };
     await call("computer_act", { app: "Notes", steps });
@@ -150,7 +151,7 @@ describe("the cursor and the action are one motion", () => {
         },
       },
     });
-    const steps = [{ tool: "type_text", args: { text: "a\tb\tc\td" } }];
+    const steps = [{ tool: "type", text: "a\tb\tc\td" }];
     const acting = call("computer_act", { app: "Notes", steps });
     await vi.advanceTimersByTimeAsync(1000);
     expect((await acting).status).toBe("ok");
@@ -183,15 +184,13 @@ describe("the cursor and the action are one motion", () => {
 describe("labels", () => {
   it("names the target, never what is typed", () => {
     const field = { label: "Name", role: "AXTextField" };
-    expect(describeStep("type_text", { text: "hunter2" }, field).label).toBe("Typing in Name");
-    expect(describeStep("type_text", { text: "hunter2" }).label).toBe("Typing");
+    expect(describeStep("type", { text: "hunter2" }, field).label).toBe("Typing in Name");
+    expect(describeStep("type", { text: "hunter2" }).label).toBe("Typing");
     const secret = { label: "anything", role: "AXTextField", password: true };
-    expect(describeStep("type_text", { text: "hunter2" }, secret).label).toBe("Typing in Password");
-    expect(describeStep("press_key", { key: "a" }).label).toBe("Pressing a key");
-    expect(describeStep("hotkey", { keys: ["cmd", "s"] }).label).toBe("Pressing cmd+s");
-    expect(describeStep("invoke_menu", { path: ["File", "Save"] }).label).toBe(
-      "Selecting File › Save",
-    );
+    expect(describeStep("type", { text: "hunter2" }, secret).label).toBe("Typing in Password");
+    expect(describeStep("press", { key: "a" }).label).toBe("Pressing a key");
+    expect(describeStep("press", { key: "cmd+s" }).label).toBe("Pressing cmd+s");
+    expect(describeStep("menu", { path: ["File", "Save"] }).label).toBe("Selecting File › Save");
   });
 
   it("speaks 23 languages, each of them completely", () => {

@@ -104,7 +104,11 @@ async function startDriver(): Promise<McpStdioDriver> {
 }
 
 /** Driver sessions, each started on first use and again after it has died. */
-export function driverPool(start: () => Promise<McpStdioDriver> = startDriver): Drivers {
+export function driverPool(
+  start: () => Promise<McpStdioDriver> = startDriver,
+  stop: () => Promise<void> = async () =>
+    process.platform === "darwin" ? stopMacApp() : undefined,
+): Drivers {
   const sessions = new Map<string, Promise<McpStdioDriver>>();
   // The first session installs and starts the app; the others wait for it.
   let starting: Promise<unknown> = Promise.resolve();
@@ -120,6 +124,21 @@ export function driverPool(start: () => Promise<McpStdioDriver> = startDriver): 
       // Before anything is awaited, so that two calls at once share one driver.
       sessions.set(session, next);
       return next;
+    },
+    restart: () => {
+      const old = [...sessions.values()];
+      sessions.clear();
+      // New sessions wait for this, as they do for each other.
+      const ended = starting.then(async () => {
+        for (const session of old) {
+          const driver = await session.catch(() => undefined);
+          await driver?.idle();
+          await driver?.close();
+        }
+        await stop();
+      });
+      starting = ended.catch(() => undefined);
+      return ended;
     },
     close: async (session) => {
       const ending = session === undefined ? [...sessions.keys()] : [session];

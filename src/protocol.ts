@@ -46,6 +46,13 @@ export type ErrorCode =
   | "user_took_over"
   | "driver_error";
 
+/** What an agent sees of windows. */
+export interface Read {
+  /** Wrapped as untrusted: `<screen_text untrusted="true">…`. */
+  readonly screen_text?: string;
+  readonly screenshots?: ReadonlyArray<{ readonly mime: string; readonly data: string }>;
+}
+
 /** Every tool returns one of these. Agents branch on `status`. */
 export type ToolOutcome<T = unknown> =
   | { readonly status: "ok"; readonly result: T }
@@ -67,12 +74,23 @@ export type ToolOutcome<T = unknown> =
     }
   | { readonly status: "not_found"; readonly message: string }
   | { readonly status: "blocked"; readonly message: string }
-  | { readonly status: "handoff"; readonly message: string }
+  | { readonly status: "handoff"; readonly message: string; readonly seen?: Read }
   | {
       readonly status: "error";
       readonly code: ErrorCode;
       readonly message: string;
+      /** The windows as the steps left them. */
+      readonly seen?: Read;
     };
+
+/** Ends a call from wherever it is, with this for an answer. */
+export class Refused extends Error {
+  readonly outcome: ToolOutcome;
+  constructor(outcome: ToolOutcome) {
+    super(outcome.status);
+    this.outcome = outcome;
+  }
+}
 
 export type ConsentReason =
   "control_app" | "protected_app" | "clipboard" | "kill_app" | "full_screen";
@@ -114,12 +132,11 @@ export interface StreamFrame {
   readonly at: number;
 }
 
-/** The 8 MCP tools. Names are the wire contract for every client. */
+/** The 7 MCP tools. Names are the wire contract for every client. */
 export const COMPUTER_TOOL_NAMES = [
   "computer_list",
   "computer_observe",
   "computer_act",
-  "computer_draw",
   "computer_app",
   "computer_clipboard",
   "computer_handoff",

@@ -9,7 +9,7 @@ import type { Driver, DriverCallOptions, DriverResult, Drivers } from "../src/dr
 import { ComputerEngine, type EngineOptions } from "../src/engine.ts";
 import type { CursorMessage, Overlay, OverlayEvent } from "../src/overlay.ts";
 import type { Pen, PenJob } from "../src/pen.ts";
-import type { CallerContext, ComputerToolName, ToolOutcome } from "../src/protocol.ts";
+import type { CallerContext, ComputerToolName, Read, ToolOutcome } from "../src/protocol.ts";
 
 type Args = Record<string, unknown>;
 type Handler = (args: Args, options?: DriverCallOptions) => DriverResult | Promise<DriverResult>;
@@ -61,13 +61,7 @@ const WINDOWS = [
   { window_id: 52, pid: 500, title: "Downloads", bounds: BOUNDS, z_index: 5 },
 ];
 
-/** The window every app shows. The screenshot is twice the size of the window, as on a Retina display. */
-const TREE = [
-  '- [1] AXButton "Save"',
-  '- [2] AXTextField "Search"',
-  '- [3] AXTextField "Code"',
-].join("\n");
-
+/** What every window has in it. The first read gives them the refs e1, e2 and e3. */
 export const ELEMENTS = [
   { element_index: 1, role: "AXButton", label: "Save", frame: { x: 110, y: 60, w: 40, h: 20 } },
   {
@@ -115,6 +109,7 @@ export function world(options: WorldOptions = {}): World {
   const jobs: PenJob[] = [];
   let snapshot = 0;
   let picture = 0;
+  let acted = 0;
 
   const tools: Record<string, Handler> = {
     health_report: () => answer({ driver_version: "0.83.0", checks: [] }),
@@ -127,17 +122,19 @@ export function world(options: WorldOptions = {}): World {
           ...w,
         })),
       }),
-    // Like the driver, it says where the window is only along with a screenshot.
+    // Every step leaves its mark. A screenshot is twice the size of the window, as on a Retina display.
     get_window_state: ({ include_screenshot, session }) => {
       if (session !== "vixi") snapshot++;
-      const state = { snapshot_id: `s${snapshot}`, elements: ELEMENTS };
+      const marks = [{ role: "AXStaticText", value: `${acted} changes` }];
+      const state = { snapshot_id: `s${snapshot}`, elements: ELEMENTS, observations: marks };
       return include_screenshot === false
-        ? answer(state, TREE)
-        : answer({ ...state, window_bounds: BOUNDS }, TREE, {
+        ? answer(state)
+        : answer({ ...state, window_bounds: BOUNDS }, "", {
             image: { mime: "image/png", data: png(1200, 800, picture++) },
           });
     },
-    run_steps: () => answer({ steps: [] }),
+    run_steps: () => (acted++, answer({ steps: [] })),
+    invoke_menu: () => (acted++, answer()),
     ...options.tools,
   };
   const driver: Driver = {
@@ -148,7 +145,11 @@ export function world(options: WorldOptions = {}): World {
     },
     close: async () => undefined,
   };
-  const drivers: Drivers = { get: async () => driver, close: async () => undefined };
+  const drivers: Drivers = {
+    get: async () => driver,
+    close: async () => undefined,
+    restart: async () => void log.push("restart"),
+  };
 
   let emit: (event: OverlayEvent) => void = () => undefined;
   const show = (windowId: number, message: CursorMessage) => {
@@ -209,6 +210,12 @@ export function world(options: WorldOptions = {}): World {
 export const result = (outcome: ToolOutcome): Record<string, unknown> => {
   if (outcome.status !== "ok") throw new Error(JSON.stringify(outcome));
   return outcome.result as Record<string, unknown>;
+};
+
+/** The text of windows in an answer, whether the call went well or not. */
+export const screen = (outcome: ToolOutcome): string => {
+  const read = "seen" in outcome ? outcome.seen : outcome.status === "ok" ? outcome.result : {};
+  return (read as Read).screen_text ?? "";
 };
 
 /** Lets every promise that can settle now do so, with fake timers. */

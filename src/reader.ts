@@ -1,0 +1,201 @@
+// Reads windows for an agent: the outline or what changed in it, and a picture where that is asked for or all there is.
+import { setupActions } from "./consent.ts";
+import { fail, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
+import type { DriverResult } from "./driver/mcpStdio.ts";
+import { write, writeChanges, type Outline } from "./outline.ts";
+import { wrapScreenText } from "./policy.ts";
+import { pause } from "./presence.ts";
+import { Refused, type Read } from "./protocol.ts";
+import { frameHash } from "./stream.ts";
+import { imageSize, type Recorded } from "./windowMemory.ts";
+import type { AppWindow } from "./windows.ts";
+
+const MAX_ELEMENTS = 1500;
+const MAX_CHARS = 12_000;
+/** Beyond this share of the outline, a list of changes is no shorter to read than the outline itself. */
+const MOSTLY_NEW = 0.6;
+const REPAIRS = 2;
+
+export interface Look {
+  /** Undefined: only of a window that says nothing about what is in it. */
+  readonly screenshot?: boolean | undefined;
+  readonly highRes?: boolean | undefined;
+  readonly query?: string | undefined;
+  readonly maxChars?: number | undefined;
+  /** Only what is different from the last read, if there was one. */
+  readonly changes?: boolean | undefined;
+}
+
+export interface Reading {
+  readonly text: string;
+  readonly image?: NonNullable<DriverResult["image"]>;
+  /** Whether anything is different from the last read. */
+  readonly changed: boolean;
+  /** There was something in it at the last read, and there is nothing now: it is closing. */
+  readonly emptied?: boolean;
+}
+
+/** Several readings as one answer. */
+export const together = (readings: ReadonlyArray<Reading>): Read => {
+  const screenshots = readings.flatMap(({ image }) => image ?? []);
+  return {
+    screen_text: wrapScreenText(readings.map(({ text }) => text).join("\n\n")),
+    ...(screenshots.length > 0 ? { screenshots } : {}),
+  };
+};
+
+/** A window the app draws all by itself: there is nothing to read in it, only to look at. */
+const isBlank = ({ nodes }: Outline) =>
+  nodes.every(({ label, children }) => label === "close window" && children.length === 0);
+
+/** macOS keeps a dead line to an app that replaced itself while it was starting, and only a new driver gets another one. */
+const isCutOff = ({ data }: DriverResult) =>
+  data.degraded === true && /ax_window_unresolved.*-25204/s.test(String(data.degraded_reason));
+
+/** The window closed before it could be read. */
+export class WindowGone extends Refused {
+  constructor({ windowId }: AppWindow) {
+    super({ status: "not_found", message: `window ${windowId} is gone: call computer_list` });
+  }
+}
+
+export class Reader {
+  private readonly desk: Desk;
+  private readonly repairs = new Map<number, number>();
+
+  constructor(desk: Desk) {
+    this.desk = desk;
+  }
+
+  /** Reads a window with Vixi's status on it. */
+  async look(run: Run, window: AppWindow, look: Look): Promise<Reading> {
+    const { words, pointer } = this.desk;
+    const done = pointer.look(window.windowId, look.screenshot ? words.viewing : words.reading);
+    try {
+      return await this.read(run, window, look);
+    } finally {
+      done();
+    }
+  }
+
+  async read(run: Run, window: AppWindow, look: Look): Promise<Reading> {
+    const state = await this.state(run, window, look.screenshot ? pictureArgs(look) : {});
+    const memory = this.desk.memory(run);
+    const seen = memory.record(window.windowId, state.data, window.bounds);
+    const { before, after } = seen;
+    if (before && !isBlank(before) && isBlank(after)) {
+      return { text: `window ${window.windowId} is empty now`, changed: true, emptied: true };
+    }
+    const wanted = look.screenshot ?? isBlank(after);
+    const picture = wanted
+      ? await this.picture(run, window, look, look.screenshot ? state : undefined)
+      : undefined;
+    const written = this.written(run, window, look, seen);
+    const same = picture !== undefined && !picture.isNew && look.screenshot !== true;
+    return {
+      text: same ? `${written.text}\nit looks the same as before` : written.text,
+      ...(picture && !same ? { image: picture.image } : {}),
+      changed: written.changed || picture?.isNew === true,
+    };
+  }
+
+  /** Reads a window again so that its refs are good for the driver's next step. */
+  async refresh(run: Run, window: AppWindow): Promise<Outline> {
+    const state = await this.state(run, window, {});
+    const memory = this.desk.memory(run);
+    return memory.record(window.windowId, state.data, window.bounds, false).after;
+  }
+
+  /** Whether two looks at a window show the same. */
+  async fingerprint(run: Run, window: AppWindow): Promise<string | undefined> {
+    const { image } = await this.desk.drive(run, "get_window_state", {
+      ...windowArgs(window),
+      include_accessibility_tree: false,
+      display_only: true,
+    });
+    return image ? frameHash(image.data) : undefined;
+  }
+
+  private written(run: Run, window: AppWindow, look: Look, seen: Recorded) {
+    const { windowId, bounds, name } = window;
+    const { before, after, pairs } = seen;
+    const shot = this.desk.memory(run).shot(windowId, bounds);
+    const scale = shot &&
+      bounds && { x: shot.width / bounds.width, y: shot.height / bounds.height };
+    const writing = { maxChars: look.maxChars ?? MAX_CHARS, scale };
+    const title = JSON.stringify(after.title || window.title);
+    const header = `window ${windowId} ${title} (${name})`;
+    const changes = before && writeChanges(before, after, pairs, writing);
+    const changed = !before || changes !== undefined;
+    if (look.changes && before) {
+      if (!changes) return { text: `${header}: no changes`, changed };
+      if (changes.length < write(after, writing).length * MOSTLY_NEW) {
+        return { text: `${header}, changes:\n${changes}`, changed };
+      }
+    }
+    const text = isBlank(after)
+      ? "the app does not say what is in this window: use the picture"
+      : write(after, writing, look.query);
+    return { text: `${header}\n${text}`, changed };
+  }
+
+  private async picture(run: Run, window: AppWindow, look: Look, state?: DriverResult) {
+    const { desk } = this;
+    const result =
+      state ??
+      (await desk.drive(run, "get_window_state", {
+        ...windowArgs(window),
+        include_accessibility_tree: false,
+        ...pictureArgs(look),
+      }));
+    const { image } = result;
+    if (image) {
+      const hash = frameHash(image.data);
+      const size = imageSize(image.data);
+      const isNew = desk.memory(run).recordShot(window.windowId, size, hash, window.bounds);
+      return { image, isNew };
+    }
+    const error = result.data.screenshot_error as { reason?: string } | undefined;
+    if (error?.reason?.includes("direct_capture_consent_required")) {
+      throw new Refused({
+        status: "setup_required",
+        device: desk.consent.device,
+        missing: ["screen_recording"],
+        actions: setupActions(desk.platform, ["screen_recording"]),
+      });
+    }
+    return undefined;
+  }
+
+  private async state(run: Run, window: AppWindow, more: Args): Promise<DriverResult> {
+    const ask = async () => {
+      const state = await this.desk.drive(run, "get_window_state", {
+        ...windowArgs(window),
+        tree_format: "elements",
+        max_elements: MAX_ELEMENTS,
+        include_screenshot: false,
+        ...more,
+      });
+      if (!state.isError) return state;
+      if (/is not a live window|window_id_not_found/.test(state.text)) throw new WindowGone(window);
+      throw new Refused(fail("driver_error", state.text));
+    };
+    const first = await ask();
+    if (!isCutOff(first)) return first;
+    // An app that is only just starting says the same.
+    await pause(400, run.signal);
+    const second = await ask();
+    const repairs = this.repairs.get(window.pid) ?? 0;
+    if (!isCutOff(second) || repairs >= REPAIRS) return second;
+    this.repairs.set(window.pid, repairs + 1);
+    await this.desk.drivers.restart();
+    return ask();
+  }
+}
+
+const pictureArgs = ({ highRes }: Look): Args => ({
+  include_screenshot: true,
+  ...(highRes
+    ? { screenshot_format: "png", max_image_dimension: 0 }
+    : { screenshot_format: "jpeg", screenshot_quality: 75, max_image_dimension: 1280 }),
+});

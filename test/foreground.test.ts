@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Front } from "../src/leases.ts";
 import { answer, world, type WorldOptions } from "./helpers.ts";
 
-const click = (name: string) => ({ tool: "click", args: { name } });
+const click = (name: string) => ({ tool: "click", name });
 const refused = (args: Record<string, unknown>) =>
   args.foreground_fallback
     ? answer({ steps: [] })

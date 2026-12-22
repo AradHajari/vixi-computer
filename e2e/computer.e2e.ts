@@ -15,7 +15,7 @@ const APP = "Vixi Canvas Test";
 type Content = Array<{ type: string; text?: string; data?: string }>;
 interface Answer {
   readonly status: string;
-  readonly result: Record<string, unknown>;
+  readonly foreground?: boolean;
   readonly text: string;
   readonly image?: string;
 }
@@ -45,9 +45,12 @@ class Agent {
       arguments: args,
     });
     const image = content.find((part) => part.type === "image")?.data;
+    const [first = "", second = ""] = content.flatMap((part) => part.text ?? []);
+    const said = first.startsWith("{") ? (JSON.parse(first) as Partial<Answer>) : undefined;
     return {
-      ...(JSON.parse(content[0]!.text!) as { status: string; result: Record<string, unknown> }),
-      text: content[1]?.text ?? "",
+      status: "ok",
+      ...said,
+      text: said ? second : first,
       ...(image ? { image } : {}),
     };
   }
@@ -112,42 +115,42 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("offers its eight tools", async () => {
+  it("offers its seven tools", async () => {
     const { tools } = await agent.request<{ tools: Array<{ name: string }> }>("tools/list");
-    expect(tools.map((tool) => tool.name)).toHaveLength(8);
+    expect(tools.map((tool) => tool.name)).toHaveLength(7);
   });
 
   it("types and clicks in a window that is not in front, which stays that way", async () => {
     const before = front();
     const seen = await agent.call("computer_observe", { app: APP });
-    expect(seen.status).toBe("ok");
-    expect(seen.image).toBeTruthy();
+    expect(seen.text).toMatch(/textfield e\d+ "Title"/);
+    expect(seen.image).toBeUndefined();
     const got = await during(async () => {
       const outcome = await agent.call("computer_act", {
         app: APP,
         steps: [
-          { tool: "click", args: { name: "Title" } },
-          { tool: "type_text", args: { text: "Hello, wörld ✓" } },
-          { tool: "click", args: { name: "Submit" } },
+          { tool: "click", name: "Title" },
+          { tool: "type", text: "Hello, wörld ✓" },
+          { tool: "click", name: "Submit" },
         ],
-        look_after: true,
       });
-      expect(outcome.result).toMatchObject({ steps: 3, foreground: false });
-      expect(outcome.text).toContain("Hello, wörld ✓");
+      expect(outcome).toMatchObject({ status: "ok" });
+      expect(outcome).not.toHaveProperty("foreground");
+      expect(outcome.text).toMatch(/changes:\n~ textfield e\d+ "Title" = "Hello, wörld ✓"\n/);
     });
     expect(got).toEqual(["submit"]);
     expect(front()).toBe(before);
   });
 
   it("types nothing into a password field, however the keyboard got there", async () => {
-    const { image } = await agent.call("computer_observe", { app: APP });
+    const { image } = await agent.call("computer_observe", { app: APP, screenshot: true });
     const scale = jpegWidth(Buffer.from(image!, "base64")) / 500;
     // The field has no name, so only macOS can tell what it is. Its centre is 23 points above the canvas.
-    const click = { tool: "click", args: { x: 255 * scale, y: 51 * scale } };
-    const tab = { tool: "press_key", args: { key: "tab" } };
-    const title = { tool: "click", args: { name: "Title" } };
-    const type = { tool: "type_text", args: { text: "hunter2" } };
-    const paste = { tool: "hotkey", args: { keys: ["command", "v"] } };
+    const click = { tool: "click", x: 255 * scale, y: 51 * scale };
+    const tab = { tool: "press", key: "tab" };
+    const title = { tool: "click", name: "Title" };
+    const type = { tool: "type", text: "hunter2" };
+    const paste = { tool: "press", key: "cmd+v" };
     for (const steps of [
       [click, type],
       [title, tab, type],
@@ -164,16 +167,13 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
   it("draws a curve as one press, many moves and one release, where it was asked to", async () => {
     const before = front();
     // The screenshot is no larger than 1280 px, and the window is 500 points wide.
-    const { image } = await agent.call("computer_observe", { app: APP });
+    const { image } = await agent.call("computer_observe", { app: APP, screenshot: true });
     const scale = jpegWidth(Buffer.from(image!, "base64")) / 500;
-    const at = (x: number, y: number) => ({ x: Math.round(x * scale), y: Math.round(y * scale) });
+    const at = (x: number, y: number) => [Math.round(x * scale), Math.round(y * scale)];
     const got = await during(async () => {
-      const outcome = await agent.call("computer_draw", {
-        app: APP,
-        points: [at(100, 200), at(250, 120), at(400, 200), at(250, 300)],
-        smooth: true,
-      });
-      expect(outcome).toMatchObject({ status: "ok", result: { strokes: 1 } });
+      const curve = [at(100, 200), at(250, 120), at(400, 200), at(250, 300)];
+      const steps = [{ tool: "draw", strokes: [curve], smooth: true }];
+      expect(await agent.call("computer_act", { app: APP, steps })).toMatchObject({ status: "ok" });
     });
     expect(got.filter((line) => line.startsWith("down"))).toHaveLength(1);
     expect(got.filter((line) => line.startsWith("up"))).toHaveLength(1);
@@ -187,18 +187,23 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
   it("starts an app and works in it without bringing it to the front", async () => {
     const before = front();
     const opened = await agent.call("computer_app", { app: "Calculator", action: "launch" });
-    expect(opened.status).toBe("ok");
-    await agent.call("computer_observe", { app: "Calculator" });
+    expect(opened.text).toContain('"Multiply"');
     const keys = ["All Clear", "7", "Multiply", "6", "Equals"];
     const outcome = await agent.call("computer_act", {
       app: "Calculator",
-      steps: keys.map((name) => ({ tool: "click", args: { name } })),
-      look_after: true,
-      screenshot: false,
+      steps: keys.map((name) => ({ tool: "click", name })),
     });
-    expect(outcome.result).toMatchObject({ foreground: false });
-    expect(outcome.text).toContain('"42"');
+    expect(outcome).not.toHaveProperty("foreground");
+    const { text } = await agent.call("computer_observe", { app: "Calculator" });
+    expect(text).toContain('= "42"');
     expect(front()).toBe(before);
+  });
+
+  it("still reads an app that replaced itself, as some do when they start for the first time", async () => {
+    canvas.kill("SIGUSR1");
+    await vi.waitFor(() => expect(events().at(-1)).toBe("ready"), 10_000);
+    const { text } = await agent.call("computer_observe", { app: APP });
+    expect(text).toMatch(/textfield e\d+ "Title"/);
   });
 });
 
