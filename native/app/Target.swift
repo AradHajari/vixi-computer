@@ -116,17 +116,11 @@ struct Target {
     return Target(window: window, pid: pid, frame: frame)
   }
 
-  /// Does something while the app takes the window for the key one.
-  func whileActive(_ work: (Target) throws -> Void) throws {
-    SkyLight.activate(window: window, true)
-    defer {
-      // Not if the user is in the app by now: they may have taken over in the middle of it.
-      if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
-        SkyLight.activate(window: window, false)
-      }
-    }
-    Thread.sleep(forTimeInterval: 0.05)
-    try work(self)
+  /// The app takes the window for the key one from now on, until no agent works in it any more. Apps such as Blender then look
+  /// where the real mouse is, so `mouse` tells them again where the agent's was.
+  func activate(mouse: CGPoint? = nil) {
+    let isNew = KeyWindow.move(in: pid, to: window)
+    if isNew, let mouse { self.mouse(.mouseMoved, at: mouse, phase: 2, clicks: 0) }
   }
 
   func post(_ event: CGEvent) { SkyLight.post?(pid, event) }

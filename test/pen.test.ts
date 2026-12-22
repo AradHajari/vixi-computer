@@ -64,6 +64,15 @@ describe("the path of a stroke", () => {
     expect(drawPath([corner[0]!, { x: 4000, y: 0 }], { ms: 100 }).length).toBeLessThanOrEqual(13);
   });
 
+  it("stays round in however little time", () => {
+    const circle = Array.from({ length: 9 }, (_, i) => ({
+      x: 40 * Math.cos((i * Math.PI) / 4),
+      y: 40 * Math.sin((i * Math.PI) / 4),
+    }));
+    expect(drawPath(circle, { smooth: true, ms: 20 }).length).toBeGreaterThan(25);
+    expect(drawPath(circle, { ms: 20 })).toHaveLength(9);
+  });
+
   it("copes with points that are all the same", () => {
     expect(drawPath([corner[0]!, corner[0]!])).toEqual([corner[0], corner[0]]);
   });
@@ -92,9 +101,11 @@ describe("the client of the native app", () => {
     const click = { at: { x: 1, y: 2 }, count: 1, isRight: false, modifiers: ["shift"] } as const;
     await client.click(7, click, never);
     const keys = [{ key: "a", modifiers: [] }];
-    await client.press(7, keys, never);
+    await client.press(7, { keys, mouse: { x: 3, y: 4 } }, never);
+    await client.press(7, { keys }, never);
     expect(got).toEqual([
       { windowId: 7, click: { ...click, at: [1, 2] } },
+      { windowId: 7, keys, mouse: [3, 4] },
       { windowId: 7, keys },
     ]);
   });

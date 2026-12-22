@@ -105,7 +105,7 @@ connection. `windowId` is the window server's number of a window, and coordinate
 | `{ keepBack: { id, pid? } }`                                     | sends an app back that puts itself in front, until the connection closes                      |
 | `{ bringForward: { pid, windowId? } }`                           | puts an app in front, with one window                                                         |
 | `{ windowId, click: { at: [x, y], count, isRight, modifiers } }` | clicks in a window whose app doesn't say what is in it; a `count` of 0 only moves the mouse   |
-| `{ windowId, keys: [{ key, modifiers }, …] }`                    | presses keys there                                                                            |
+| `{ windowId, keys: [{ key, modifiers }, …], mouse }`             | presses keys there; `mouse` is where the last click or move was                               |
 | `{ windowId, strokes: [[x, y, x, y, …], …], ms }`                | draws; `ms` is the time from press to release of each stroke                                  |
 
 An answer is one line: what is in the table, `{ ok: true }`, or `{ code, error }`. While the pen draws there is a line

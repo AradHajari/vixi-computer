@@ -5,7 +5,7 @@ import * as NodeNet from "node:net";
 import type { GuardedApp, Hold } from "./frontGuard.ts";
 import type { Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
-import { PenError, type Click, type KeyPress, type Pen, type PenJob } from "./pen.ts";
+import { PenError, type Click, type Pen, type PenJob, type Presses } from "./pen.ts";
 
 const MAX_LINE = 64 * 1024;
 /** Longer than any stroke, or the wait for another agent's: a pen this quiet is not going to answer. */
@@ -60,9 +60,10 @@ export class AppClient implements Pen {
     return this.ask(request, { signal, silenceMs: SILENCE_MS }, isDone);
   }
 
-  press(windowId: number, keys: ReadonlyArray<KeyPress>, signal: AbortSignal): Promise<void> {
+  press(windowId: number, { keys, mouse }: Presses, signal: AbortSignal): Promise<void> {
     const silenceMs = SILENCE_MS + keys.length * KEY_MS;
-    return this.ask({ windowId, keys }, { signal, silenceMs }, isDone);
+    const request = { windowId, keys, ...(mouse ? { mouse: [mouse.x, mouse.y] } : {}) };
+    return this.ask(request, { signal, silenceMs }, isDone);
   }
 
   focus(window: { pid: number; windowId: number }): Promise<Focus> {

@@ -189,9 +189,10 @@ export function world(options: WorldOptions = {}): World {
       const what = [...modifiers, isRight ? "right" : "left"].join("+");
       byHand.push(`${windowId} ${what} ${count} at ${at.x},${at.y}`);
     },
-    press: async (windowId, keys) => {
+    press: async (windowId, { keys, mouse }) => {
       const pressed = keys.map(({ key, modifiers }) => [...modifiers, key].join("+"));
-      byHand.push(`${windowId} ${pressed.join(" ")}`);
+      const at = mouse ? ` at ${mouse.x},${mouse.y}` : "";
+      byHand.push(`${windowId} ${pressed.join(" ")}${at}`);
     },
   };
   const consent = new ConsentStore({ device: "test-mac", home: tempDir() });

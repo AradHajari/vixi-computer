@@ -13,8 +13,9 @@ enum KeyWindow {
 
   /// Gives an app's keyboard to one of its windows, without bringing either to the front. The app has to take itself for the
   /// active one: many drop the keys they get after the user has left them. A window that takes no keyboard, such as a palette,
-  /// leaves it where it was.
-  static func move(in pid: pid_t, to window: CGWindowID) {
+  /// leaves it where it was. Returns whether there was anything to do.
+  @discardableResult
+  static func move(in pid: pid_t, to window: CGWindowID) -> Bool {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var focused: CGWindowID? { app.element(kAXFocusedWindowAttribute)?.windowNumber }
@@ -32,10 +33,11 @@ enum KeyWindow {
       wait { isActive && focused == window }
     }
     let before = focused
-    if before == window, isActive { return }
+    if before == window, isActive { return false }
     activate(window)
     // While text is suggested as one types, the focused window is one of another process.
     if let before, focused != window, SkyLight.owner(of: before) == pid { activate(before) }
+    return true
   }
 
   /// Once no agent works in an app any more it is told that it is not active, unless the user is in it: until then its palettes

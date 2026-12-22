@@ -97,7 +97,10 @@ final class Delegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     window.orderFront(nil)
     NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-    ) { _ in note("front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")") }
+    ) {
+      let app = $0.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+      note("front \(app?.localizedName ?? "")")
+    }
     note("ready")
   }
   @objc func submit() { note("submit") }

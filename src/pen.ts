@@ -5,6 +5,8 @@ import type { WindowPoint } from "./overlay.ts";
 const MAX_MOVES = 2000;
 /** One point per this many pixels of path: closer than an app can tell apart, and still smooth. */
 const SPACING = 4;
+/** On a curve no two are further apart, however little time it has: a fast circle would become a polygon. */
+const CURVE_SPACING = 8;
 /** How often the pen moves: as often as a good mouse. */
 const MOVE_MS = 1000 / 120;
 
@@ -12,7 +14,7 @@ export interface PenJob {
   readonly windowId: number;
   /** In the window's own points. */
   readonly strokes: ReadonlyArray<ReadonlyArray<WindowPoint>>;
-  /** From press to release of each stroke. */
+  /** From press to release of each stroke. One of more moves than fit in takes longer. */
   readonly ms: number;
 }
 
@@ -30,12 +32,18 @@ export interface KeyPress {
   readonly modifiers: ReadonlyArray<string>;
 }
 
+export interface Presses {
+  readonly keys: ReadonlyArray<KeyPress>;
+  /** Where the agent's mouse was last: the apps this is for send keys to what is there. */
+  readonly mouse?: WindowPoint | undefined;
+}
+
 /** Each of them rejects with a PenError. */
 export interface Pen {
   /** An abort lifts the pen where it is. */
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void>;
   click(windowId: number, click: Click, signal: AbortSignal): Promise<void>;
-  press(windowId: number, keys: ReadonlyArray<KeyPress>, signal: AbortSignal): Promise<void>;
+  press(windowId: number, presses: Presses, signal: AbortSignal): Promise<void>;
 }
 
 export class PenError extends Error {
@@ -56,7 +64,8 @@ export function drawPath(
 ): WindowPoint[] {
   const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i]!.x, p.y - points[i]!.y));
   const total = lengths.reduce((a, b) => a + b, 0);
-  const moves = Math.max(lengths.length, Math.min(MAX_MOVES, total / SPACING, ms / MOVE_MS));
+  const inTime = Math.max(ms / MOVE_MS, smooth && lengths.length > 1 ? total / CURVE_SPACING : 0);
+  const moves = Math.max(lengths.length, Math.min(MAX_MOVES, total / SPACING, inTime));
   const out: WindowPoint[] = [points[0]!];
   for (const [i, length] of lengths.entries()) {
     const p1 = points[i]!;

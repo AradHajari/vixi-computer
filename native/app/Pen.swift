@@ -38,10 +38,9 @@ final class Pen {
     self.moved = moved
   }
 
-  func draw() throws { try find().whileActive(draw) }
-
-  private func draw(in first: Target) throws {
-    var target = first
+  func draw() throws {
+    var target = try find()
+    target.activate()
     target.prime(at: job.strokes[0][0])
     for stroke in job.strokes {
       if stopped() { throw PenError(code: "stopped", message: "stopped") }

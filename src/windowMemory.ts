@@ -178,6 +178,11 @@ export class WindowMemory {
     return { x: (x * bounds.width) / shot.width, y: (y * bounds.height) / shot.height };
   }
 
+  /** Where the agent's mouse was last. */
+  mouse(windowId: number): WindowPoint | undefined {
+    return this.windows.get(windowId)?.mouse;
+  }
+
   /**
    * Where a step acts, and where it ends if it is a drag. For typing that names no place, `last` is where the last click or
    * typing went, and in a window that says nothing about itself where the mouse was.

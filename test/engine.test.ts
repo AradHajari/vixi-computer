@@ -712,9 +712,9 @@ describe("typing", () => {
       "11 shift+left 1 at 50,100",
       "11 left 2 at 50,100",
       "11 right 1 at 50,100",
-      "11 cmd+shift+z",
-      "11 tab tab",
-      "11 4   m m",
+      "11 cmd+shift+z at 50,100",
+      "11 tab tab at 50,100",
+      "11 4   m m at 50,100",
       "11 left 0 at 5,10",
     ]);
     expect(of("run_steps")).toEqual([]);

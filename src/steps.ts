@@ -418,7 +418,7 @@ export class StepRunner {
     const [node] = this.desk.memory(run).find(windowId, args);
     const isField =
       node?.cell || TAKES_TEXT.test(node?.role ?? "") || ADDRESS.test(String(args.ref));
-    if (/^(type|press|set_value|menu)$/.test(tool) || (tool === "click" && isField)) {
+    if (/^(type|press|set_value|menu|draw)$/.test(tool) || (tool === "click" && isField)) {
       await this.desk.makeKey({ pid, windowId });
     }
   }
@@ -660,7 +660,7 @@ export class StepRunner {
             key: held.length > 0 ? key.toLowerCase() : key,
             modifiers: held.reverse(),
           });
-    return () => pen.press(windowId, press, run.signal);
+    return () => pen.press(windowId, { keys: press, mouse: memory.mouse(windowId) }, run.signal);
   }
 
   /** A step in the driver's words. */

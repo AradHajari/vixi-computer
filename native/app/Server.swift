@@ -16,6 +16,7 @@ private struct Request: Decodable {
   let windowId: CGWindowID?
   let click: Click?
   let keys: [KeyPress]?
+  let mouse: [Double]?
   let strokes: [[Double]]?
   let ms: Double?
 }
@@ -105,7 +106,8 @@ final class Server {
 
   private func input(_ request: Request, from peer: Peer) throws {
     if let window = request.makeKey, let number = window.windowId {
-      return KeyWindow.move(in: window.pid, to: number)
+      KeyWindow.move(in: window.pid, to: number)
+      return
     }
     guard let window = request.windowId else {
       throw PenError(code: "invalid", message: "not a request")
@@ -113,7 +115,8 @@ final class Server {
     if let click = request.click {
       try click.send(to: window)
     } else if let keys = request.keys {
-      try Keys.press(keys, window: window) { peer.isGone }
+      let mouse = request.mouse.flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
+      try Keys.press(keys, window: window, mouse: mouse) { peer.isGone }
     } else {
       let job = try PenJob(window: window, strokes: request.strokes ?? [], ms: request.ms ?? 0)
       try Pen(job, stopped: { peer.isGone }) { peer.send(["at": [$0.x, $0.y]]) }.draw()
