@@ -135,7 +135,7 @@ Steps, all flat like {"tool":"click","ref":"e12"}:
 click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers
 type: text, ref; a tab or line break in it goes to the next cell or line, so one step fills a table
 press: key ("cmd+s", "return"), times
-set_value: ref, value; for sliders, pop-ups and fields
+set_value: ref, value; replaces and confirms a field's text, moves a slider, picks from a pop-up
 menu: path (["File","Export…"])
 scroll: direction, amount, ref or x, y
 drag: x, y, to_x, to_y

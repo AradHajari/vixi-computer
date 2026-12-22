@@ -73,6 +73,14 @@ describe("the outline", () => {
     ]);
   });
 
+  it("writes the choices of a combo box as part of it", () => {
+    const box = usable("AXComboBox", "Blend");
+    const choices = ["Normal", "Burn"].map((label) =>
+      usable("AXStaticText", label, { parent_index: box.element_index }),
+    );
+    expect(lines([box, ...choices])).toEqual(['combobox e1 "Blend" (one of "Normal", "Burn")']);
+  });
+
   it("puts text that cannot be used where it is read", () => {
     const elements = [
       usable("AXButton", "Top", { frame: at(10, 10) }),

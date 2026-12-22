@@ -31,7 +31,7 @@ func start() async throws -> SCStream {
   output.videoCodecType = .hevc
   let capture = SCStream(filter: filter, configuration: picture, delegate: recorder)
   try capture.addRecordingOutput(SCRecordingOutput(configuration: output, delegate: recorder))
-  capture.startCapture { if let error = $0 { recorder.fail(error) } }
+  try await capture.startCapture()
   return capture
 }
 

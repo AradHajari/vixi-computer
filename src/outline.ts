@@ -66,6 +66,9 @@ const HOLDERS =
   /^(window|group|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
 /** What can be pressed. */
 const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|button)$/;
+/** What holds a choice of texts, whether it is open or not. */
+const CHOICE = /^(combobox|popupbutton)$/;
+const CHOICES = 20;
 const FURNITURE = /^(scrollbar|valueindicator|splitter|growarea|ruler|rulermarker|matte)$/;
 /** What is worth reading without being of any use to a mouse. */
 const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
@@ -122,7 +125,8 @@ function precedes(a: Rect | undefined, b: Rect | undefined): boolean {
 }
 
 const isLeaf = (node: Node) => node.children.length === 0;
-const says = (node: Node) => [node.label, node.value].filter(Boolean).join(" ");
+const says = ({ label, value }: Node) =>
+  [label, value === label ? "" : value].filter(Boolean).join(" ");
 
 /** A row of a table is one line, unless it has something in it to use. */
 function rowOf(node: Node, children: ReadonlyArray<Node>): Node[] {
@@ -160,6 +164,15 @@ function worth(node: Node): Node[] {
   if (!label && !node.value) {
     // Nobody can say which one they mean if it is nowhere either.
     if (node.row === undefined || node.role === "text" || !node.frame?.width) return children;
+  }
+  if (CHOICE.test(node.role)) {
+    const choices = children.filter((child) => /^(text|menuitem)$/.test(child.role)).map(says);
+    if (choices.length > 1) {
+      const more = choices.length > CHOICES ? [`and ${choices.length - CHOICES} more`] : [];
+      const some = choices.slice(0, CHOICES).map((choice) => JSON.stringify(choice.slice(0, 60)));
+      const notes = [...node.notes, `one of ${[...some, ...more].join(", ")}`];
+      return [{ ...node, label: label.slice(0, 400), notes, children: [] }];
+    }
   }
   // The text field inside a combo box is the combo box.
   const own = (child: Node) => child.row !== undefined && says(child) !== says({ ...node, label });
@@ -308,7 +321,7 @@ function changedPart(was: string, is: string): string {
 function words(node: Node, { maxChars, scale }: Writing, was?: Node): string {
   const { ref, label, value, notes, frame, role } = node;
   const at =
-    scale && frame && ref && !label && !value
+    scale && frame && ref && !label && role !== "text"
       ? `at ${Math.round((frame.x + frame.width / 2) * scale.x)},${Math.round((frame.y + frame.height / 2) * scale.y)}`
       : "";
   const part =

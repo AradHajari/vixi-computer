@@ -1,14 +1,14 @@
 [
   {
-    "name": "vixi-computer 2.0.0",
-    "tools": 8,
-    "tokens": 1570,
-    "annotated": 8
+    "name": "Vixi Computer Use 2.0.0",
+    "tools": 7,
+    "tokens": 1320,
+    "annotated": 7
   },
   {
     "name": "cua-driver 0.83.0",
     "tools": 4,
-    "tokens": 1656,
+    "tokens": 1790,
     "annotated": 0
   },
   {
@@ -20,7 +20,7 @@
   {
     "name": "Peekaboo 4.10.0",
     "tools": 26,
-    "tokens": 12229,
+    "tokens": 14088,
     "annotated": 0
   }
 ]
