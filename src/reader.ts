@@ -2,7 +2,7 @@
 import { setupActions } from "./consent.ts";
 import { fail, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import type { DriverResult } from "./driver/mcpStdio.ts";
-import { write, writeChanges, type Outline } from "./outline.ts";
+import { isBlank, write, writeChanges, type Outline } from "./outline.ts";
 import { wrapScreenText } from "./policy.ts";
 import { orStopped, pause } from "./presence.ts";
 import { Refused, type Read } from "./protocol.ts";
@@ -43,10 +43,6 @@ export const together = (readings: ReadonlyArray<Reading>): Read => {
     ...(screenshots.length > 0 ? { screenshots } : {}),
   };
 };
-
-/** A window the app draws all by itself: there is nothing to read in it, only to look at. */
-const isBlank = ({ nodes }: Outline) =>
-  nodes.every(({ label, children }) => label === "close window" && children.length === 0);
 
 /** What a window was like, and which run of the driver says so. */
 interface DriverState extends DriverResult {

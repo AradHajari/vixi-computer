@@ -1,9 +1,10 @@
 // The main program of "Vixi Computer Use.app", the one part of Vixi that macOS grants Accessibility and Screen Recording.
 //
 // It does two things. It runs cua-driver, which inherits the app's permissions, as a child for as long as it lives itself.
-// And it draws pen strokes: cua-driver can only drag in a straight line, so a curve would become many separate strokes.
-// Here one stroke is one press, a move for every point, and one release, posted to the target window only: the user's
-// pointer, frontmost app and window order stay as they are. The event recipe is cua-driver's background drag (MIT, Cua AI).
+// And it sends the input that cua-driver cannot. A pen stroke is one press, a move for every point, and one release, where
+// the driver has only straight drags. Clicks and keys are for windows whose app does not say what is in them. All of it is
+// posted to the target window only: the user's pointer, frontmost app and window order stay as they are. The event recipe is
+// cua-driver's background drag (MIT, Cua AI).
 import AppKit
 
 signal(SIGPIPE, SIG_IGN)

@@ -195,6 +195,10 @@ function worth(node: Node): Node[] {
   ];
 }
 
+/** A window the app draws all by itself: there is nothing to read in it, only to look at. */
+export const isBlank = ({ nodes }: Outline) =>
+  nodes.every(({ label, children }) => label === "close window" && children.length === 0);
+
 /** The outline of a `get_window_state` result. `bounds` is where the window is, as elements say where they are on the screen. */
 export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
   const list = (value: unknown) => (Array.isArray(value) ? value : []) as RawElement[];

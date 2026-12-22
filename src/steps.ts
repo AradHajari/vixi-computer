@@ -20,10 +20,11 @@ import {
   type Failure,
 } from "./driver/results.ts";
 import { describeStep } from "./labels.ts";
-import { ADDRESS, contains, everyNode } from "./outline.ts";
-import type { CursorMessage } from "./overlay.ts";
+import { ADDRESS, contains, everyNode, isBlank } from "./outline.ts";
+import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
-import { pause } from "./presence.ts";
+import { PenError, type Click, type KeyPress } from "./pen.ts";
+import { orStopped, pause } from "./presence.ts";
 import { Refused } from "./protocol.ts";
 import { WindowGone, isUnread, type Reader } from "./reader.ts";
 import { keysOf, rangeOf, type Step } from "./tools.ts";
@@ -34,6 +35,8 @@ const FOLLOW_MS = 60;
 /** How long something that was not there at the last read gets to appear. */
 const APPEAR_MS = 1500;
 const DIALOG_MS = 600;
+/** What a window gets to show what the last step did, as the driver gives it. */
+const SETTLE_MS = 300;
 const CLOSE_MS = 500;
 const WAIT_MS = 10_000;
 
@@ -569,6 +572,17 @@ export class StepRunner {
     if (await this.typesPassword(run, window, step)) {
       return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
     }
+    const byHand = await this.byHand(run, window, step);
+    if (byHand) {
+      try {
+        await orStopped(desk.drivers.during(byHand), run.signal);
+      } catch (error) {
+        if (error instanceof PenError) return { code: "", message: error.message };
+        throw error;
+      }
+      if (how.last) await pause(SETTLE_MS, run.signal);
+      return undefined;
+    }
     if (step.tool === "menu") {
       const delivery_mode = inForeground ? "foreground" : "background";
       const args = { ...windowArgs(window), path: step.args.path, delivery_mode };
@@ -588,6 +602,42 @@ export class StepRunner {
     return (
       (await this.locate(run, window, step)) ?? (await this.send(run, window, step, how, true))
     );
+  }
+
+  /**
+   * How Vixi does a step itself, if it does. That is for windows whose app does not say what is in them: the driver refuses
+   * to type there, does not hold Shift the way such apps look for it, and takes a second for each key.
+   */
+  private async byHand(
+    run: Run,
+    window: AppWindow,
+    step: Step,
+  ): Promise<(() => Promise<void>) | undefined> {
+    const { desk } = this;
+    const { pen } = desk;
+    const { tool, args } = step;
+    if (!pen || !/^(hover|click|double_click|right_click|type|press)$/.test(tool)) return undefined;
+    const memory = desk.memory(run);
+    const { windowId } = window;
+    const at = memory.toPoint(windowId, args.x, args.y, window.bounds);
+    const click = (at: WindowPoint, count: Click["count"], isRight = false) => {
+      const modifiers = (args.modifiers ?? []) as string[];
+      return () => pen.click(windowId, { at, count, isRight, modifiers }, run.signal);
+    };
+    if (tool === "hover") return at && click(at, 0);
+    if (named(step)) return undefined;
+    const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
+    if (!isBlank(outline)) return undefined;
+    if (at) return click(at, tool === "double_click" ? 2 : 1, tool === "right_click");
+    const [key = "", ...held] = keysOf(String(args.key)).reverse();
+    const press: KeyPress[] =
+      tool === "type"
+        ? [...String(args.text)].map((key) => ({ key, modifiers: [] }))
+        : Array(num(args.times) ?? 1).fill({
+            key: held.length > 0 ? key.toLowerCase() : key,
+            modifiers: held.reverse(),
+          });
+    return () => pen.press(windowId, press, run.signal);
   }
 
   /** A step in the driver's words. */

@@ -107,7 +107,7 @@ describe("window memory", () => {
 
   it("remembers where the last click was for typing, until a key or menu may have moved the focus", () => {
     const memory = new WindowMemory();
-    memory.record(first, nothing);
+    memory.record(first, read("s1", [element(1, "Save", 200)]));
     memory.recordShot(1, { width: 1200, height: 800 }, "a", bounds);
     const at = (tool: string, args = {}) => memory.target(1, tool, args, bounds).last;
     at("click", { x: 20, y: 40 });
@@ -115,6 +115,19 @@ describe("window memory", () => {
     expect(at("type", { text: "b" })).toEqual({ x: 10, y: 20 });
     at("press", { key: "tab" });
     expect(at("type", { text: "c" })).toBeUndefined();
+  });
+
+  it("knows where the mouse was for keys in a window that says nothing about itself", () => {
+    const memory = new WindowMemory();
+    const last = () => {
+      memory.recordShot(1, { width: 600, height: 400 }, "a", bounds);
+      memory.target(1, "click", { x: 20, y: 40 }, bounds);
+      return memory.target(1, "press", { key: "tab" }, bounds).last;
+    };
+    memory.record(first, nothing);
+    expect(last()).toEqual({ x: 20, y: 40 });
+    memory.record(first, read("s1", [element(1, "Save", 200)]));
+    expect(last()).toBeUndefined();
   });
 
   it("forgets the size of a screenshot when the window has another one", () => {

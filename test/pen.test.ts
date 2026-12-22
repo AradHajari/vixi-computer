@@ -85,6 +85,19 @@ describe("the pen's client", () => {
     ]);
   });
 
+  it("sends clicks and keys", async () => {
+    const got: unknown[] = [];
+    const client = await pen((socket, sent) => (got.push(sent), socket.write('{"ok":true}\n')));
+    const click = { at: { x: 1, y: 2 }, count: 1, isRight: false, modifiers: ["shift"] } as const;
+    await client.click(7, click, never);
+    const keys = [{ key: "a", modifiers: [] }];
+    await client.press(7, keys, never);
+    expect(got).toEqual([
+      { windowId: 7, click: { ...click, at: [1, 2] } },
+      { windowId: 7, keys },
+    ]);
+  });
+
   it("passes on what went wrong", async () => {
     const client = await pen((socket) => socket.write('{"code":"not_found","error":"gone"}\n'));
     await expect(client.draw(job, never, () => {})).rejects.toMatchObject({

@@ -87,6 +87,8 @@ export interface World {
   readonly calls: Array<{ name: string; args: Args }>;
   readonly cursors: Array<{ windowId: number } & CursorMessage>;
   readonly jobs: PenJob[];
+  /** What Vixi clicked and typed itself, keys as "shift+a". */
+  readonly byHand: string[];
   press(event: OverlayEvent): void;
   /** Calls a tool as agent "t1", or as another. */
   call(name: ComputerToolName, args?: Args, caller?: Partial<CallerContext>): Promise<ToolOutcome>;
@@ -107,6 +109,7 @@ export function world(options: WorldOptions = {}): World {
   const calls: World["calls"] = [];
   const cursors: World["cursors"] = [];
   const jobs: PenJob[] = [];
+  const byHand: string[] = [];
   let snapshot = 0;
   let picture = 0;
   let acted = 0;
@@ -182,6 +185,14 @@ export function world(options: WorldOptions = {}): World {
       log.push("pen");
       await options.draw?.(job, signal, moved);
     },
+    click: async (windowId, { at, count, isRight, modifiers }) => {
+      const what = [...modifiers, isRight ? "right" : "left"].join("+");
+      byHand.push(`${windowId} ${what} ${count} at ${at.x},${at.y}`);
+    },
+    press: async (windowId, keys) => {
+      const pressed = keys.map(({ key, modifiers }) => [...modifiers, key].join("+"));
+      byHand.push(`${windowId} ${pressed.join(" ")}`);
+    },
   };
   const consent = new ConsentStore({ device: "test-mac", home: tempDir() });
   const engine = new ComputerEngine({
@@ -202,6 +213,7 @@ export function world(options: WorldOptions = {}): World {
     calls,
     cursors,
     jobs,
+    byHand,
     press: (event) => emit(event),
     call: (name, args = {}, caller = {}) =>
       engine.call(name, args, { threadId: "t1", autoApprove: true, ...caller }),

@@ -1,6 +1,7 @@
-// The app under test: a field, a password field, a button and a canvas that draws. To the file given as the first argument
-// it writes one line for every mouse event on the canvas, every submit and every change of the password. On SIGUSR1 it
-// replaces itself with a new process of the same id, as LibreOffice does the first time it starts.
+// The app under test: a window with a field, a password field, a button and a canvas that draws, and one that the app draws
+// itself and says nothing about. To the file given as the first argument it writes one line for every mouse event on the
+// canvas, every submit, every change of the password, and all that the other window gets. On SIGUSR1 it replaces itself with
+// a new process of the same id, as LibreOffice does the first time it starts.
 import AppKit
 
 signal(SIGUSR1) { _ in execv(CommandLine.unsafeArgv[0]!, CommandLine.unsafeArgv) }
@@ -36,9 +37,45 @@ final class Canvas: NSView {
   }
 }
 
+/// Reads keys the way 3D programs and games do: which modifiers are down it knows from their own events.
+final class Scene: NSView {
+  private var held: NSEvent.ModifierFlags = []
+  override var isFlipped: Bool { true }
+  override var acceptsFirstResponder: Bool { true }
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+  override func updateTrackingAreas() {
+    let options: NSTrackingArea.Options = [.mouseMoved, .activeAlways, .inVisibleRect]
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self))
+  }
+
+  private func log(_ name: String, _ event: NSEvent) {
+    let at = convert(event.locationInWindow, from: nil)
+    let shift = held.contains(.shift) ? "shift+" : ""
+    note("\(shift)\(name) \(Int(at.x.rounded())) \(Int(at.y.rounded())) \(event.clickCount)")
+  }
+  override func flagsChanged(with event: NSEvent) { held = event.modifierFlags }
+  override func keyDown(with event: NSEvent) {
+    note("key \(held.contains(.shift) ? "shift+" : "")\(event.keyCode) \(event.characters ?? "")")
+  }
+  override func mouseDown(with event: NSEvent) { log("left", event) }
+  override func rightMouseDown(with event: NSEvent) { log("right", event) }
+  override func mouseMoved(with event: NSEvent) {
+    let at = convert(event.locationInWindow, from: nil)
+    note("move \(Int(at.x.rounded())) \(Int(at.y.rounded()))")
+  }
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.darkGray.setFill()
+    bounds.fill()
+  }
+}
+
 final class Delegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
   let window = NSWindow(
     contentRect: NSRect(x: 300, y: 200, width: 500, height: 440),
+    styleMask: [.titled, .closable], backing: .buffered, defer: false)
+  let other = NSWindow(
+    contentRect: NSRect(x: 850, y: 200, width: 400, height: 300),
     styleMask: [.titled, .closable], backing: .buffered, defer: false)
 
   func applicationDidFinishLaunching(_: Notification) {
@@ -51,6 +88,11 @@ final class Delegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     button.frame = NSRect(x: 330, y: 400, width: 100, height: 32)
     let canvas = Canvas(frame: NSRect(x: 0, y: 0, width: 500, height: 390))
     for view in [field, password, button, canvas] { window.contentView?.addSubview(view) }
+    let scene = Scene(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    other.contentView?.addSubview(scene)
+    other.initialFirstResponder = scene
+    other.title = "Scene"
+    other.orderFront(nil)
     window.title = "Canvas"
     window.orderFront(nil)
     note("ready")

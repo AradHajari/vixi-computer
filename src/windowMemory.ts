@@ -6,6 +6,7 @@ import {
   adopt,
   contains,
   everyNode,
+  isBlank,
   outlineOf,
   pairsOf,
   plainRole,
@@ -37,6 +38,8 @@ interface Seen {
   shot?: Shot;
   /** Where the last click or typing went: text typed next probably goes to the same place. */
   focus?: WindowPoint | undefined;
+  /** Where the mouse was last: an app that draws its window itself often sends keys to what is there. */
+  mouse?: WindowPoint;
 }
 
 interface Place {
@@ -155,6 +158,11 @@ export class WindowMemory {
     return named.length > 0 ? named.some(({ password }) => password === true) : undefined;
   }
 
+  /** The last read of a window. */
+  outline(windowId: number): Outline | undefined {
+    return this.windows.get(windowId)?.outline;
+  }
+
   /** Whether a point is in what the last read said is a password field. */
   isPasswordAt(windowId: number, at: WindowPoint | undefined): boolean {
     if (!at) return false;
@@ -172,7 +180,7 @@ export class WindowMemory {
 
   /**
    * Where a step acts, and where it ends if it is a drag. For typing that names no place, `last` is where the last click or
-   * typing went.
+   * typing went, and in a window that says nothing about itself where the mouse was.
    */
   target(
     windowId: number,
@@ -190,10 +198,14 @@ export class WindowMemory {
     const to = this.toPoint(windowId, args.to_x, args.to_y, bounds);
     const seen = this.windows.get(windowId);
     const typing = tool === "type" || tool === "set_value";
-    const last = at || !typing ? undefined : seen?.focus;
+    const mouse = seen?.outline && isBlank(seen.outline) ? seen.mouse : undefined;
+    const last = at ? undefined : ((typing ? seen?.focus : undefined) ?? mouse);
     // Keys, menus and scrolling may move the focus, and so does a tab or line break in some text.
     const stays = typing ? !/[\t\n]/.test(String(args.text)) : tool.includes("click");
-    if (seen) seen.focus = stays ? (at ?? last) : undefined;
+    if (seen) {
+      seen.focus = stays ? (at ?? last) : undefined;
+      if (to ?? at) seen.mouse = (to ?? at)!;
+    }
     return { ...(at ? { at } : {}), ...(to ? { to } : {}), ...(last ? { last } : {}) };
   }
 

@@ -1,6 +1,8 @@
 // The app's own socket: owner-only, one request per connection, one line of JSON each. A pen job, {"windowId","strokes":
 // [[x,y,x,y…],…],"ms"}, gets {"at":[x,y]} as the pen moves, then {"ok":true} or {"code","error"}; closing the connection lifts
-// the pen. {"focus":{"pid","windowId"}} gets {"password":true|false,"frame":[x,y,w,h]} without what the app does not say.
+// the pen. {"windowId","click":{"at":[x,y],"count","isRight","modifiers"}} and {"windowId","keys":[{"key","modifiers"}…]} get
+// the same answer. {"focus":{"pid","windowId"}} gets {"password":true|false,"frame":[x,y,w,h]} without what the app does not
+// say.
 import Foundation
 
 private struct Question: Decodable {
@@ -13,6 +15,12 @@ private struct Question: Decodable {
 
 private let maxRequest = 4 << 20
 private let maxPoints = 100_000
+
+private struct Input: Decodable {
+  let windowId: UInt32
+  let keys: [KeyPress]?
+  let click: Click?
+}
 
 private struct Request: Decodable {
   let windowId: UInt32
@@ -32,7 +40,7 @@ private struct Request: Decodable {
 
 final class PenServer {
   private let path: String
-  /// There is one pen: jobs wait for each other.
+  /// There is one hand: jobs wait for each other.
   private let pen = DispatchQueue(label: "dev.tavix.vixi.pen", qos: .userInteractive)
 
   init(path: String) { self.path = path }
@@ -98,6 +106,15 @@ final class PenServer {
     }
     pen.async {
       do {
+        if let input = try? JSONDecoder().decode(Input.self, from: line),
+          input.keys != nil || input.click != nil
+        {
+          try input.click?.send(to: input.windowId)
+          if let keys = input.keys {
+            try Keys.press(keys, window: input.windowId) { gone.raised }
+          }
+          return send(["ok": true])
+        }
         guard let request = try? JSONDecoder().decode(Request.self, from: line) else {
           throw PenError(code: "invalid", message: "not a pen job")
         }

@@ -1,0 +1,41 @@
+// One click, or only a move of the mouse, in a window whose app does not say what is in it.
+import AppKit
+
+struct Click: Decodable {
+  /// In the window's own points.
+  let at: [Double]
+  /// None for a move.
+  let count: Int64
+  let isRight: Bool
+  let modifiers: [String]
+
+  func send(to window: UInt32) throws {
+    let target = try Target.find(window)
+    guard at.count == 2, (0...3).contains(count) else {
+      throw PenError(code: "invalid", message: "not a click")
+    }
+    let point = CGPoint(x: at[0], y: at[1])
+    guard CGRect(origin: .zero, size: target.frame.size).contains(point) else {
+      throw PenError(code: "invalid", message: "the point lies outside the window")
+    }
+    try target.whileActive { target in
+      if count > 0 { target.prime(at: point) }
+      try target.holding(modifiers) { flags in
+        // Twice, as an app may take the first one for the mouse coming in.
+        for _ in 0..<2 {
+          target.mouse(.mouseMoved, at: point, phase: 2, clicks: 0, flags: flags)
+          Thread.sleep(forTimeInterval: 0.016)
+        }
+        for click in stride(from: 1, through: count, by: 1) {
+          let (down, up): (CGEventType, CGEventType) =
+            isRight ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
+          let button: CGMouseButton = isRight ? .right : .left
+          target.mouse(down, at: point, phase: 3, clicks: click, button: button, flags: flags)
+          Thread.sleep(forTimeInterval: 0.03)
+          target.mouse(up, at: point, phase: 3, clicks: click, button: button, flags: flags)
+          Thread.sleep(forTimeInterval: 0.03)
+        }
+      }
+    }
+  }
+}

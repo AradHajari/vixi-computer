@@ -164,6 +164,39 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     }
   });
 
+  it("clicks, holds Shift and types where the app says nothing about its window", async () => {
+    const before = front();
+    const { text } = await agent.call("computer_list", { app: APP });
+    const window_id = Number(/(\d+) .* "Scene"/.exec(text)![1]);
+    const { image } = await agent.call("computer_observe", { window_id });
+    const scale = jpegWidth(Buffer.from(image!, "base64")) / 400;
+    const at = { x: 100 * scale, y: 132 * scale };
+    const got = await during(async () => {
+      const steps = [
+        { tool: "hover", x: 200 * scale, y: 132 * scale },
+        { tool: "double_click", ...at },
+        { tool: "click", ...at, modifiers: ["shift"] },
+        { tool: "right_click", ...at },
+        { tool: "press", key: "shift+a" },
+        { tool: "type", text: "4 Mö" },
+        { tool: "press", key: "return" },
+      ];
+      const outcome = await agent.call("computer_act", { window_id, steps });
+      expect(outcome).toMatchObject({ status: "ok" });
+      expect(outcome).not.toHaveProperty("foreground");
+    });
+    expect([...new Set(got.filter((line) => line.startsWith("move")))]).toEqual([
+      "move 200 100",
+      "move 100 100",
+    ]);
+    expect(got.filter((line) => !line.startsWith("move"))).toEqual([
+      ...["left 100 100 1", "left 100 100 2", "shift+left 100 100 1", "right 100 100 1"],
+      ...["key shift+0 A", "key 21 4", "key 49  ", "key shift+46 M", expect.stringMatching(/ ö$/)],
+      "key 36",
+    ]);
+    expect(front()).toBe(before);
+  });
+
   it("draws a curve as one press, many moves and one release, where it was asked to", async () => {
     const before = front();
     // The screenshot is no larger than 1280 px, and the window is 500 points wide.

@@ -1,5 +1,6 @@
-// The pen of a draw step: the path of a stroke, and the client of "Vixi Computer Use.app" (native/app), whose pen draws a whole
-// stroke as one press, a move for every point and one release, in the target window only.
+// Input that Vixi sends itself, and not through the driver: the path of a pen stroke, and the client of "Vixi Computer Use.app"
+// (native/app). Its pen draws a whole stroke as one press, a move for every point and one release. Its clicks and keys are for
+// windows whose app does not say what is in them. All of it goes to the target window only.
 import * as NodeNet from "node:net";
 
 import type { WindowPoint } from "./overlay.ts";
@@ -12,6 +13,8 @@ const MOVE_MS = 1000 / 120;
 const MAX_LINE = 64 * 1024;
 /** Longer than any stroke, or the wait for another agent's: a pen this quiet is not going to answer. */
 const SILENCE_MS = 30_000;
+/** More than one key takes. */
+const KEY_MS = 50;
 /** The app asks another one, which may be busy. */
 const ANSWER_MS = 1500;
 
@@ -23,9 +26,26 @@ export interface PenJob {
   readonly ms: number;
 }
 
+/** A click, or without a count only a move of the mouse. */
+export interface Click {
+  readonly at: WindowPoint;
+  readonly count: 0 | 1 | 2;
+  readonly isRight: boolean;
+  readonly modifiers: ReadonlyArray<string>;
+}
+
+/** A key by its name or its character, and what is held with it. */
+export interface KeyPress {
+  readonly key: string;
+  readonly modifiers: ReadonlyArray<string>;
+}
+
+/** Each of them rejects with a PenError. */
 export interface Pen {
-  /** Rejects with a PenError; an abort lifts the pen where it is. */
+  /** An abort lifts the pen where it is. */
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void>;
+  click(windowId: number, click: Click, signal: AbortSignal): Promise<void>;
+  press(windowId: number, keys: ReadonlyArray<KeyPress>, signal: AbortSignal): Promise<void>;
 }
 
 /** What has the keyboard in a window, as far as its app says. */
@@ -87,6 +107,11 @@ type Answer = {
   readonly error?: string;
 };
 
+function isDone(answer: Answer): { value: undefined } {
+  if (answer.ok) return { value: undefined };
+  throw new PenError(answer.code ?? "failed", answer.error ?? "the app could not do it");
+}
+
 /** The client of the app's own socket. One connection per request: closing it is what stops the pen. */
 export class AppPen implements Pen {
   private readonly socketPath: string;
@@ -100,9 +125,18 @@ export class AppPen implements Pen {
     const request = { windowId: job.windowId, strokes, ms: job.ms };
     return this.ask(request, { signal, silenceMs: SILENCE_MS }, (answer) => {
       if (answer.at) return void moved({ x: answer.at[0], y: answer.at[1] });
-      if (answer.ok) return { value: undefined };
-      throw new PenError(answer.code ?? "failed", answer.error ?? "the stroke failed");
+      return isDone(answer);
     });
+  }
+
+  click(windowId: number, { at, ...click }: Click, signal: AbortSignal): Promise<void> {
+    const request = { windowId, click: { ...click, at: [at.x, at.y] } };
+    return this.ask(request, { signal, silenceMs: SILENCE_MS }, isDone);
+  }
+
+  press(windowId: number, keys: ReadonlyArray<KeyPress>, signal: AbortSignal): Promise<void> {
+    const silenceMs = SILENCE_MS + keys.length * KEY_MS;
+    return this.ask({ windowId, keys }, { signal, silenceMs }, isDone);
   }
 
   focus(window: { pid: number; windowId: number }): Promise<Focus> {

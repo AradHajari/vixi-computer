@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeStep, safeName } from "../src/labels.ts";
 import { ENGLISH, languageOf, pickLanguage } from "../src/words.ts";
 import table from "../src/words.json" with { type: "json" };
-import { answer, settle, world } from "./helpers.ts";
+import { ELEMENTS, answer, settle, world } from "./helpers.ts";
 
 const click = (args: Record<string, unknown>) => ({ tool: "click", ...args });
 
@@ -144,7 +144,7 @@ describe("the cursor and the action are one motion", () => {
     const { call, cursors } = world({
       engine: { focus: async () => ({ password: false, at: { x: 100 + 60 * cell, y: 80 } }) },
       tools: {
-        get_window_state: () => answer({ elements: [] }),
+        get_window_state: () => answer({ snapshot_id: "s1", elements: ELEMENTS.slice(0, 2) }),
         run_steps: async () => {
           for (; cell < 3; cell++) await new Promise((resolve) => setTimeout(resolve, 100));
           return answer({});

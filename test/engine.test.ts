@@ -680,6 +680,42 @@ describe("typing", () => {
     expect(order.slice(0, 4)).toEqual(["click", "bring_to_front", "click", "type_text"]);
   });
 
+  it("clicks and types by itself where the app does not say what is in its window", async () => {
+    let elements: object[] = [];
+    const image = { mime: "image/png", data: png(1200, 800) };
+    const { call, byHand, of } = world({
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements }, "", { image }) },
+    });
+    const press = (key: string, more = {}) => ({ tool: "press", key, ...more });
+    const steps = [
+      click({ x: 100, y: 200, modifiers: ["shift"] }),
+      { tool: "double_click", x: 100, y: 200 },
+      { tool: "right_click", x: 100, y: 200 },
+      press("cmd+shift+Z"),
+      press("tab", { times: 2 }),
+      type({ text: "4 mm" }),
+      { tool: "hover", x: 10, y: 20 },
+    ];
+    await call("computer_observe", { app: "Notes" });
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(byHand).toEqual([
+      "11 shift+left 1 at 50,100",
+      "11 left 2 at 50,100",
+      "11 right 1 at 50,100",
+      "11 cmd+shift+z",
+      "11 tab tab",
+      "11 4   m m",
+      "11 left 0 at 5,10",
+    ]);
+    expect(of("run_steps")).toEqual([]);
+    // The driver does the rest, except for a hover, which it does not have.
+    elements = ELEMENTS;
+    await call("computer_observe", { app: "Notes", screenshot: true });
+    await call("computer_act", { app: "Notes", steps: [steps[0], steps.at(-1), press("tab")] });
+    expect(sent(of("run_steps")).map(([tool]) => tool)).toEqual(["click", "press_key"]);
+    expect(byHand).toHaveLength(8);
+  });
+
   it("clicks no pixel of a window that the step before has resized", async () => {
     let width = 600;
     const bounds = () => ({ x: 100, y: 50, width, height: 400 });
