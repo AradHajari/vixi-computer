@@ -730,6 +730,61 @@ describe("typing", () => {
     ]);
   });
 
+  it("clicks a cell in the picture by its address, which needs no front, and types on from there", async () => {
+    const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
+    const elements = [...ELEMENTS, box];
+    const image = { mime: "image/png", data: png(1200, 800) };
+    const asked: unknown[] = [];
+    const { call, of } = world({
+      engine: {
+        focus: async () => ({ password: false, at: { x: 75, y: 70 } }),
+        cellAt: async ({ windowId }, at) => {
+          asked.push([windowId, at]);
+          return at.y > 50 ? "B4" : undefined;
+        },
+      },
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements }, "", { image }) },
+    });
+    await call("computer_observe", { app: "Notes", screenshot: true });
+    const steps = [click({ x: 150, y: 140 }), type({ text: "x\ty" })];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(asked[0]).toEqual([11, { x: 75, y: 70 }]);
+    expect(sent(of("run_steps"))).toEqual([
+      ["set_value", "s1:9", "B4"],
+      ["type_text", "x\ty\n"],
+    ]);
+    // The app says that the keyboard is in a cell, so a Tab does not lead to a password field, and nobody has to look for one.
+    expect(of("get_window_state").filter(({ session }) => session === "vixi")).toEqual([]);
+    // What is no cell gets a click, and so does a cell with a key held.
+    const before = of("run_steps").length;
+    const held = click({ x: 150, y: 140, modifiers: ["shift"] });
+    await call("computer_act", { app: "Notes", steps: [click({ x: 150, y: 20 }), held] });
+    expect(sent(of("run_steps").slice(before)).map(([tool]) => tool)).toEqual(["click", "click"]);
+  });
+
+  it("gives a new sheet the keyboard before keys that name no cell", async () => {
+    const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
+    let focus: Focus = {};
+    const { call, log } = world({
+      engine: {
+        focus: async () => focus,
+        makeKey: async ({ again }) => {
+          log.push(`make key${again ? " again" : ""}`);
+          if (again) focus = { password: false };
+        },
+      },
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements: [box] }) },
+    });
+    await call("computer_observe", { app: "Notes" });
+    log.length = 0;
+    await call("computer_act", { app: "Notes", steps: [type({})] });
+    expect(log.filter((entry) => /^(make|run)/.test(entry))).toEqual([
+      "make key",
+      "make key again",
+      "run_steps",
+    ]);
+  });
+
   it("types a file's name itself, as the driver does not reach into a file dialog", async () => {
     let focus: Focus = { password: false };
     const { call, of, byHand } = world({ engine: { focus: async () => focus } });

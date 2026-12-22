@@ -101,9 +101,10 @@ connection. `windowId` is the window server's number of a window, and coordinate
 | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `{ user: true }`                                                 | `{ idleMs, pid?, windowId? }`: how long ago you last did something, and the window you are in |
 | `{ focus: { pid, windowId } }`                                   | `{ here?, password?, fileDialog?, frame? }`: what has the keyboard in a window, see below     |
+| `{ cell: { pid, windowId, at: [x, y] } }`                        | `{ cell? }`: the address of the spreadsheet cell at a point, if the app says so               |
 | `{ makeKey: { pid, windowId, again } }`                          | gives the app's keyboard to one of its windows, behind yours; `again` even if it is there     |
 | `{ keepBack: { id, pid? } }`                                     | sends an app back that puts itself in front, until the connection closes                      |
-| `{ letForward: true }`                                           | lets any app have the front, until the connection closes                                      |
+| `{ letForward: true }`                                           | lets any app have the front, and holds back what you type, until the connection closes        |
 | `{ reopen: pid }`                                                | makes an app without a window open one, behind yours, as a click on its icon in the Dock does |
 | `{ quit: pid }`                                                  | asks an app to quit                                                                           |
 | `{ bringForward: { pid, windowId? } }`                           | puts an app in front, with one window                                                         |

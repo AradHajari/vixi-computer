@@ -16,7 +16,7 @@ import {
   type ForegroundHooks,
   type Front,
 } from "./leases.ts";
-import { noOverlay, type CursorMessage, type Overlay } from "./overlay.ts";
+import { noOverlay, type CursorMessage, type Overlay, type WindowPoint } from "./overlay.ts";
 import type { Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
 import { isBlockedApp, isProtectedApp } from "./policy.ts";
@@ -93,6 +93,11 @@ export interface DeskOptions {
   readonly pen?: Pen;
   readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
   readonly makeKey?: (window: { pid: number; windowId: number; again?: boolean }) => Promise<void>;
+  /** The address of the spreadsheet cell at a point of a window, if the app says so. */
+  readonly cellAt?: (
+    window: { pid: number; windowId: number },
+    at: WindowPoint,
+  ) => Promise<string | undefined>;
   readonly holds?: Holds;
   readonly dock?: Dock;
   readonly platform?: HealthReport["platform"];
@@ -111,6 +116,7 @@ export class Desk {
   /** The processes that have said what has their keyboard. Some never do. */
   readonly telling = new Set<number>();
   readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
+  readonly cellAt: NonNullable<DeskOptions["cellAt"]>;
   readonly dock: Dock | undefined;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
@@ -138,6 +144,7 @@ export class Desk {
       return focus;
     };
     this.makeKey = options.makeKey ?? (async () => undefined);
+    this.cellAt = options.cellAt ?? (async () => undefined);
     this.guard = options.holds && new FrontGuard(options.holds);
     this.dock = options.dock;
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
@@ -157,6 +164,7 @@ export class Desk {
         return this.windows.front;
       },
       restore: async (front) => void (await this.system("bring_to_front", windowArgs(front))),
+      borrow: (work) => this.guard?.lift(work) ?? work(),
       ...options.foreground,
     };
     this.gate = new ForegroundGate(this.hooks);
@@ -341,7 +349,7 @@ export class Desk {
     const gated = async () => {
       run.gated = pids;
       try {
-        return await (this.guard?.lift(burst) ?? burst());
+        return await burst();
       } finally {
         delete run.gated;
       }

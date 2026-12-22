@@ -7,9 +7,11 @@ private struct Request: Decodable {
     let pid: pid_t
     let windowId: CGWindowID?
     let again: Bool?
+    let at: [Double]?
   }
   let user: Bool?
   let focus: Window?
+  let cell: Window?
   let makeKey: Window?
   let bringForward: Window?
   let keepBack: FrontGuard.App?
@@ -79,15 +81,16 @@ final class Server {
     }
     if request.user != nil {
       let front = KeyWindow.users
-      let idle = CGEventSource.secondsSinceLastEventType(
-        .combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-      peer.send(["idleMs": idle * 1000, "pid": front?.pid, "windowId": front?.window])
+      peer.send(["idleMs": KeyHold.pause * 1000, "pid": front?.pid, "windowId": front?.window])
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
       peer.send([
         "password": focus.password, "here": focus.isHere, "fileDialog": focus.isInFileDialog,
         "frame": focus.frame,
       ])
+    } else if let window = request.cell, let at = window.at, at.count == 2 {
+      let point = CGPoint(x: at[0], y: at[1])
+      peer.send(["cell": Focus.cell(pid: window.pid, window: window.windowId ?? 0, at: point)])
     } else if let window = request.bringForward {
       KeyWindow.bringForward(window.pid, window.windowId)
       peer.send(["ok": true])
@@ -98,10 +101,17 @@ final class Server {
       // Not on the main thread: an app that hangs must not keep the guard from its other work.
       onMain { FrontGuard.shared.release(app) }.forEach(KeyWindow.release)
     } else if request.letForward != nil {
-      onMain { FrontGuard.shared.lift() }
+      let hold = onMain {
+        FrontGuard.shared.lift()
+        return KeyHold()
+      }
       peer.send(["ok": true])
       peer.waitForEnd()
-      onMain { FrontGuard.shared.endLift() }
+      KeyWindow.waitForUsers()
+      onMain {
+        hold.end()
+        FrontGuard.shared.endLift()
+      }
     } else if let app = request.reopen {
       answer(peer) { try Dock.reopen(app) }
     } else if let app = request.quit {

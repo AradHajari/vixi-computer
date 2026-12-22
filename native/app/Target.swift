@@ -74,6 +74,13 @@ enum SkyLight {
     return info?.first?[kCGWindowOwnerPID as String] as? pid_t
   }
 
+  /// On the screen.
+  static func frame(of window: CGWindowID) -> CGRect? {
+    let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]]
+    let box = info?.first?[kCGWindowBounds as String] as? NSDictionary
+    return box.flatMap(CGRect.init(dictionaryRepresentation:))
+  }
+
   /// Puts a window and its app in front, and none of the app's other windows.
   static func bringForward(window: CGWindowID) {
     let asTheUser: UInt32 = 0x200

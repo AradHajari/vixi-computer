@@ -144,6 +144,21 @@ describe("the client of the native app", () => {
     expect(await said("what?")).toEqual({ idleMs: 0 });
   });
 
+  it("asks which cell is at a point, and takes no answer for none", async () => {
+    let got: unknown;
+    const said = async (line: string) => {
+      const client = await app((socket, sent) => {
+        got = sent;
+        socket.write(`${line}\n`);
+      });
+      return client.cellAt({ pid: 5, windowId: 7 }, { x: 10, y: 20 });
+    };
+    expect(await said('{"cell":"B7"}')).toBe("B7");
+    expect(got).toEqual({ cell: { pid: 5, windowId: 7, at: [10, 20] } });
+    expect(await said("{}")).toBeUndefined();
+    expect(await said("what?")).toBeUndefined();
+  });
+
   it("keeps an app back for as long as it is asked to, or the native app lives", async () => {
     let got: unknown;
     let leave = () => {};

@@ -80,6 +80,8 @@ export interface ForegroundHooks {
   idleMs(): Promise<number>;
   frontmost(): Promise<Front | undefined>;
   restore(front: Front): Promise<void>;
+  /** Runs something for which an agent's window is in front, until the user's is again. */
+  borrow<T>(work: () => Promise<T>): Promise<T>;
   wait(ms: number, signal: AbortSignal): Promise<void>;
 }
 
@@ -163,19 +165,21 @@ export class ForegroundGate {
       front = await this.hooks.frontmost();
       // Asking took a moment: the user may have come back in it.
     } while ((await this.idleMs()) < this.idleRequiredMs / 3);
-    let keep = false;
-    try {
-      const result = await this.busy(burst);
-      keep = stays;
-      return result;
-    } finally {
-      const now = await this.hooks.frontmost().catch(() => undefined);
-      // The driver may have made the user's app active again and left its window behind the agent's.
-      const isBack = front?.pid === now?.pid && front?.windowId === now?.windowId;
-      const isOurs = now?.pid === undefined || pids.has(now.pid);
-      if (!keep && front && (isBack || isOurs) && signal.reason !== TAKEN_OVER) {
-        await this.hooks.restore(front).catch(() => undefined);
+    return this.hooks.borrow(async () => {
+      let keep = false;
+      try {
+        const result = await this.busy(burst);
+        keep = stays;
+        return result;
+      } finally {
+        const now = await this.hooks.frontmost().catch(() => undefined);
+        // The driver may have made the user's app active again and left its window behind the agent's.
+        const isBack = front?.pid === now?.pid && front?.windowId === now?.windowId;
+        const isOurs = now?.pid === undefined || pids.has(now.pid);
+        if (!keep && front && (isBack || isOurs) && signal.reason !== TAKEN_OVER) {
+          await this.hooks.restore(front).catch(() => undefined);
+        }
       }
-    }
+    });
   }
 }

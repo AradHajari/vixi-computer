@@ -11,6 +11,21 @@ enum KeyWindow {
     return (pid, SkyLight.topWindow(of: pid))
   }
 
+  /// Returns once the app in front takes keys, which is a moment after it has come there.
+  static func waitForUsers() {
+    let deadline = Date(timeIntervalSinceNow: 2 * patience)
+    while Date() < deadline {
+      if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, Float(patience))
+        if app.value(kAXFrontmostAttribute) == true, app.element(kAXFocusedWindowAttribute) != nil {
+          return
+        }
+      }
+      Thread.sleep(forTimeInterval: 0.005)
+    }
+  }
+
   /// Gives an app's keyboard to one of its windows, without bringing either to the front. The app has to take itself for the
   /// active one: many drop the keys they get after the user has left them. A window that takes no keyboard, such as a palette,
   /// leaves it where it was. Returns whether there was anything to do. `again` does it in any case.

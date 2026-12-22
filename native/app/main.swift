@@ -1,10 +1,11 @@
 // The main program of "Vixi Computer Use.app", the one part of Vixi that macOS grants Accessibility and Screen Recording.
 //
 // It does three things. It runs cua-driver, which inherits the app's permissions, as a child for as long as it lives itself.
-// It keeps the user's keyboard theirs (FrontGuard.swift, KeyWindow.swift). And it sends the input that cua-driver cannot: a pen
-// stroke is one press, a move for every point, and one release, where the driver has only straight drags, and clicks and keys
-// are for windows whose app does not say what is in them. All of it is posted to the target window only: the user's pointer,
-// frontmost app and window order stay as they are. The event recipe is cua-driver's background drag (MIT, Cua AI).
+// It keeps the user's keyboard theirs (FrontGuard.swift, KeyHold.swift, KeyWindow.swift). And it sends the input that
+// cua-driver cannot: a pen stroke is one press, a move for every point, and one release, where the driver has only straight
+// drags, and clicks and keys are for windows whose app does not say what is in them. All of it is posted to the target window
+// only: the user's pointer, frontmost app and window order stay as they are. The event recipe is cua-driver's background drag
+// (MIT, Cua AI).
 import AppKit
 
 signal(SIGPIPE, SIG_IGN)

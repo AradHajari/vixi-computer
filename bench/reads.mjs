@@ -24,7 +24,7 @@ const WINDOWS = [
   { app: "Preview", title: "Results", what: "A PDF with one page (Preview)" },
   { app: "TextEdit", title: "notes", what: "A short text (TextEdit)" },
   { app: "Finder", title: "Desktop", what: "A folder of 5 files (Finder)" },
-  { app: "krita", title: "trace", what: "A picture in a painting app (Krita)" },
+  { app: "Krita", title: "trace", what: "A picture in a painting app (Krita)" },
 ];
 const READ = {
   vixi: (server, { window_id }) => server.call("computer_observe", { window_id }),
@@ -44,7 +44,7 @@ const textOf = ({ content = [] }) =>
 const vm = "vixi-reads";
 await boot(opt.image, vm, resolve(opt.share));
 try {
-  const ready = await exec(vm, `'${SHARE}/bench/prepare.sh' reads`, 90);
+  const ready = await exec(vm, `'${SHARE}/bench/prepare.sh' reads`, 240);
   if (!ready.endsWith("ready")) throw new Error(`prepare: ${ready}`);
   const servers = {};
   for (const [id, { command }] of Object.entries(SYSTEMS)) {
@@ -53,8 +53,13 @@ try {
   const { windows } = (await servers["cua-full"].call("list_windows")).structuredContent;
   const rows = [];
   for (const { app, title, what } of WINDOWS) {
-    const window = windows.find((w) => w.app_name.includes(app) && w.title.includes(title));
-    if (!window) throw new Error(`no window "${title}" of ${app}`);
+    const window = windows.find(
+      (w) => w.app_name.toLowerCase().includes(app.toLowerCase()) && w.title.includes(title),
+    );
+    if (!window) {
+      const found = windows.map((w) => `${w.app_name}: ${w.title}`).join(", ");
+      throw new Error(`no window "${title}" of ${app} in: ${found}`);
+    }
     for (const id of Object.keys(SYSTEMS)) {
       const text = textOf(await READ[id](servers[id], window));
       rows.push({ window: what, system: id, tokens: encoding.encode(text).length, text });

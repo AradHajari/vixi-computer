@@ -98,6 +98,10 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
 - **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
   forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. If you
   don't pause within 20 seconds the agent gets `user_active` and nothing has happened.
+- **What you type in that moment is still yours** ([`KeyHold.swift`](../native/app/KeyHold.swift)). Vixi holds the keys back
+  while the agent's window is in front, which is under a second, and sends them on in the same order when yours is there again.
+  It keeps them in memory only and doesn't look at them. macOS shows nobody the keys for a password field, so while you are in
+  one Vixi takes the front only after 30 seconds without input.
 - **Your input is told apart from the agent's.** What is posted to a process does not count as yours, and what a step does in
   front is timed, so that an agent never waits for itself.
 - **System prompts only appear during `setup`.** The one thing that used to take the keyboard at first use was macOS asking for
@@ -125,7 +129,8 @@ which name their fields but not the one with the keyboard. There Vixi clicks the
 tell it when the pointer enters a part of its window, rather than reading the events, does not notice a `hover` in the
 background.
 
-A chart that is being edited in LibreOffice keeps the keyboard, and only a click beside it ends that, which would need the
+LibreOffice takes a click on a point of a sheet only in front. But it says which cell is at that point, and a cell can be
+reached by its address, so that is what Vixi does with such a click. A chart that is being edited there keeps the keyboard, and only a click beside it ends that, which would need the
 front. So before Vixi goes to a cell it presses F6 until the address box has the keyboard, enters an address there, which takes
 the keyboard to the sheet, and closes the chart with Escape.
 
@@ -172,18 +177,18 @@ streamed.
 
 ## 9. Where to look
 
-| For                                           | Read                                                                                                                                                             |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tools, their descriptions and argument checks | [`src/tools.ts`](../src/tools.ts)                                                                                                                                |
-| A call from start to end                      | [`src/engine.ts`](../src/engine.ts), [`src/steps.ts`](../src/steps.ts)                                                                                           |
-| What an agent reads of a window               | [`src/outline.ts`](../src/outline.ts), [`src/reader.ts`](../src/reader.ts)                                                                                       |
-| Permission, leases, the driver                | [`src/desk.ts`](../src/desk.ts)                                                                                                                                  |
-| Which apps are blocked or protected           | [`src/policy.ts`](../src/policy.ts)                                                                                                                              |
-| Approvals and the audit log                   | [`src/consent.ts`](../src/consent.ts), [`src/consentPage.ts`](../src/consentPage.ts)                                                                             |
-| Who has a window: agent, or you               | [`src/control.ts`](../src/control.ts), [`src/leases.ts`](../src/leases.ts)                                                                                       |
-| The cursor's timing and words                 | [`src/pointer.ts`](../src/pointer.ts), [`src/labels.ts`](../src/labels.ts), [`src/words.json`](../src/words.json)                                                |
-| What is drawn                                 | [`native/overlay`](../native/overlay)                                                                                                                            |
-| The pen                                       | [`src/pen.ts`](../src/pen.ts), [`native/app/Pen.swift`](../native/app/Pen.swift)                                                                                 |
-| Keeping the front and the keyboard yours      | [`src/frontGuard.ts`](../src/frontGuard.ts), [`native/app/FrontGuard.swift`](../native/app/FrontGuard.swift), [`KeyWindow.swift`](../native/app/KeyWindow.swift) |
-| Downloading the driver and making the app     | [`src/driver/fetch.ts`](../src/driver/fetch.ts), [`src/driver/macApp.ts`](../src/driver/macApp.ts)                                                               |
-| Every message between the parts               | [PROTOCOL.md](PROTOCOL.md)                                                                                                                                       |
+| For                                           | Read                                                                                                                                                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tools, their descriptions and argument checks | [`src/tools.ts`](../src/tools.ts)                                                                                                                                                                                |
+| A call from start to end                      | [`src/engine.ts`](../src/engine.ts), [`src/steps.ts`](../src/steps.ts)                                                                                                                                           |
+| What an agent reads of a window               | [`src/outline.ts`](../src/outline.ts), [`src/reader.ts`](../src/reader.ts)                                                                                                                                       |
+| Permission, leases, the driver                | [`src/desk.ts`](../src/desk.ts)                                                                                                                                                                                  |
+| Which apps are blocked or protected           | [`src/policy.ts`](../src/policy.ts)                                                                                                                                                                              |
+| Approvals and the audit log                   | [`src/consent.ts`](../src/consent.ts), [`src/consentPage.ts`](../src/consentPage.ts)                                                                                                                             |
+| Who has a window: agent, or you               | [`src/control.ts`](../src/control.ts), [`src/leases.ts`](../src/leases.ts)                                                                                                                                       |
+| The cursor's timing and words                 | [`src/pointer.ts`](../src/pointer.ts), [`src/labels.ts`](../src/labels.ts), [`src/words.json`](../src/words.json)                                                                                                |
+| What is drawn                                 | [`native/overlay`](../native/overlay)                                                                                                                                                                            |
+| The pen                                       | [`src/pen.ts`](../src/pen.ts), [`native/app/Pen.swift`](../native/app/Pen.swift)                                                                                                                                 |
+| Keeping the front and the keyboard yours      | [`src/frontGuard.ts`](../src/frontGuard.ts), [`native/app/FrontGuard.swift`](../native/app/FrontGuard.swift), [`KeyHold.swift`](../native/app/KeyHold.swift), [`KeyWindow.swift`](../native/app/KeyWindow.swift) |
+| Downloading the driver and making the app     | [`src/driver/fetch.ts`](../src/driver/fetch.ts), [`src/driver/macApp.ts`](../src/driver/macApp.ts)                                                                                                               |
+| Every message between the parts               | [PROTOCOL.md](PROTOCOL.md)                                                                                                                                                                                       |

@@ -16,7 +16,7 @@ export interface Hold {
 /** What the native app does for as long as it is held to it. Each resolves once it does. */
 export interface Holds {
   keepBack(app: GuardedApp): Promise<Hold>;
-  /** Lets any app have the front. */
+  /** Lets any app have the front, and keeps what the user types meanwhile for their own window. */
   letForward(): Promise<Hold>;
 }
 

@@ -155,6 +155,7 @@ describe("an app that an agent works in", () => {
     const made = user(safari, 5000, {
       ...more,
       engine: {
+        ...more.engine,
         holds: {
           keepBack: async ({ appId, pid }) => {
             made.log.push(`keep back ${appId} ${pid}`);
@@ -175,7 +176,7 @@ describe("an app that an agent works in", () => {
         },
       },
     });
-    const happened = () => made.log.filter((entry) => /^(keep|let|run_steps)/.test(entry));
+    const happened = () => made.log.filter((entry) => /^(keep|keys|let|run_steps)/.test(entry));
     return { ...made, holds, happened };
   }
   const save = { app: "Notes", steps: [click("Save")] };
@@ -194,10 +195,28 @@ describe("an app that an agent works in", () => {
     vi.useRealTimers();
   });
 
-  it("may come to the front as long as it has to be there", async () => {
-    const { call, happened } = guarded({ tools: { run_steps: refused } });
+  it("may come to the front until the user's window is back there", async () => {
+    const { call, happened, log, at } = guarded({
+      tools: {
+        run_steps: (args) => {
+          if (args.foreground_fallback) at.front = { pid: 100, windowId: 11 };
+          return refused(args);
+        },
+      },
+      engine: {
+        foreground: {
+          restore: async (front) => {
+            at.front = front;
+            log.push("keys for the user's window are still held");
+          },
+        },
+      },
+    });
     await call("computer_act", save);
-    expect(happened()).toEqual([KEPT, "run_steps", "let forward", "run_steps", "keep behind"]);
+    expect(happened()).toEqual([
+      ...[KEPT, "run_steps", "let forward", "run_steps"],
+      ...["keys for the user's window are still held", "keep behind"],
+    ]);
   });
 
   it("is kept back again when the native app was started again", async () => {

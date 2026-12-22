@@ -41,6 +41,7 @@ type Answer = {
   readonly here?: boolean;
   readonly fileDialog?: boolean;
   readonly frame?: readonly [x: number, y: number, width: number, height: number];
+  readonly cell?: string;
   readonly idleMs?: number;
   readonly pid?: number;
   readonly windowId?: number;
@@ -93,6 +94,18 @@ export class AppClient implements Pen, Holds, Dock {
         },
       };
     }).catch(() => ({}));
+  }
+
+  /** The address of the spreadsheet cell at a point of a window, if its app says so. */
+  cellAt(
+    window: { pid: number; windowId: number },
+    { x, y }: WindowPoint,
+  ): Promise<string | undefined> {
+    const { pid, windowId } = window;
+    const request = { cell: { pid, windowId, at: [x, y] } };
+    return this.ask(request, { silenceMs: ANSWER_MS }, ({ cell }) => ({ value: cell })).catch(
+      () => undefined,
+    );
   }
 
   /** The window the user is in, and how long ago they last did something. */

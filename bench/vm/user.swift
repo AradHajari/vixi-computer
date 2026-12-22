@@ -1,10 +1,10 @@
 // A stand-in for the person at the keyboard: real key presses and clicks, and a log of what was taken from them.
 //   user click <x> <y>             a real click at a point of the screen
-//   user sit <seconds> <keys/s> <report.json>
+//   user sit <seconds> <keys/s> <report.json> [<pause>]
 //                                  keeps a window of its own in front, types into it (0 keys/s: only watches), and
 //                                  reports on time-out or SIGTERM: sent and landed keys; away: ms in which another app
 //                                  was in front; jumps: times the pointer moved by itself; switches: who came to the
-//                                  front, and when
+//                                  front, and when. With a pause it stops for so many seconds after every ten keys
 //   user write <seconds> <file>    types the file's text the way a person does, with pauses, until it ends or time is up
 //   user place <app> <title> <x> <y> <width> <height>    puts a window whose title contains <title> somewhere
 import AppKit
@@ -22,7 +22,7 @@ func click(at point: CGPoint) {
   }
 }
 
-@MainActor func sit(seconds: Double, pace: Double, report file: URL) {
+@MainActor func sit(seconds: Double, pace: Double, pause: Double, report file: URL) {
   let app = NSApplication.shared
   app.setActivationPolicy(.regular)
   let window = NSWindow(
@@ -79,7 +79,7 @@ func click(at point: CGPoint) {
         CGEvent(keyboardEventSource: source, virtualKey: digits[sent % 10], keyDown: down)?.post(tap: .cghidEventTap)
       }
       sent += 1
-      nextKey += 1 / pace
+      nextKey += 1 / pace + (sent % 10 == 0 ? pause : 0)
     }
     if now - start > seconds { finish() }
   }
@@ -92,7 +92,10 @@ case "click":
   click(at: CGPoint(x: Double(args[2])!, y: Double(args[3])!))
 case "sit":
   MainActor.assumeIsolated {
-    sit(seconds: Double(args[2])!, pace: Double(args[3])!, report: URL(fileURLWithPath: args[4]))
+    let pause = args.count > 5 ? Double(args[5])! : 0
+    sit(
+      seconds: Double(args[2])!, pace: Double(args[3])!, pause: pause,
+      report: URL(fileURLWithPath: args[4]))
   }
 case "write":
   let until = CACurrentMediaTime() + Double(args[2])!
@@ -137,6 +140,6 @@ case "place":
   print("no window \"\(args[3])\" in \(args[2])")
   exit(1)
 default:
-  print("usage: user click <x> <y> | sit <seconds> <keys/s> <report.json> | write <seconds> <file> | place <app> <title> <x> <y> <w> <h>")
+  print("usage: user click <x> <y> | sit <seconds> <keys/s> <report.json> [<pause>] | write <seconds> <file> | place <app> <title> <x> <y> <w> <h>")
   exit(64)
 }

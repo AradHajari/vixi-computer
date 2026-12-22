@@ -41,6 +41,25 @@ struct Focus {
       frame = [box.minX - origin.x, box.minY - origin.y, box.width, box.height]
     }
   }
+
+  /// The address of the spreadsheet cell at a point of a window, also of an empty one, if the app says so.
+  static func cell(pid: pid_t, window: CGWindowID, at point: CGPoint) -> String? {
+    guard let origin = SkyLight.frame(of: window)?.origin else { return nil }
+    let place = CGPoint(x: origin.x + point.x, y: origin.y + point.y)
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    var found: AXUIElement?
+    AXUIElementCopyElementAtPosition(app, Float(place.x), Float(place.y), &found)
+    guard let found, found.element(kAXWindowAttribute)?.windowNumber == window,
+      let title: String = found.value(kAXTitleAttribute),
+      title.range(of: "^[A-Z]{1,3}[1-9][0-9]{0,6}$", options: .regularExpression) != nil
+    else { return nil }
+    // A chart or a picture covers cells, and the app names the one behind it.
+    let table = found.element(kAXParentAttribute)
+    let onSheet: [AXUIElement] = table?.element(kAXParentAttribute)?.value(kAXChildrenAttribute) ?? []
+    let isCovered = onSheet.contains { !CFEqual($0, table) && $0.frame?.contains(place) == true }
+    return isCovered ? nil : title
+  }
 }
 
 extension AXUIElement {
