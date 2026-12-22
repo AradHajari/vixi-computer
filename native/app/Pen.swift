@@ -79,7 +79,14 @@ final class Pen {
       target.endMove()
       target.waitForApp()
       moved(at)
-      Thread.sleep(forTimeInterval: max(0, start + Double(i) * pace - CACurrentMediaTime()))
+      rest(until: start + Double(i) * pace)
+    }
+  }
+
+  /// In short naps, as the button is down: Stop must not wait for a slow stroke.
+  private func rest(until time: Double) {
+    while !stopped(), case let left = time - CACurrentMediaTime(), left > 0 {
+      Thread.sleep(forTimeInterval: min(left, 0.05))
     }
   }
 
@@ -101,7 +108,8 @@ extension ArraySlice<CGPoint> {
     let (dx, dy) = (b.x - a.x, b.y - a.y)
     let length = hypot(dx, dy)
     return allSatisfy { p in
-      let across = length > 0 ? abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / length : 0
+      let away = hypot(p.x - a.x, p.y - a.y)
+      let across = length > 0 ? abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / length : away
       let along = dx * (p.x - a.x) + dy * (p.y - a.y)
       return across < 0.3 && along >= 0 && along <= length * length
     }

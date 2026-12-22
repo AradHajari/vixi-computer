@@ -100,9 +100,10 @@ connection. `windowId` is the window server's number of a window, and coordinate
 | Request                                                          | Effect                                                                                        |
 | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `{ user: true }`                                                 | `{ idleMs, pid?, windowId? }`: how long ago you last did something, and the window you are in |
-| `{ focus: { pid, windowId } }`                                   | `{ password?, frame? }`: what has the keyboard in a window, see below                         |
+| `{ focus: { pid, windowId } }`                                   | `{ here?, password?, frame? }`: what has the keyboard in a window, see below                  |
 | `{ makeKey: { pid, windowId, again } }`                          | gives the app's keyboard to one of its windows, behind yours; `again` even if it is there     |
 | `{ keepBack: { id, pid? } }`                                     | sends an app back that puts itself in front, until the connection closes                      |
+| `{ letForward: true }`                                           | lets any app have the front, until the connection closes                                      |
 | `{ bringForward: { pid, windowId? } }`                           | puts an app in front, with one window                                                         |
 | `{ windowId, click: { at: [x, y], count, isRight, modifiers } }` | clicks in a window whose app doesn't say what is in it; a `count` of 0 only moves the mouse   |
 | `{ windowId, keys: [{ key, modifiers }, …], mouse }`             | presses keys there; `mouse` is where the last click or move was                               |
@@ -112,5 +113,6 @@ An answer is one line: what is in the table, `{ ok: true }`, or `{ code, error }
 `{ at: [x, y] }` for every move before it. Closing the connection lifts the pen where it is, and ends the typing after the
 key that is down.
 
-`password` is whether the keyboard is in a password field, and `frame` that field's `[x, y, width, height]`, or those of the
-insertion point in a text area. Both are missing when the app doesn't say, or when the keyboard is in another window.
+`here` is whether the keyboard is in that window. `password` is whether it is in a password field, and `frame` that field's
+`[x, y, width, height]`, or those of the insertion point in a text area. All are missing when the app doesn't say. When the
+keyboard is in another window of the app, there is only `password: true`, if it is in a password field there.

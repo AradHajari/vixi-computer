@@ -13,8 +13,12 @@ export interface Hold {
   end(): Promise<void>;
 }
 
-/** Keeps an app back until the hold ends. Resolves once it does. */
-export type KeepBack = (app: GuardedApp) => Promise<Hold>;
+/** What the native app does for as long as it is held to it. Each resolves once it does. */
+export interface Holds {
+  keepBack(app: GuardedApp): Promise<Hold>;
+  /** Lets any app have the front. */
+  letForward(): Promise<Hold>;
+}
 
 interface Kept {
   readonly app: GuardedApp;
@@ -25,11 +29,10 @@ interface Kept {
 
 export class FrontGuard {
   private readonly kept = new Map<string, Kept>();
-  private readonly keepBack: KeepBack;
-  private isLifted = false;
+  private readonly holds: Holds;
 
-  constructor(keepBack: KeepBack) {
-    this.keepBack = keepBack;
+  constructor(holds: Holds) {
+    this.holds = holds;
   }
 
   /** Resolves once the app is kept back, to what lets go of it a while later. */
@@ -39,7 +42,7 @@ export class FrontGuard {
     this.kept.set(key, kept);
     clearTimeout(kept.timer);
     kept.uses += 1;
-    if (!this.isLifted) await this.start(kept);
+    await this.start(kept);
     return () => {
       kept.uses -= 1;
       if (kept.uses > 0) return;
@@ -53,20 +56,19 @@ export class FrontGuard {
 
   /** Runs something that puts one of these apps in front on purpose. */
   async lift<T>(work: () => Promise<T>): Promise<T> {
-    this.isLifted = true;
-    const all = () => [...this.kept.values()];
-    await Promise.all(all().map((kept) => this.stop(kept)));
+    const lift = await this.holds.letForward();
     try {
       return await work();
     } finally {
-      this.isLifted = false;
-      await Promise.all(all().map((kept) => this.start(kept)));
+      await lift.end();
     }
   }
 
   private async start(kept: Kept): Promise<void> {
-    const before = await kept.hold;
-    if (!before || before.isOver) kept.hold = this.keepBack(kept.app);
+    const { hold } = kept;
+    // Another call may have replaced it in the meantime.
+    if (hold && (await hold).isOver && kept.hold === hold) kept.hold = undefined;
+    kept.hold ??= this.holds.keepBack(kept.app);
     await kept.hold;
   }
 

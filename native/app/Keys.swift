@@ -35,6 +35,8 @@ struct Keys {
     target.activate(mouse: mouse)
     let keyboard = Keys(target: try target.ofKeyboard(), stopped: stopped)
     for key in keys { try keyboard.press(key) }
+    // Whoever asks what has the keyboard next must not get the answer from before.
+    keyboard.target.waitForApp()
   }
 
   private init(target: Target, stopped: @escaping () -> Bool) {

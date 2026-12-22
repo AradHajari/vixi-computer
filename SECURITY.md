@@ -53,7 +53,8 @@ An agent can be wrong, or be talked into something by text it reads on the scree
 
 - **Files and sockets.** `~/.vixi-computer` is `0700` and must be a real directory of yours, not a link. The three sockets in
   it, the approvals and the log are yours alone too. The native app's socket also checks that the process at the other end is yours. Message
-  sizes are limited.
+  sizes are limited. On Windows the daemon has a named pipe instead, with your user name in it. Another account on the same
+  computer could take that name first.
 - **The approval page** for MCP clients without elicitation listens on `127.0.0.1` only. It checks the `Host` header, uses
   one-time links with 192 random bits that expire after five minutes, refuses posts from other sites, escapes everything it
   shows and can't be framed. A client that supports elicitation is the better choice, because an agent that can also drive your

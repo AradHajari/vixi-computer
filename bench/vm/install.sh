@@ -25,6 +25,13 @@ cat >$profile/registrymodifications.xcu <<'END'
 </oor:items>
 END
 
+# A VM has OpenGL only in software, and with it Krita takes 0.1 seconds and more to repaint its window. So it does without, and
+# without the two panels that need it.
+print "[General]\nOpenGLRenderer=none" >~/Library/Preferences/kritadisplayrc
+for panel in smallcolorselector textproperties; do
+  rm -f /Applications/Krita.app/Contents/PlugIns/krita$panel.so
+done
+
 # An empty desktop: no widgets, and nothing opened again after a restart.
 defaults write com.apple.WindowManager StandardHideWidgets -bool true
 defaults write -g ApplePersistenceIgnoreState -bool true

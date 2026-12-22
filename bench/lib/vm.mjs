@@ -36,10 +36,13 @@ export async function boot(image, name, share) {
       stdio: "ignore",
     },
   );
-  for (const until = Date.now() + 120_000; ;) {
+  for (const until = Date.now() + 300_000; ;) {
     const ready = await exec(name, `pgrep -x Finder && ls '${SHARE}' | head -1`, 5).catch(() => "");
     if (ready.includes("\n")) return vm;
-    if (Date.now() > until || vm.exitCode !== null) throw new Error(`${name} did not boot`);
+    if (Date.now() > until || vm.exitCode !== null) {
+      await destroy(name);
+      throw new Error(`${name} did not boot`);
+    }
     await sleep(1000);
   }
 }

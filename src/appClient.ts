@@ -2,7 +2,7 @@
 // cannot. One connection per request: closing it is what stops the pen.
 import * as NodeNet from "node:net";
 
-import type { GuardedApp, Hold } from "./frontGuard.ts";
+import type { GuardedApp, Hold, Holds } from "./frontGuard.ts";
 import type { Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
 import { PenError, type Click, type Pen, type PenJob, type Presses } from "./pen.ts";
@@ -18,6 +18,8 @@ const ANSWER_MS = 1500;
 /** What has the keyboard in a window, as far as its app says. */
 export interface Focus {
   readonly password?: boolean;
+  /** Whether it is in that window, and not in another one of the app. */
+  readonly here?: boolean;
   /** Where typed text goes, in the window's own points: its centre, or the insertion point in a text area. */
   readonly at?: WindowPoint;
 }
@@ -26,6 +28,7 @@ type Answer = {
   readonly at?: readonly [number, number];
   readonly ok?: boolean;
   readonly password?: boolean;
+  readonly here?: boolean;
   readonly frame?: readonly [x: number, y: number, width: number, height: number];
   readonly idleMs?: number;
   readonly pid?: number;
@@ -39,7 +42,7 @@ function isDone(answer: Answer): { value: undefined } {
   throw new PenError(answer.code ?? "failed", answer.error ?? "the app could not do it");
 }
 
-export class AppClient implements Pen {
+export class AppClient implements Pen, Holds {
   private readonly socketPath: string;
 
   constructor(socketPath: string) {
@@ -67,10 +70,16 @@ export class AppClient implements Pen {
   }
 
   focus(window: { pid: number; windowId: number }): Promise<Focus> {
-    return this.ask({ focus: window }, { silenceMs: ANSWER_MS }, ({ password, frame }) => {
+    return this.ask({ focus: window }, { silenceMs: ANSWER_MS }, ({ password, here, frame }) => {
       const [x, y, width, height] = frame ?? [];
       const at = frame && { x: x! + width! / 2, y: y! + height! / 2 };
-      return { value: { ...(password === undefined ? {} : { password }), ...(at ? { at } : {}) } };
+      return {
+        value: {
+          ...(password === undefined ? {} : { password }),
+          ...(here ? { here } : {}),
+          ...(at ? { at } : {}),
+        },
+      };
     }).catch(() => ({}));
   }
 
@@ -93,8 +102,16 @@ export class AppClient implements Pen {
     return this.ask({ makeKey: window }, { silenceMs: SILENCE_MS }, isDone).catch(() => undefined);
   }
 
-  /** Lasts as long as its connection. Without an answer the app is not kept back, and nothing else is different. */
   keepBack({ appId, pid }: GuardedApp): Promise<Hold> {
+    return this.hold({ keepBack: { id: appId, pid } });
+  }
+
+  letForward(): Promise<Hold> {
+    return this.hold({ letForward: true });
+  }
+
+  /** Lasts as long as its connection. Without an answer the native app does not do it, and nothing else is different. */
+  private hold(request: unknown): Promise<Hold> {
     const socket = NodeNet.createConnection(this.socketPath);
     socket.unref();
     const hold = { isOver: false, end: () => (socket.end(), closed) };
@@ -105,7 +122,7 @@ export class AppClient implements Pen {
         resolve();
       });
     });
-    socket.write(`${JSON.stringify({ keepBack: { id: appId, pid } })}\n`);
+    socket.write(`${JSON.stringify(request)}\n`);
     return new Promise((resolve) => {
       const done = () => resolve(hold);
       socket.once("data", done);

@@ -88,6 +88,7 @@ describe("the cursor and the action are one motion", () => {
   });
 
   it("stays where the last click was while typing there", async () => {
+    vi.setTimerTickMode("nextTimerAsync");
     const { call, cursors } = world();
     await call("computer_observe", { app: "Notes" });
     cursors.length = 0;
@@ -100,6 +101,7 @@ describe("the cursor and the action are one motion", () => {
   });
 
   it("goes to what has the keyboard for typing, wherever the last click was", async () => {
+    vi.setTimerTickMode("nextTimerAsync");
     const at = { x: 70, y: 80 };
     const { call, cursors } = world({ engine: { focus: async () => ({ password: false, at }) } });
     await call("computer_observe", { app: "Notes" });

@@ -8,7 +8,7 @@ import {
   type DriverResult,
   type Drivers,
 } from "./driver/mcpStdio.ts";
-import { FrontGuard, type GuardedApp, type KeepBack } from "./frontGuard.ts";
+import { FrontGuard, type GuardedApp, type Holds } from "./frontGuard.ts";
 import {
   ForegroundGate,
   LeaseTable,
@@ -93,7 +93,7 @@ export interface DeskOptions {
   readonly pen?: Pen;
   readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
   readonly makeKey?: (window: { pid: number; windowId: number; again?: boolean }) => Promise<void>;
-  readonly keepBack?: KeepBack;
+  readonly holds?: Holds;
   readonly platform?: HealthReport["platform"];
   /** What the cursor says, in the user's language. */
   readonly words?: Words;
@@ -136,7 +136,7 @@ export class Desk {
       return focus;
     };
     this.makeKey = options.makeKey ?? (async () => undefined);
-    this.guard = options.keepBack && new FrontGuard(options.keepBack);
+    this.guard = options.holds && new FrontGuard(options.holds);
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;

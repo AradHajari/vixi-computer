@@ -1,4 +1,5 @@
 import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { computerHome, ensurePrivateDir } from "./paths.ts";
@@ -25,7 +26,9 @@ export interface DaemonClient {
 }
 
 export function defaultSocketPath(): string {
-  if (process.platform === "win32") return "\\\\.\\pipe\\vixi-computer";
+  if (process.platform === "win32") {
+    return `\\\\.\\pipe\\vixi-computer-${encodeURIComponent(NodeOS.userInfo().username)}`;
+  }
   return NodePath.join(computerHome(), "daemon.sock");
 }
 

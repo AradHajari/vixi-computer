@@ -133,17 +133,23 @@ describe("an app that an agent works in", () => {
     const made = user(safari, 5000, {
       ...more,
       engine: {
-        keepBack: async ({ appId, pid }) => {
-          made.log.push(`keep back ${appId} ${pid}`);
-          const hold = {
-            isOver: false,
-            end: async () => {
-              hold.isOver = true;
-              made.log.push(`let go ${pid}`);
-            },
-          };
-          holds.push(hold);
-          return hold;
+        holds: {
+          keepBack: async ({ appId, pid }) => {
+            made.log.push(`keep back ${appId} ${pid}`);
+            const hold = {
+              isOver: false,
+              end: async () => {
+                hold.isOver = true;
+                made.log.push(`let go ${pid}`);
+              },
+            };
+            holds.push(hold);
+            return hold;
+          },
+          letForward: async () => {
+            made.log.push("let forward");
+            return { isOver: false, end: async () => void made.log.push("keep behind") };
+          },
         },
       },
     });
@@ -169,7 +175,7 @@ describe("an app that an agent works in", () => {
   it("may come to the front as long as it has to be there", async () => {
     const { call, happened } = guarded({ tools: { run_steps: refused } });
     await call("computer_act", save);
-    expect(happened()).toEqual([KEPT, "run_steps", "let go 100", "run_steps", KEPT]);
+    expect(happened()).toEqual([KEPT, "run_steps", "let forward", "run_steps", "keep behind"]);
   });
 
   it("is kept back again when the native app was started again", async () => {

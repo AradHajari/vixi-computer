@@ -115,7 +115,8 @@ around a bend.
 
 Keys that name no field also go straight to the app ([`Keys.swift`](../native/app/Keys.swift)): the driver takes about 0.3
 seconds for each and Vixi 0.03, and the driver turns a shortcut such as cmd+A into the menu command, which may act on something
-else than the field with the keyboard. What is in a file dialog belongs to another process, so the keys go to that one.
+else than the field with the keyboard. What is in a file dialog belongs to another process, so the keys go to that one, if it
+is the one of macOS. No key goes to any other process than the app's own.
 
 Blender and many games draw everything themselves and tell macOS nothing. The driver has nothing there to click or to check
 its typing against, so Vixi's own part clicks and types there ([`Click.swift`](../native/app/Click.swift)) the way hardware

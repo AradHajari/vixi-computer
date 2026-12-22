@@ -136,7 +136,9 @@ export class Reader {
     const changed = !before || changes !== undefined || isRenamed;
     if (look.changes && before) {
       if (!changes) {
-        const news = isNewPicture ? "see the picture" : isRenamed ? "only its title" : "no changes";
+        // A drawing or a chart may well have changed.
+        const none = look.screenshot ? "no changes" : "no changes in its text";
+        const news = isNewPicture ? "see the picture" : isRenamed ? "only its title" : none;
         return { text: `${header}: ${news}`, changed };
       }
       if (changes.length < write(after, writing).length * MOSTLY_NEW) {

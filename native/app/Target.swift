@@ -145,14 +145,25 @@ struct Target {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     guard let focused = app.element(kAXFocusedUIElementAttribute) else { return self }
+    let elsewhere = PenError(code: "elsewhere", message: "the keyboard is in another process")
     if let number = focused.windowNumber, number > 0 {
-      return Target(window: window, pid: SkyLight.pid(of: number) ?? pid, frame: frame)
+      guard let owner = SkyLight.pid(of: number), owner != pid else { return self }
+      guard Self.isFileDialog(owner) else { throw elsewhere }
+      return Target(window: window, pid: owner, frame: frame)
     }
     let role: String? = app.element(kAXFocusedWindowAttribute)?.value(kAXRoleAttribute)
-    guard role != kAXSheetRole else {
-      throw PenError(code: "elsewhere", message: "the keyboard is in another process")
-    }
+    if role == kAXSheetRole { throw elsewhere }
     return self
+  }
+
+  /// Other parts of macOS that show something in an app's window, such as saved passwords, get no keys. Nobody but Apple can put
+  /// a program under this path.
+  private static func isFileDialog(_ pid: pid_t) -> Bool {
+    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+    let program = String(cString: path)
+    return program.hasPrefix("/System/Library/")
+      && program.hasSuffix("/com.apple.appkit.xpc.openAndSavePanelService")
   }
 
   func post(_ event: CGEvent) { SkyLight.post?(pid, event) }
@@ -160,13 +171,12 @@ struct Target {
   /// Keeps the next move of the mouse apart from the last one. macOS makes one out of all those an app has not got to yet, and a
   /// circle would become a polygon, unless something else is in between: a scroll by nothing, in no window.
   func endMove() {
-    let nowhere = CGPoint(x: -1, y: -1)
     let scroll = CGEvent(
       scrollWheelEvent2Source: Self.source, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0,
       wheel3: 0)
     guard let scroll else { return }
-    scroll.location = nowhere
-    SkyLight.setWindowLocation?(scroll, nowhere)
+    scroll.location = Self.nowhere
+    SkyLight.setWindowLocation?(scroll, Self.nowhere)
     post(scroll)
   }
 
@@ -215,11 +225,10 @@ struct Target {
     button: CGMouseButton = .left,
     flags: CGEventFlags = [], touch: Bool = false
   ) {
-    let outside = CGPoint(x: -1, y: -1)
     let screen = point.map { CGPoint(x: frame.minX + $0.x, y: frame.minY + $0.y) }
     guard
       let event = CGEvent(
-        mouseEventSource: Self.source, mouseType: type, mouseCursorPosition: screen ?? outside,
+        mouseEventSource: Self.source, mouseType: type, mouseCursorPosition: screen ?? Self.nowhere,
         mouseButton: button)
     else { return }
     for (field, value) in [
@@ -229,7 +238,7 @@ struct Target {
       CGEventField(rawValue: UInt32(field)).map { event.setIntegerValueField($0, value: value) }
     }
     event.flags = flags
-    SkyLight.setWindowLocation?(event, (Self.localStamp ? point : screen) ?? outside)
+    SkyLight.setWindowLocation?(event, (Self.localStamp ? point : screen) ?? Self.nowhere)
     post(event)
   }
 
@@ -258,6 +267,8 @@ struct Target {
   }
 
   static let source = CGEventSource(stateID: .hidSystemState)
+  /// Off every display, also of one to the left of or above the main one.
+  private static let nowhere = CGPoint(x: -100_000, y: -100_000)
   private static let localStamp =
     ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
   private static let modifiers: [String: (code: Int, flag: CGEventFlags)] = {

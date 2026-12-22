@@ -121,7 +121,7 @@ describe("the client of the native app", () => {
   it("says what has the keyboard, as far as anybody knows", async () => {
     const answers = [
       '{"password":true}',
-      '{"password":false,"frame":[10,20,30,40]}',
+      '{"password":false,"here":true,"frame":[10,20,30,40]}',
       "{}",
       "what?",
     ];
@@ -131,7 +131,8 @@ describe("the client of the native app", () => {
         return client.focus({ pid: 1, windowId: 7 });
       }),
     );
-    expect(said).toEqual([{ password: true }, { password: false, at: { x: 25, y: 40 } }, {}, {}]);
+    const field = { password: false, here: true, at: { x: 25, y: 40 } };
+    expect(said).toEqual([{ password: true }, field, {}, {}]);
   });
 
   it("counts the user as there when nobody says otherwise", async () => {
@@ -160,7 +161,8 @@ describe("the client of the native app", () => {
     expect(hold.isOver).toBe(false);
     await hold.end();
     await closed;
-    const other = await client.keepBack(notes);
+    const other = await client.letForward();
+    expect(got).toEqual({ letForward: true });
     leave();
     await other.end();
     expect(other.isOver).toBe(true);

@@ -22,6 +22,7 @@ import AppKit
   private static let spotlight = ["com.apple.Spotlight", "com.apple.campo"]
 
   private var kept: [App] = []
+  private var lifts = 0
   /// The app the user is in.
   private var users: NSRunningApplication?
   private var choseAt = Date.distantPast
@@ -34,13 +35,22 @@ import AppKit
     kept.append(app)
   }
 
-  func release(_ app: App) {
+  /// Returns the processes that nobody keeps back any more.
+  func release(_ app: App) -> [pid_t] {
     kept.firstIndex(of: app).map { _ = kept.remove(at: $0) }
     if kept.isEmpty { stop() }
-    guard !kept.contains(app) else { return }
-    let gone = NSWorkspace.shared.runningApplications.filter(app.isSame).map(\.processIdentifier)
-    // An app that hangs must not keep the guard from its other work.
-    DispatchQueue.global().async { gone.forEach(KeyWindow.release) }
+    // The same app may be kept by its process as well as by its name.
+    return NSWorkspace.shared.runningApplications.filter { one in
+      app.isSame(as: one) && !kept.contains { $0.isSame(as: one) }
+    }.map(\.processIdentifier)
+  }
+
+  /// For a step that needs the front: until it is over, any app may have it.
+  func lift() { lifts += 1 }
+
+  func endLift() {
+    lifts -= 1
+    users = NSWorkspace.shared.frontmostApplication
   }
 
   private func start() {
@@ -77,7 +87,7 @@ import AppKit
     let isChosen =
       !held.isEmpty || -choseAt.timeIntervalSinceNow < Self.choiceTime || isSpotlightOpen
     held = []
-    guard let users, users != app, !users.isTerminated, !isChosen,
+    guard let users, users != app, !users.isTerminated, !isChosen, lifts == 0,
       kept.contains(where: { $0.isSame(as: app) })
     else { return users = app }
     KeyWindow.bringForward(users.processIdentifier, nil)

@@ -39,6 +39,8 @@ const APPEAR_MS = 1500;
 const DIALOG_MS = 600;
 /** What a window gets to show what the last step did, as the driver gives it. */
 const SETTLE_MS = 300;
+/** What an app may take to say that a click or a key has moved its keyboard. */
+const FOCUS_MS = 100;
 const CLOSE_MS = 500;
 const WAIT_MS = 10_000;
 
@@ -75,10 +77,18 @@ interface Field {
   readonly ref: string;
 }
 
+/** A step to do, and which of the agent's it belongs to. */
+interface Task {
+  readonly index: number;
+  readonly step: Step;
+  /** How many ways to do it have been given up for this one. */
+  readonly ways: number;
+}
+
 interface Circumstances {
   /** No step comes after it. */
   readonly last: boolean;
-  /** Whether its window is still the one steps go to. */
+  /** Resolves as soon as it can be sent, to whether its window is still the one steps go to. */
   readonly still: () => Promise<boolean>;
   /** The window steps go to by now. */
   readonly latest: () => Promise<AppWindow | undefined>;
@@ -106,6 +116,8 @@ const NO_PIXELS =
 const IS_REF = /^e\d+$/;
 const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
 const MOST_TIMES = 50;
+/** One way to do a step may lead to the next, but not on and on. */
+const MOST_WAYS = 3;
 
 /**
  * A spreadsheet takes text into the cell that is selected, and no other way. More cells are selected from the first one on,
@@ -114,8 +126,9 @@ const MOST_TIMES = 50;
 function selecting(step: Step): Step[] {
   const { ref, ...args } = step.args;
   if (step.tool === "type" && ref !== undefined) {
+    const { window_id } = args;
     return [
-      { tool: "click", args: { ref } },
+      { tool: "click", args: { ref, ...(window_id === undefined ? {} : { window_id }) } },
       { ...step, args },
     ];
   }
@@ -144,14 +157,20 @@ function partsOf(
   isCell: (step: Step) => boolean,
 ): Array<{ index: number; step: Step }> {
   let inCell = false;
+  let windowId: unknown;
   return steps.flatMap((step, index) => {
     const { tool, args } = step;
+    const isLeft = args.window_id !== undefined && args.window_id !== windowId;
+    windowId = args.window_id ?? windowId;
     if (named(step) || byPixel(step)) inCell = isCell(step);
+    // What is typed next is for a dialog or another window, where a line break may be one too many.
+    else if (isLeft || tool === "menu" || tool === "draw" || opensDialog(step)) inCell = false;
     const next = steps[index + 1];
     const goesOn =
       next !== undefined &&
       /^(type|press)$/.test(next.tool) &&
       !named(next) &&
+      !opensDialog(next) &&
       (next.args.window_id ?? args.window_id) === args.window_id;
     const isOpen = inCell && !goesOn && tool === "type" && /[^\t\n]$/.test(String(args.text));
     const whole = isOpen ? { tool, args: { ...args, text: `${args.text}\n` } } : step;
@@ -240,7 +259,7 @@ class Trail {
 
   /** Whether the keyboard is still in a window: what has opened then is no dialog, but suggestions under a field. */
   private async hasKeyboard({ pid, windowId }: AppWindow): Promise<boolean> {
-    return (await this.desk.focus({ pid, windowId })).password !== undefined;
+    return (await this.desk.focus({ pid, windowId })).here === true;
   }
 
   async updateWithin(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -315,6 +334,7 @@ export class StepRunner {
     const used = new Map<number, AppWindow>();
     let foreground = false;
     let moves = false;
+    let movedAt = 0;
     let field: Field | undefined;
     const outcome = (failure?: StepsOutcome["failure"]): StepsOutcome => ({
       foreground,
@@ -366,34 +386,46 @@ export class StepRunner {
       if (!node || node !== memory.nameBox(windowId)) return step;
       return { tool: "click", args: { ref: step.args.value, window_id: windowId } };
     });
-    const todo = partsOf(direct, (step) => {
+    const parts = partsOf(direct, (step) => {
       const { ref } = step.args;
       if (ADDRESS.test(rangeOf(ref)?.first ?? String(ref))) return true;
       const windowId = this.windowOf(run, step) ?? start.windowId;
       return this.desk.memory(run).find(windowId, step.args)[0]?.cell === true;
     });
+    const todo: Task[] = parts.map((part) => ({ ...part, ways: 0 }));
     for (let at = 0; at < todo.length; at++) {
-      const { index, step } = todo[at]!;
+      const task = todo[at]!;
+      const { index, step, ways } = task;
+      const isOpen = ways < MOST_WAYS;
+      const insert = (steps: ReadonlyArray<Step>) =>
+        todo.splice(at + 1, 0, ...steps.map((other) => ({ index, step: other, ways: ways + 1 })));
       const next = todo[at + 1];
       if (delayMs > 0 && index > (todo[at - 1]?.index ?? index)) await pause(delayMs, run.signal);
       const last = !next;
       const wanted = this.windowOf(run, step);
       if (wanted !== undefined) trail.goTo(wanted);
+      // The keyboard stays with a dialog that has opened since.
+      else if (moves) await trail.update();
       await this.giveKeyboard(run, trail.top(step), step);
-      const clicked = await this.clicked(run, trail.top(step), step, field);
+      const clicked = isOpen && (await this.clicked(run, trail.top(step), step, field));
       if (clicked) {
-        todo.splice(at + 1, 0, ...clicked.map((other) => ({ index, step: other })));
+        insert(clicked);
         continue;
       }
       if (await this.isKeptFromSheet(run, trail.top(step), step)) {
         return outcome({ code: "", message: KEPT, index });
       }
       // What a click, a key or a menu opens has had the time of the cursor's way here to appear.
-      const still = async () => !moves || wanted !== undefined || !(await trail.update());
-      let failure = await attempt(step, { last, still });
-      const instead = failure && this.instead(run, trail.top(step), step, failure, field);
+      const still = async () => {
+        if (!moves) return true;
+        const isForFocus = usesKeyboard(step) && !named(step);
+        if (isForFocus) await pause(movedAt + FOCUS_MS - this.desk.now(), run.signal);
+        return wanted !== undefined || !(await trail.update());
+      };
+      const failure = await attempt(step, { last, still });
+      const instead = isOpen && failure && this.instead(run, trail.top(step), step, failure, field);
       if (instead) {
-        todo.splice(at + 1, 0, ...instead.map((other) => ({ index, step: other })));
+        insert(instead);
         continue;
       }
       // Nothing was sent, because a dialog has opened or closed since: the step was meant for the window that is next. Not so
@@ -403,8 +435,11 @@ export class StepRunner {
       const isNext = async () =>
         (await trail.updateWithin(CLOSE_MS, run.signal)) &&
         (at > 0 || windows.known(start.windowId) !== undefined);
-      if (failure === MOVED || (mayMove && (await isNext()))) {
-        failure = await attempt(step, { last, still: async () => true });
+      if (failure === MOVED || (isOpen && mayMove && (await isNext()))) {
+        // From the start, as the keyboard has to go there too.
+        todo[at--] = { ...task, ways: ways + 1 };
+        moves = false;
+        continue;
       }
       const isDone =
         failure !== undefined &&
@@ -415,6 +450,7 @@ export class StepRunner {
         return outcome({ ...failure, index });
       }
       moves = /click|press|menu/.test(step.tool);
+      movedAt = this.desk.now();
       if (opensDialog(step)) await trail.updateWithin(DIALOG_MS, run.signal);
       else if (last) await trail.update();
       // Keys do not fail in a window that is closing: they are lost.
@@ -504,7 +540,8 @@ export class StepRunner {
     { tool, args }: Step,
     field: Field | undefined,
   ): Promise<Step[] | undefined> {
-    if (!window || !/^(type|press)$/.test(tool) || !named({ tool, args })) return undefined;
+    if (window?.layer !== 0 || !/^(type|press)$/.test(tool) || !named({ tool, args }))
+      return undefined;
     const memory = this.desk.memory(run);
     const [node] = memory.find(window.windowId, args);
     if (!node?.ref || node.cell || !TAKES_TEXT.test(node.role)) return undefined;

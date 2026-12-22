@@ -4,8 +4,11 @@
 import AppKit
 
 struct Focus {
-  /// Whether it is a password field. Nil when the app does not say which control it is.
+  /// Whether it is a password field, in whichever window of the app. Nil when the app does not say which control it is, or when
+  /// the keyboard is in another window and not in a password field.
   var password: Bool?
+  /// Whether it is in that window.
+  var isHere = false
   /// Where typed text goes, as x, y, width and height in the window's own points: that control, or the insertion point in
   /// a text area.
   var frame: [CGFloat]?
@@ -20,12 +23,17 @@ struct Focus {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     guard let focused = app.element(kAXFocusedUIElementAttribute) else { return }
+    let role: String = focused.value(kAXRoleAttribute) ?? kAXUnknownRole
+    let isSecret =
+      focused.value(kAXSubroleAttribute) == kAXSecureTextFieldSubrole
+      || role.hasPrefix("AXText") && focused.isNamedAsSecret
     // Wherever it is: no password field of the app gets any text.
-    if focused.value(kAXSubroleAttribute) == kAXSecureTextFieldSubrole { password = true }
+    if isSecret { password = true }
     guard let home = focused.element(kAXWindowAttribute), home.windowNumber == window,
-      let role: String = focused.value(kAXRoleAttribute), !Self.vague.contains(role)
+      !Self.vague.contains(role)
     else { return }
-    password = password ?? (role.hasPrefix("AXText") && focused.isNamedAsSecret)
+    isHere = true
+    password = isSecret
     if let box = focused.insertionPoint ?? focused.frame, let origin = home.frame?.origin {
       frame = [box.minX - origin.x, box.minY - origin.y, box.width, box.height]
     }
@@ -97,6 +105,8 @@ extension CGRect {
   fileprivate init?(_ value: CFTypeRef?) {
     guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
     self = .zero
-    guard AXValueGetValue((value as! AXValue), .cgRect, &self) else { return nil }
+    guard AXValueGetValue((value as! AXValue), .cgRect, &self),
+      [minX, minY, width, height].allSatisfy(\.isFinite)
+    else { return nil }
   }
 }

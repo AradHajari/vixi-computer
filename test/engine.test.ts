@@ -136,7 +136,7 @@ describe("dialogs", () => {
       const { call, of } = world({
         engine: {
           focus: async ({ windowId }) =>
-            open && isDialog === (windowId === 11) ? {} : { password: false },
+            open && isDialog === (windowId === 11) ? {} : { password: false, here: true },
         },
         tools: {
           list_windows: () =>
@@ -148,6 +148,22 @@ describe("dialogs", () => {
       expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
       expect(stepsIn(of("run_steps"))).toEqual([11, isDialog ? 19 : 11]);
     }
+  });
+
+  it("leaves the keyboard with a dialog that a step opened", async () => {
+    let open = false;
+    const keyWindows: number[] = [];
+    const { call, of } = world({
+      engine: { makeKey: async ({ windowId }) => void keyWindows.push(windowId) },
+      tools: {
+        list_windows: () => answer({ windows: open ? [main, { ...dialog, layer: 0 }] : [main] }),
+        run_steps: () => ((open = true), answer({ steps: [] })),
+      },
+    });
+    const steps = [click({ name: "Save" }), { tool: "type", text: "milk" }];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(stepsIn(of("run_steps"))).toEqual([11, 19]);
+    expect(keyWindows).toEqual([19]);
   });
 
   it("takes a dialog for the answer of an app that is too busy with it to give one", async () => {
@@ -683,6 +699,59 @@ describe("typing", () => {
       ["type_text", "x\n"],
     ]);
     expect(byHand).toEqual(["11 escape at 25,20", expect.stringMatching(/^11 shift\+right at/)]);
+  });
+
+  it("enters nothing in a dialog or another window after a cell, and types in the window that is named", async () => {
+    const cell = {
+      element_index: 5,
+      role: "AXCell",
+      label: "A1",
+      frame: { x: 100, y: 60, w: 50, h: 20 },
+    };
+    const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
+    const elements = [cell, { ...cell, element_index: 6, label: "B1" }, box];
+    const { call, of } = world({
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements }) },
+    });
+    await call("computer_observe", { window_ids: [11, 21] });
+    const typed = (from = 0) =>
+      of("run_steps")
+        .slice(from)
+        .map(({ window_id, steps }) => [window_id, sent([{ steps }])[0]!.at(-1)]);
+    const inCell = type({ ref: "A1", window_id: 21 });
+    const menu = { tool: "menu", path: ["File", "Save As…"] };
+    const save = { tool: "press", key: "cmd+s" };
+    for (const between of [menu, save]) {
+      const before = of("run_steps").length;
+      const steps = [inCell, between, type({ text: "Report" })];
+      expect((await call("computer_act", { window_id: 11, steps })).status).toBe("ok");
+      const all = typed(before);
+      expect(all).toContainEqual([21, "x\n"]);
+      expect(all.at(-1)![1]).toBe("Report");
+      expect(all.every(([window]) => window === 21)).toBe(true);
+    }
+    await call("computer_act", { window_id: 11, steps: [inCell, type({ window_id: 11 })] });
+    expect(typed().at(-1)).toEqual([11, "x"]);
+  });
+
+  it("gives up where neither way to type into a field works", async () => {
+    const { call, of } = world({
+      engine: { focus: async () => ({}) },
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", elements: ELEMENTS.slice(0, 2) }),
+        run_steps: ({ steps }) =>
+          (steps as Array<{ tool: string }>)[0]!.tool === "type_text"
+            ? answer({}, "delivered 0 of 1", { isError: true })
+            : answer({ steps: [] }),
+      },
+      press: async () => {
+        throw new PenError("elsewhere", "the keyboard is in another process");
+      },
+    });
+    await call("computer_observe", { app: "Notes" });
+    const steps = [type({ ref: "e2" })];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("error");
+    expect(of("run_steps").length).toBeLessThan(10);
   });
 
   it("shows a sheet that does not take a click on a cell in the background, and only then types", async () => {

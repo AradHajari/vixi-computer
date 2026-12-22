@@ -13,6 +13,7 @@ private struct Request: Decodable {
   let makeKey: Window?
   let bringForward: Window?
   let keepBack: FrontGuard.App?
+  let letForward: Bool?
 
   let windowId: CGWindowID?
   let click: Click?
@@ -81,7 +82,7 @@ final class Server {
       peer.send(["idleMs": idle * 1000, "pid": front?.pid, "windowId": front?.window])
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
-      peer.send(["password": focus.password, "frame": focus.frame])
+      peer.send(["password": focus.password, "here": focus.isHere, "frame": focus.frame])
     } else if let window = request.bringForward {
       KeyWindow.bringForward(window.pid, window.windowId)
       peer.send(["ok": true])
@@ -89,7 +90,13 @@ final class Server {
       onMain { FrontGuard.shared.keep(app) }
       peer.send(["ok": true])
       peer.waitForEnd()
-      onMain { FrontGuard.shared.release(app) }
+      // Not on the main thread: an app that hangs must not keep the guard from its other work.
+      onMain { FrontGuard.shared.release(app) }.forEach(KeyWindow.release)
+    } else if request.letForward != nil {
+      onMain { FrontGuard.shared.lift() }
+      peer.send(["ok": true])
+      peer.waitForEnd()
+      onMain { FrontGuard.shared.endLift() }
     } else {
       hand.async {
         do {
@@ -106,6 +113,8 @@ final class Server {
   }
 
   private func input(_ request: Request, from peer: Peer) throws {
+    // It may have waited for another agent's stroke, and been cancelled since.
+    if peer.isGone { throw PenError(code: "stopped", message: "stopped") }
     if let window = request.makeKey, let number = window.windowId {
       KeyWindow.move(in: window.pid, to: number, again: window.again ?? false)
       return
@@ -124,7 +133,7 @@ final class Server {
     }
   }
 
-  private func onMain(_ work: @MainActor () -> Void) {
+  private func onMain<T: Sendable>(_ work: @MainActor () -> T) -> T {
     DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
   }
 }
@@ -153,7 +162,10 @@ private final class Peer {
 
   /// Leaves out what is nil.
   func send(_ fields: [String: Any?]) {
-    guard var answer = try? JSONSerialization.data(withJSONObject: fields.compactMapValues { $0 })
+    let known = fields.compactMapValues { $0 }
+    // A number that is infinite would not fail but end the program.
+    guard JSONSerialization.isValidJSONObject(known),
+      var answer = try? JSONSerialization.data(withJSONObject: known)
     else { return }
     answer.append(0x0A)
     do { try handle.write(contentsOf: answer) } catch { leave() }
