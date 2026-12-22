@@ -77,6 +77,8 @@ const FURNITURE = /^(scrollbar|valueindicator|splitter|growarea|ruler|rulermarke
 const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
 /** An agent has the scroll step, the menus and the shortcuts for these. */
 const FRAME_BUTTONS = /^AX(Minimize|FullScreen|Zoom)Button$/;
+/** How far down it goes at most, with a toolbar in it. */
+const TITLE_BAR = 52;
 export const ADDRESS = /^[A-Z]{1,3}[1-9]\d{0,6}$/;
 const isAddress = (label: string) => ADDRESS.test(label);
 /** Fewer than this is a field that happens to be called "A1". */
@@ -199,6 +201,14 @@ function worth(node: Node): Node[] {
 export const isBlank = ({ nodes }: Outline) =>
   nodes.every(({ label, children }) => label === "close window" && children.length === 0);
 
+/** The title itself, or the icon of the open file next to it. */
+function repeatsTitle(node: Node, title: string): boolean {
+  const { role, label, frame } = node;
+  if (role === "text") return says(node) === title;
+  const isInTitleBar = frame !== undefined && frame.y + frame.height <= TITLE_BAR;
+  return role === "image" && label !== "" && isInTitleBar && title.includes(label);
+}
+
 /** The outline of a `get_window_state` result. `bounds` is where the window is, as elements say where they are on the screen. */
 export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
   const list = (value: unknown) => (Array.isArray(value) ? value : []) as RawElement[];
@@ -230,7 +240,7 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
       if (node.label && node.label !== "Apple") menus.push(node.label);
       return [];
     }
-    return node.role === "text" && says(node) === title ? [] : [node];
+    return repeatsTitle(node, title) ? [] : [node];
   };
   const roots = (inside.get(undefined) ?? []).flatMap(build);
   // A window's own name is its title.

@@ -682,10 +682,19 @@ describe("typing", () => {
   });
 
   it("clicks and types by itself where the app does not say what is in its window", async () => {
-    let elements: object[] = [];
+    // The title bar is there in any case: a button, and the icon of the open file.
+    const frame = { x: 180, y: 56, width: 16, height: 16 };
+    let elements: object[] = [
+      { element_index: 0, role: "AXButton", subrole: "AXCloseButton" },
+      { element_index: 1, role: "AXImage", label: "part.blend", frame },
+    ];
     const image = { mime: "image/png", data: png(1200, 800) };
+    const window_title = "* part.blend — Notes";
     const { call, byHand, of } = world({
-      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements }, "", { image }) },
+      tools: {
+        get_window_state: () =>
+          answer({ snapshot_id: "s1", window_title, elements }, "", { image }),
+      },
     });
     const press = (key: string, more = {}) => ({ tool: "press", key, ...more });
     const steps = [

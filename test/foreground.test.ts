@@ -56,15 +56,23 @@ describe("an app that only takes input in front", () => {
   });
 
   it("does not take its own clicks for the user's", async () => {
-    let idle = 5000;
+    let lastInput = Date.now() - 5000;
     const { call, of } = user(safari, 0, {
       tools: {
         run_steps: (args) => {
-          if (args.foreground_fallback) idle = 0;
+          if (args.foreground_fallback) lastInput = Date.now();
           return refused(args);
         },
       },
-      engine: { foreground: { idleMs: async () => idle } },
+      engine: {
+        foreground: {
+          idleMs: async () => {
+            const idle = Date.now() - lastInput;
+            await new Promise((answer) => setTimeout(answer, 5));
+            return idle;
+          },
+        },
+      },
     });
     const steps = [click("Save"), { ...click("Save"), window_id: 21 }];
     expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({ status: "ok" });

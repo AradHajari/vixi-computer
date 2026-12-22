@@ -144,8 +144,10 @@ export class ForegroundGate {
   }
 
   private async idleMs(): Promise<number> {
+    // From before the answer: the time it takes would make the last input look later than it was, and not from here.
+    const asked = this.now();
     const idle = await this.hooks.idleMs();
-    return this.now() - idle <= this.busyUntil ? Infinity : idle;
+    return asked - idle <= this.busyUntil ? Infinity : idle;
   }
 
   private async runOne<T>(
