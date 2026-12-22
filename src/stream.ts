@@ -28,6 +28,7 @@ interface Subscriber {
   seq: number;
   acked: number;
   lastHash: string | undefined;
+  lastCursorKey: string | undefined;
   nextDueAt: number;
 }
 
@@ -74,6 +75,11 @@ export class StreamHub {
     return [...this.loops.keys()];
   }
 
+  isWatching(windowId: number): boolean {
+    const loop = this.loops.get(windowId);
+    return loop !== undefined && loop.subscribers.size > 0;
+  }
+
   subscribe(windowId: number, sink: StreamSink, maxFps = 8): string {
     const streamId = NodeCrypto.randomUUID();
     let loop = this.loops.get(windowId);
@@ -97,6 +103,7 @@ export class StreamHub {
       seq: 0,
       acked: 0,
       lastHash: undefined,
+      lastCursorKey: undefined,
       nextDueAt: 0,
     });
     this.byStream.set(streamId, loop);
@@ -173,15 +180,23 @@ export class StreamHub {
     }
     const now = this.now();
     const hash = frameHash(frame.data);
+    const cursor = this.cursorFor(loop.windowId);
+    const cursorKey = cursor
+      ? `${cursor.seq ?? ""}|${cursor.x ?? ""}|${cursor.y ?? ""}|${cursor.action ?? ""}|${cursor.label}`
+      : "";
     let changed = false;
     for (const sub of loop.subscribers.values()) {
       if (now < sub.nextDueAt) continue;
-      if (sub.lastHash === hash || sub.seq - sub.acked >= MAX_IN_FLIGHT) continue;
+      if (
+        (sub.lastHash === hash && sub.lastCursorKey === cursorKey) ||
+        sub.seq - sub.acked >= MAX_IN_FLIGHT
+      )
+        continue;
       changed ||= sub.lastHash !== undefined || sub.seq === 0;
       sub.lastHash = hash;
+      sub.lastCursorKey = cursorKey;
       sub.seq++;
       sub.nextDueAt = now + sub.minIntervalMs;
-      const cursor = this.cursorFor(loop.windowId);
       sub.sink.frame({
         streamId: sub.streamId,
         seq: sub.seq,

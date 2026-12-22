@@ -9,19 +9,23 @@ Codex, Cursor, VS Code, Gemini CLI, T3 Code, ...) gets 8 focused `computer_*` to
 and drive native apps per-window while you keep working in yours. It is part of
 [Vixi](https://tavix.dev), and works on its own.
 
-[![An agent plays 6 moves of macOS Chess in the background with Vixi Computer Use](docs/media/chess-demo.gif)](https://tavix.dev/computer)
+[![Gemini Helium paints a Starry Night landscape in native macOS Freeform with Vixi Computer Use](docs/media/paint-starry-night.gif)](https://tavix.dev/computer)
 
 - **Zero initial focus stealing.** Launching apps, reading accessibility trees, clicking, typing,
-  invoking menus, and attaching the overlay all stay in the background. Your active window and
-  keyboard focus stay untouched.
-- **You stay in control.** On macOS, a Space-bound, z-ordered red border, animated cursor, and
-  **Take control / Stop** pill attach directly to the window the agent is using — never floating
-  above your active window when the target is behind it.
+  invoking menus, drawing, and attaching the overlay all stay in the background. Your active window
+  and keyboard focus stay untouched (`0` focus steals across every benchmark and demo).
+- **You stay in control — exact visual parity with Vixi for Chrome.** On macOS, a Space-bound,
+  z-ordered `#ef4036` red border, lockstep-synced gradient cursor (`#00b8aa → #5b4ff5 → #9d90ff`)
+  with action label pills and click ripples, and an auto-compacting **Take control / Stop** dock
+  pill attach directly to each target window — never floating above your active window.
+- **6 / 6 on our real macOS task suite.** Tested head-to-head with Gemini Helium across Excel
+  (`.xlsx` live formulas in LibreOffice Calc), native canvas painting (Freeform), Scientific
+  Calculator, TextEdit file saves, 3D Chess, and a native `NSSecureTextField` password-guard check
+  ([full head-to-head results & caveats](docs/COMPARISON.md)).
 - **Built for token efficiency.** 8 annotated tools cost **1,590 tokens** per request (vs. 33,778
   for raw `cua-driver --legacy-mcp`). Default 1280 px JPEG screenshots are **9.2× smaller** than
   raw PNGs (up to **14.5×** on 3D windows), `query` and `since: "latest"` diff reads cut AX text up
-  to **8.3×**, and `computer_act` batches up to 25 steps + `look_after` into one round trip
-  ([benchmarks and caveats](docs/COMPARISON.md)).
+  to **8.3×**, and `computer_act` batches up to 25 steps + `look_after` into one round trip.
 - **Hardened for a real desktop.** Password managers, OS auth prompts, and host apps are
   permanently blocked; password fields trigger a human handoff (even on click-then-type inside a
   batch); terminals, System Settings, clipboard, kill, and full-screen always ask; secrets are
@@ -30,25 +34,26 @@ and drive native apps per-window while you keep working in yours. It is part of
 
 ## See it work
 
-Full uncut videos: **[tavix.dev/computer](https://tavix.dev/computer)**. Both were run by Gemini
-Helium completely in the background and recorded directly from macOS ScreenCaptureKit window
-streams (including the model's thinking time).
+Full uncut videos: **[tavix.dev/computer](https://tavix.dev/computer)**. Every demo was driven live
+by **Gemini Helium** completely in the background and recorded with
+[`scripts/demo.mjs`](scripts/demo.mjs), which subscribes to the local daemon's per-window stream
+and live cursor telemetry without ever capturing the rest of your desktop.
 
-**Play 6 moves of macOS Chess in the background** (48 s, shown at original speed; preview above at
-4×). The agent launches native 3D Apple Chess in the background, reads board squares through the
-accessibility tree, and plays a 6-move French Defense Winawer main line against the macOS engine
-while the user's screen stays untouched.
+**Paint a Starry Night landscape in native macOS Freeform** (424 s real time; preview above at 6×).
+Gemini Helium paints 20 strokes (crescent moon + halos, swirling sky currents, stars, cypress tree,
+rolling hills, church steeple, and cottages) completely in the background (`foreground: false` on
+every call), visually inspects its own canvas, switches to the Eraser to clean up a stray line, and
+switches back to Pen.
 
-**Multi-app native workflow: Scientific Calculator + TextEdit** (49 s, shown at original speed;
-preview below at 4×). It launches Calculator in the background, switches to Scientific mode via
-`invoke_menu`, computes four engineering metrics with batched clicks, then opens a new TextEdit
-document, types a structured brief, and formats it with native menus — `foreground: false` on every
-action.
+**Build an Excel `.xlsx` budget with live formulas in LibreOffice Calc** (157 s real time; preview
+below at 4×). Gemini Helium fills all 30 cells (`A1:E6`) with 12 live Excel formulas (`=B2+C2`,
+`=C2-B2`, `=SUM(...)`), handles LibreOffice's hidden `"Use Excel 2007 Format"` confirmation dialog,
+and saves the verified `.xlsx` workbook to disk — `foreground: false` on every call.
 
-![An agent computes metrics in Scientific Calculator and writes a formatted brief in TextEdit](docs/media/calc-report-demo.gif)
+![Gemini Helium builds an Excel .xlsx budget with live formulas in LibreOffice Calc](docs/media/excel-budget.gif)
 
-Both were recorded with [`scripts/demo.mjs`](scripts/demo.mjs), which subscribes to the local
-daemon's per-window live stream and never captures the rest of your desktop.
+Additional uncut demos (`chess-demo.gif`, `calc-report-demo.gif`) are also in
+[`docs/media/`](docs/media/) and on **[tavix.dev/computer](https://tavix.dev/computer)**.
 
 ## Quick start
 

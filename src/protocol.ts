@@ -113,10 +113,17 @@ export interface StreamFrame {
   /** base64 image bytes */
   readonly data: string;
   readonly cursor?: {
-    readonly x: number;
-    readonly y: number;
+    readonly x?: number;
+    readonly y?: number;
+    readonly toX?: number;
+    readonly toY?: number;
+    readonly winWidth?: number;
+    readonly winHeight?: number;
     readonly label: string;
     readonly action?: string;
+    readonly dir?: "up" | "down";
+    readonly live?: boolean;
+    readonly seq?: number;
   };
   readonly at: number;
 }

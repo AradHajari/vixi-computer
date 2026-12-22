@@ -11,10 +11,13 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { connectOrStartDaemon } from "../dist/index.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const { values: opt } = parseArgs({
   options: {
@@ -75,7 +78,15 @@ daemon.onEvent((ev) => {
     const file = join(framesDir, `${String(frameSeq++).padStart(6, "0")}.${ext}`);
     writeFileSync(file, Buffer.from(f.data, "base64"));
     const meta = subscribed.get(f.windowId);
-    shots.push({ file, t: Date.now() / 1000, windowId: f.windowId, appName: meta?.appName ?? "" });
+    shots.push({
+      file,
+      t: Date.now() / 1000,
+      windowId: f.windowId,
+      appName: meta?.appName ?? "",
+      width: f.width,
+      height: f.height,
+      ...(f.cursor ? { cursor: f.cursor } : {}),
+    });
   } else if (ev.event === "stream.ended") {
     for (const [wid, info] of subscribed) {
       if (info.streamId === ev.streamId) subscribed.delete(wid);
@@ -100,15 +111,14 @@ async function pollWindows() {
         (w) => app.name.toLowerCase() === w || app.appId.toLowerCase() === w,
       );
       if (!match) continue;
-      for (const win of app.windows ?? []) {
-        if (subscribed.has(win.windowId)) continue;
-        const sub = await daemon.request({
-          method: "stream.subscribe",
-          params: { windowId: win.windowId, maxFps: streamFps },
-        });
-        subscribed.set(win.windowId, { streamId: sub.streamId, appName: app.name });
-        console.log(`subscribed to ${app.name} (window ${win.windowId})`);
-      }
+      const win = (app.windows ?? [])[0];
+      if (!win || subscribed.has(win.windowId)) continue;
+      const sub = await daemon.request({
+        method: "stream.subscribe",
+        params: { windowId: win.windowId, maxFps: streamFps },
+      });
+      subscribed.set(win.windowId, { streamId: sub.streamId, appName: app.name });
+      console.log(`subscribed to ${app.name} (window ${win.windowId})`);
     }
   } catch {
     // Transient polling error; retry on next tick.
@@ -261,50 +271,96 @@ async function stop() {
   }
 
   try {
-    // Normalize all captured window frames to uniform 1440x900 stage with Vixi red border.
-    const normDir = join(work, "norm");
-    mkdirSync(normDir);
-    const normShots = [];
-    for (let i = 0; i < shots.length; i++) {
-      const dst = join(normDir, `${String(i).padStart(6, "0")}.jpg`);
-      if (normalizeFrame(shots[i].file, dst)) {
-        normShots.push({ ...shots[i], file: dst });
-      }
-    }
-    if (normShots.length < 2) {
-      console.error(`not enough normalized frames (${normShots.length})`);
-      process.exitCode = 1;
-      return;
-    }
-
-    const totalSec = normShots.at(-1).t - normShots[0].t;
+    const totalSec = shots.at(-1).t - shots[0].t;
     const mp4File = join(out, `${opt.name}.mp4`);
     const jpgFile = join(out, `${opt.name}.jpg`);
 
-    spawnSync("cp", [normShots.at(-1).file, jpgFile]);
-    console.log(
-      `wrote ${jpgFile} (${normShots.length} frames, ${Math.round(totalSec)}s real time)`,
-    );
+    // On macOS, use the CoreGraphics Vixi UI compositor (red frame, dock pill, animated gradient cursor + ripples).
+    const swiftSrc = join(__dirname, "render-demo-frames.swift");
+    const rendererBin = join(work, "render-demo-frames");
+    let useNativeRenderer = false;
+    if (process.platform === "darwin" && existsSync(swiftSrc)) {
+      const compile = spawnSync("swiftc", ["-O", swiftSrc, "-o", rendererBin], {
+        stdio: "inherit",
+      });
+      useNativeRenderer = compile.status === 0;
+    }
 
-    const buildClip = (spd) => {
-      const clip = normShots.map((s, k) => ({
-        file: s.file,
-        d: ((normShots[k + 1]?.t ?? s.t + 1.5) - s.t) / spd,
-      }));
+    const encodeRendered = (spd, outFile) => {
+      const renderDir = join(work, `render-${spd}x`);
+      const manifestFile = join(work, `manifest-${spd}x.json`);
+      writeFileSync(
+        manifestFile,
+        JSON.stringify({ width, height, fps, speed: spd, outDir: renderDir, shots }),
+      );
+      const rr = spawnSync(rendererBin, [manifestFile], { stdio: "inherit" });
+      if (rr.status !== 0) return null;
+
+      // Save final rendered frame as poster JPG on the primary pass.
+      const frameList = [];
+      for (let i = 0; ; i++) {
+        const p = join(renderDir, `${String(i).padStart(6, "0")}.jpg`);
+        if (!existsSync(p)) break;
+        frameList.push(p);
+      }
+      if (frameList.length < 2) return null;
+      if (spd === speed) {
+        spawnSync("cp", [frameList.at(-1), jpgFile]);
+        console.log(
+          `wrote ${jpgFile} (${frameList.length} rendered frames, ${Math.round(totalSec)}s real time)`,
+        );
+      }
+
+      const clip = frameList.map((file) => ({ file, d: 1 / fps }));
       if (opt.title) {
         const card = makeTitleCard(opt.title, totalSec, spd);
         if (card) clip.unshift({ file: card, d: 2.8 });
       }
-      return clip;
+      return encode(clip, outFile) ? outFile : null;
     };
 
-    const ok = encode(buildClip(speed), mp4File);
+    let ok = false;
+    if (useNativeRenderer) {
+      ok = Boolean(encodeRendered(speed, mp4File));
+    } else {
+      const normDir = join(work, "norm");
+      mkdirSync(normDir);
+      const normShots = [];
+      for (let i = 0; i < shots.length; i++) {
+        const dst = join(normDir, `${String(i).padStart(6, "0")}.jpg`);
+        if (normalizeFrame(shots[i].file, dst)) {
+          normShots.push({ ...shots[i], file: dst });
+        }
+      }
+      if (normShots.length < 2) {
+        console.error(`not enough normalized frames (${normShots.length})`);
+        process.exitCode = 1;
+        return;
+      }
+      spawnSync("cp", [normShots.at(-1).file, jpgFile]);
+      const buildClip = (spd) => {
+        const clip = normShots.map((s, k) => ({
+          file: s.file,
+          d: ((normShots[k + 1]?.t ?? s.t + 1.5) - s.t) / spd,
+        }));
+        if (opt.title) {
+          const card = makeTitleCard(opt.title, totalSec, spd);
+          if (card) clip.unshift({ file: card, d: 2.8 });
+        }
+        return clip;
+      };
+      ok = encode(buildClip(speed), mp4File);
+    }
 
     if (ok && opt.gif) {
       const gifMp4 = join(work, "gif-src.mp4");
       const gifFile = join(out, `${opt.name}.gif`);
       const gifSource =
-        gifSpeed === speed ? mp4File : encode(buildClip(gifSpeed), gifMp4) ? gifMp4 : mp4File;
+        gifSpeed === speed
+          ? mp4File
+          : useNativeRenderer && encodeRendered(gifSpeed, gifMp4)
+            ? gifMp4
+            : mp4File;
       const r = spawnSync(
         ffmpegBin,
         [

@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-// MARK: - Vixi Brand Tokens (matches apps/browser-extension/src/page/overlay.ts)
+// MARK: - Vixi Brand Tokens (exact parity with vixi-chrome/src/page/overlay.ts)
 
 private enum VixiColor {
   static let stageBg = NSColor(srgbRed: 11 / 255, green: 11 / 255, blue: 16 / 255, alpha: 1)
@@ -16,6 +16,13 @@ private enum VixiColor {
   static let hairline = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.12)
   static let hover = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08)
   static let pressed = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14)
+
+  // Cursor palette (matches vixi-chrome: #00b8aa -> #5b4ff5 -> #9d90ff)
+  static let cursorTeal = NSColor(srgbRed: 0 / 255, green: 184 / 255, blue: 170 / 255, alpha: 1)
+  static let cursorIndigo = NSColor(srgbRed: 91 / 255, green: 79 / 255, blue: 245 / 255, alpha: 1)
+  static let cursorLavender = NSColor(srgbRed: 157 / 255, green: 144 / 255, blue: 255 / 255, alpha: 1)
+  static let cursorRipple = NSColor(srgbRed: 124 / 255, green: 108 / 255, blue: 255 / 255, alpha: 1)
+  static let cursorTagRing = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.30)
 }
 
 // MARK: - Protocol Models
@@ -26,12 +33,18 @@ private struct IncomingCommand: Decodable {
   let app: String?
   let note: String?
   let threadId: String?
+  let state: String?
   let x: Double?
   let y: Double?
   let toX: Double?
   let toY: Double?
   let action: String?
   let label: String?
+  let dir: String?
+  let live: Bool?
+  let durationMs: Double?
+  let open: Bool?
+  let message: String?
 }
 
 private func emitJSON(_ object: [String: Any]) {
@@ -42,6 +55,10 @@ private func emitJSON(_ object: [String: Any]) {
   if let bytes = line.data(using: .utf8) {
     FileHandle.standardOutput.write(bytes)
   }
+}
+
+private func isReducedMotion() -> Bool {
+  NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 }
 
 // MARK: - Window Info & Coordinate Conversion
@@ -95,8 +112,8 @@ private func rectsDiffer(_ a: NSRect, _ b: NSRect) -> Bool {
 
 // MARK: - Vixi Vector Paths
 
-private func makeVixiArrowPath() -> CGPath {
-  // Exact 24x24 ARROW silhouette from Chrome Use overlay.ts, offset so tip (3, 3) is at (0, 0).
+private func makeVixiArrowPath(offsetToTip: Bool = true) -> CGPath {
+  // Exact 24x24 ARROW silhouette from vixi-chrome/src/page/overlay.ts, tip at (3, 3).
   let p = CGMutablePath()
   p.move(to: CGPoint(x: 3.6, y: 3.1))
   p.addCurve(
@@ -118,8 +135,17 @@ private func makeVixiArrowPath() -> CGPath {
     control2: CGPoint(x: 23.1, y: 10.6)
   )
   p.closeSubpath()
+  if !offsetToTip { return p }
   var translate = CGAffineTransform(translationX: -3, y: -3)
   return p.copy(using: &translate) ?? p
+}
+
+private func makeChevronPath() -> CGPath {
+  let p = CGMutablePath()
+  p.move(to: CGPoint(x: 2.5, y: 4.5))
+  p.addLine(to: CGPoint(x: 6.0, y: 8.0))
+  p.addLine(to: CGPoint(x: 9.5, y: 4.5))
+  return p
 }
 
 private final class VixiLogoView: NSView {
@@ -156,7 +182,7 @@ private final class VixiLogoView: NSView {
     }
     ctx.fillPath()
 
-    // Red 8-point star (exact match to Chrome Use STAR path)
+    // Red 8-point star (exact match to vixi-chrome STAR path)
     let star = CGMutablePath()
     let center = CGPoint(x: 208, y: 208)
     star.move(to: CGPoint(x: 145, y: 21))
@@ -184,26 +210,41 @@ private final class VixiLogoView: NSView {
   }
 }
 
-// MARK: - Red Frame + Vixi Cursor View (click-through, top-left coordinates)
+// MARK: - Red Frame + Vixi Animated Gradient Cursor View (click-through, top-left coordinates)
 
 @MainActor
 private final class FrameOverlayView: NSView {
   override var isFlipped: Bool { true }
 
+  private let frameGroup = CALayer()
+  private let glowLayers: [CAShapeLayer] = (0..<4).map { _ in CAShapeLayer() }
   private let borderLayer = CAShapeLayer()
-  private let glowLayer = CAShapeLayer()
-  private let cursorContainer = CALayer()
-  private let rippleLayer = CAShapeLayer()
-  private let arrowLayer = CAShapeLayer()
-  private let tagLayer = CALayer()
-  private let tagTextLayer = CATextLayer()
 
+  private let cursorContainer = CALayer()
+  private let haloLayer = CAShapeLayer()
+  private let rippleOuterLayer = CAShapeLayer()
+  private let rippleLayer = CAShapeLayer()
+  private let arrowContainer = CALayer()
+  private let arrowGradLayer = CAGradientLayer()
+  private let arrowMaskLayer = CAShapeLayer()
+  private let arrowStrokeLayer = CAShapeLayer()
+
+  private let tagLayer = CALayer()
+  private let chevronLayer = CAShapeLayer()
+  private let tagTextLayer = CATextLayer()
+  private let typingDotLayers: [CALayer] = (0..<3).map { _ in CALayer() }
+
+  private var overlayState: String = "active"
   private var cursorVisible = false
   private var cursorPos = CGPoint.zero
   private var isResting = true
+  private var lastStatusLabel: String = "Working…"
+  private var lastStatusAction: String = "move"
+  private var lastStatusDir: String?
   private var restWorkItem: DispatchWorkItem?
   private var fadeWorkItem: DispatchWorkItem?
   private var dragWorkItem: DispatchWorkItem?
+  private var rippleWorkItems: [DispatchWorkItem] = []
 
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
@@ -213,68 +254,136 @@ private final class FrameOverlayView: NSView {
     root.masksToBounds = true
     layer = root
 
-    // Soft inner red glow (static, zero idle GPU churn)
-    glowLayer.fillRule = .evenOdd
-    glowLayer.fillColor = VixiColor.logoStar.cgColor
-    glowLayer.shadowColor = VixiColor.logoStar.cgColor
-    glowLayer.shadowOpacity = 0.48
-    glowLayer.shadowRadius = 18
-    glowLayer.shadowOffset = .zero
-    root.addSublayer(glowLayer)
+    // Layered soft inward red glow + crisp 3pt border (zero clipping artifacts, zero idle GPU churn)
+    root.addSublayer(frameGroup)
+    let glowAlphas: [CGFloat] = [0.05, 0.08, 0.13, 0.22]
+    let glowWidths: [CGFloat] = [24, 16, 10, 5]
+    for (idx, gl) in glowLayers.enumerated() {
+      gl.fillColor = nil
+      gl.strokeColor = VixiColor.logoStar.withAlphaComponent(glowAlphas[idx]).cgColor
+      gl.lineWidth = glowWidths[idx]
+      frameGroup.addSublayer(gl)
+    }
 
-    // Crisp 3pt red border
     borderLayer.fillColor = nil
     borderLayer.strokeColor = VixiColor.logoStar.cgColor
     borderLayer.lineWidth = 3
-    root.addSublayer(borderLayer)
+    frameGroup.addSublayer(borderLayer)
 
-    // Cursor container positioned at tip (x, y)
+    // Cursor container positioned at exact tip (x, y)
     cursorContainer.opacity = 0
     cursorContainer.bounds = CGRect(x: 0, y: 0, width: 1, height: 1)
 
-    // Click ripple ring centered on tip
-    let rippleBounds = CGRect(x: -14, y: -14, width: 28, height: 28)
-    rippleLayer.path = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 28, height: 28), transform: nil)
-    rippleLayer.frame = rippleBounds
+    // Hover / drag halo centered on tip
+    let circleBounds = CGRect(x: -14, y: -14, width: 28, height: 28)
+    let circlePath = CGPath(ellipseIn: CGRect(x: 0, y: 0, width: 28, height: 28), transform: nil)
+    haloLayer.path = circlePath
+    haloLayer.frame = circleBounds
+    haloLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+    haloLayer.position = .zero
+    haloLayer.fillColor = nil
+    haloLayer.strokeColor = VixiColor.cursorTeal.cgColor
+    haloLayer.lineWidth = 2
+    haloLayer.opacity = 0
+    cursorContainer.addSublayer(haloLayer)
+
+    // Crisp white outer ring behind click ripple (matches vixi-chrome box-shadow: 0 0 0 1px white/60%)
+    rippleOuterLayer.path = circlePath
+    rippleOuterLayer.frame = circleBounds
+    rippleOuterLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+    rippleOuterLayer.position = .zero
+    rippleOuterLayer.fillColor = nil
+    rippleOuterLayer.strokeColor = NSColor.white.withAlphaComponent(0.65).cgColor
+    rippleOuterLayer.lineWidth = 4
+    rippleOuterLayer.opacity = 0
+    cursorContainer.addSublayer(rippleOuterLayer)
+
+    // Indigo click ripple ring centered on tip (#7c6cff)
+    rippleLayer.path = circlePath
+    rippleLayer.frame = circleBounds
     rippleLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
     rippleLayer.position = .zero
     rippleLayer.fillColor = nil
-    rippleLayer.strokeColor = VixiColor.logoStar.cgColor
+    rippleLayer.strokeColor = VixiColor.cursorRipple.cgColor
     rippleLayer.lineWidth = 2
     rippleLayer.opacity = 0
     cursorContainer.addSublayer(rippleLayer)
 
-    // Vixi arrow pointer
-    arrowLayer.path = makeVixiArrowPath()
-    arrowLayer.fillColor = VixiColor.logoStar.cgColor
-    arrowLayer.strokeColor = NSColor.white.cgColor
-    arrowLayer.lineWidth = 1.6
-    arrowLayer.lineJoin = .round
-    arrowLayer.shadowColor = NSColor.black.cgColor
-    arrowLayer.shadowOpacity = 0.42
-    arrowLayer.shadowRadius = 4
-    arrowLayer.shadowOffset = CGSize(width: 0, height: 2)
-    cursorContainer.addSublayer(arrowLayer)
+    // Gradient Vixi arrow pointer (#00b8aa -> #5b4ff5 -> #9d90ff) with white stroke & drop shadow
+    arrowContainer.bounds = CGRect(x: 0, y: 0, width: 26, height: 26)
+    arrowContainer.anchorPoint = CGPoint(x: 3.0 / 26.0, y: 3.0 / 26.0)
+    arrowContainer.position = .zero
+    arrowContainer.shadowColor = NSColor.black.cgColor
+    arrowContainer.shadowOpacity = 0.44
+    arrowContainer.shadowRadius = 5
+    arrowContainer.shadowOffset = CGSize(width: 0, height: 3)
 
-    // Dark #0B0B10 capsule label pill
-    tagLayer.backgroundColor = VixiColor.stageBg.withAlphaComponent(0.92).cgColor
-    tagLayer.borderColor = VixiColor.hairline.cgColor
+    let unshiftedArrow = makeVixiArrowPath(offsetToTip: false)
+    arrowMaskLayer.path = unshiftedArrow
+    arrowMaskLayer.fillColor = NSColor.black.cgColor
+
+    arrowGradLayer.frame = CGRect(x: 0, y: 0, width: 26, height: 26)
+    arrowGradLayer.colors = [
+      VixiColor.cursorTeal.cgColor,
+      VixiColor.cursorIndigo.cgColor,
+      VixiColor.cursorLavender.cgColor,
+    ]
+    arrowGradLayer.locations = [0.0, 0.45, 1.0]
+    arrowGradLayer.startPoint = CGPoint(x: 3.0 / 26.0, y: 3.0 / 26.0)
+    arrowGradLayer.endPoint = CGPoint(x: 19.0 / 26.0, y: 20.0 / 26.0)
+    arrowGradLayer.mask = arrowMaskLayer
+    arrowContainer.addSublayer(arrowGradLayer)
+
+    arrowStrokeLayer.frame = CGRect(x: 0, y: 0, width: 26, height: 26)
+    arrowStrokeLayer.path = unshiftedArrow
+    arrowStrokeLayer.fillColor = nil
+    arrowStrokeLayer.strokeColor = NSColor.white.cgColor
+    arrowStrokeLayer.lineWidth = 1.8
+    arrowStrokeLayer.lineJoin = .round
+    arrowContainer.addSublayer(arrowStrokeLayer)
+
+    cursorContainer.addSublayer(arrowContainer)
+
+    // Vibrant #5b4ff5 indigo capsule label pill (matches vixi-chrome .cur-tag)
+    tagLayer.backgroundColor = VixiColor.cursorIndigo.cgColor
+    tagLayer.borderColor = VixiColor.cursorTagRing.cgColor
     tagLayer.borderWidth = 1
     tagLayer.shadowColor = NSColor.black.cgColor
-    tagLayer.shadowOpacity = 0.45
-    tagLayer.shadowRadius = 8
-    tagLayer.shadowOffset = CGSize(width: 0, height: 3)
+    tagLayer.shadowOpacity = 0.48
+    tagLayer.shadowRadius = 9
+    tagLayer.shadowOffset = CGSize(width: 0, height: 4)
     tagLayer.isHidden = true
+
+    // Scroll chevron inside tag pill
+    chevronLayer.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
+    chevronLayer.path = makeChevronPath()
+    chevronLayer.fillColor = nil
+    chevronLayer.strokeColor = NSColor.white.cgColor
+    chevronLayer.lineWidth = 1.8
+    chevronLayer.lineCap = .round
+    chevronLayer.lineJoin = .round
+    chevronLayer.isHidden = true
+    tagLayer.addSublayer(chevronLayer)
 
     tagTextLayer.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
     tagTextLayer.fontSize = 12
-    tagTextLayer.foregroundColor = VixiColor.stageFg.cgColor
+    tagTextLayer.foregroundColor = NSColor.white.cgColor
     tagTextLayer.contentsScale = NSScreen.main?.backingScaleFactor ?? 2
     tagTextLayer.truncationMode = .end
     tagTextLayer.alignmentMode = .left
     tagLayer.addSublayer(tagTextLayer)
-    cursorContainer.addSublayer(tagLayer)
 
+    // 3 animated typing dots inside tag pill
+    for dot in typingDotLayers {
+      dot.bounds = CGRect(x: 0, y: 0, width: 3.5, height: 3.5)
+      dot.cornerRadius = 1.75
+      dot.backgroundColor = NSColor.white.cgColor
+      dot.opacity = 0.35
+      dot.isHidden = true
+      tagLayer.addSublayer(dot)
+    }
+
+    cursorContainer.addSublayer(tagLayer)
     root.addSublayer(cursorContainer)
     updateFrameGeometry()
   }
@@ -289,6 +398,32 @@ private final class FrameOverlayView: NSView {
     updateFrameGeometry()
   }
 
+  func setState(_ newState: String) {
+    overlayState = newState
+    let targetFrameOpacity: Float
+    let showGlow: Bool
+    switch newState {
+    case "idle":
+      targetFrameOpacity = 0.45
+      showGlow = false
+      hideCursor()
+    case "takeover", "stopped":
+      targetFrameOpacity = 0.0
+      showGlow = false
+      hideCursor()
+    default:
+      targetFrameOpacity = 1.0
+      showGlow = true
+    }
+    CATransaction.begin()
+    CATransaction.setAnimationDuration(isReducedMotion() ? 0 : 0.28)
+    frameGroup.opacity = targetFrameOpacity
+    for gl in glowLayers {
+      gl.opacity = showGlow ? 1.0 : 0.0
+    }
+    CATransaction.commit()
+  }
+
   private func updateFrameGeometry() {
     guard let root = layer else { return }
     let b = bounds
@@ -298,6 +433,7 @@ private final class FrameOverlayView: NSView {
     CATransaction.setDisableActions(true)
 
     root.cornerRadius = radius
+    frameGroup.frame = b
     let insetRect = b.insetBy(dx: 1.5, dy: 1.5)
     if insetRect.width > 0 && insetRect.height > 0 {
       borderLayer.frame = b
@@ -308,14 +444,19 @@ private final class FrameOverlayView: NSView {
         transform: nil
       )
 
-      // Even-odd ring outside bounds so shadow casts strictly inward
-      let outerRect = b.insetBy(dx: -40, dy: -40)
-      let cutout = CGMutablePath()
-      cutout.addRect(outerRect)
-      cutout.addPath(CGPath(roundedRect: b, cornerWidth: radius, cornerHeight: radius, transform: nil))
-      glowLayer.frame = b
-      glowLayer.path = cutout
-      glowLayer.shadowPath = cutout
+      let glowInsets: [CGFloat] = [12, 8, 5, 2.5]
+      for (idx, gl) in glowLayers.enumerated() {
+        gl.frame = b
+        let r = b.insetBy(dx: glowInsets[idx], dy: glowInsets[idx])
+        if r.width > 0 && r.height > 0 {
+          gl.path = CGPath(
+            roundedRect: r,
+            cornerWidth: max(0, radius - glowInsets[idx] * 0.5),
+            cornerHeight: max(0, radius - glowInsets[idx] * 0.5),
+            transform: nil
+          )
+        }
+      }
     }
 
     if isResting && cursorVisible {
@@ -331,9 +472,24 @@ private final class FrameOverlayView: NSView {
   private func restPoint() -> CGPoint {
     let w = bounds.width
     let h = bounds.height
+    let barClear: CGFloat = w < 640 ? 60 : 0
     let x = max(24, w - 42)
-    let y = max(24, h - 84)
+    let y = max(24, h - 42 - barClear)
     return CGPoint(x: x, y: y)
+  }
+
+  private func currentRenderedPosition() -> CGPoint {
+    if let pres = cursorContainer.presentation() {
+      return pres.position
+    }
+    return cursorPos
+  }
+
+  private func glideDuration(from: CGPoint, to: CGPoint) -> CFTimeInterval {
+    if isReducedMotion() { return 0 }
+    let dist = hypot(to.x - from.x, to.y - from.y)
+    if dist < 2 { return 0 }
+    return min(0.42, max(0.24, 0.24 + Double(dist) * 0.00035))
   }
 
   func updateCursor(
@@ -342,18 +498,39 @@ private final class FrameOverlayView: NSView {
     toX: Double?,
     toY: Double?,
     action: String?,
-    label: String?
+    label: String?,
+    dir: String?,
+    live: Bool,
+    durationMs: Double?
   ) {
+    if overlayState == "takeover" || overlayState == "stopped" { return }
     cancelTimers()
 
     let w = max(4, bounds.width)
     let h = max(4, bounds.height)
+    let normalizedAction = normalizeAction(action)
     let hasPoint = x != nil && y != nil
+    let isPointerAction =
+      hasPoint
+      && (normalizedAction == "click"
+        || normalizedAction == "dblclick"
+        || normalizedAction == "rightclick"
+        || normalizedAction == "hover"
+        || normalizedAction == "drag"
+        || normalizedAction == "type"
+        || normalizedAction == "move")
 
-    updateTagText(label)
+    let cleanLabel = (label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let effectiveLabel = cleanLabel.isEmpty ? lastStatusLabel : cleanLabel
 
-    if !cursorVisible {
-      let start = restPoint()
+    let appearing = !cursorVisible
+    if appearing {
+      let start: CGPoint
+      if live, let px = x, let py = y {
+        start = CGPoint(x: min(max(CGFloat(px), 2), w - 2), y: min(max(CGFloat(py), 2), h - 2))
+      } else {
+        start = restPoint()
+      }
       cursorPos = start
       CATransaction.begin()
       CATransaction.setDisableActions(true)
@@ -362,14 +539,22 @@ private final class FrameOverlayView: NSView {
       CATransaction.commit()
       cursorVisible = true
     } else if cursorContainer.opacity < 1 {
-      animateOpacity(to: 1, duration: 0.18)
+      animateOpacity(to: 1, duration: isReducedMotion() ? 0 : 0.22)
     }
 
-    if !hasPoint {
+    if !isPointerAction {
+      // Status-at-rest (reading, typing, scrolling, pressing key): rests in bottom-right corner.
+      lastStatusLabel = effectiveLabel
+      lastStatusAction = normalizedAction
+      lastStatusDir = dir
       isResting = true
+      applyActionVisuals(action: normalizedAction, dir: dir, resting: true)
+      updateTagContent(label: effectiveLabel, action: normalizedAction, dir: dir)
       let rest = restPoint()
-      glide(to: rest, duration: 0.18, resting: true)
-      scheduleFade(after: 3.0)
+      let from = currentRenderedPosition()
+      let dur = glideDuration(from: from, to: rest)
+      glide(from: from, to: rest, duration: dur, resting: true, linear: false)
+      scheduleFade(after: dur + 3.0)
       return
     }
 
@@ -377,49 +562,145 @@ private final class FrameOverlayView: NSView {
     let clampedY = min(max(CGFloat(y!), 2), h - 2)
     let target = CGPoint(x: clampedX, y: clampedY)
     isResting = false
-    glide(to: target, duration: 0.18, resting: false)
 
-    let normalizedAction = (action ?? "move").lowercased()
+    applyActionVisuals(action: normalizedAction, dir: dir, resting: false)
+    updateTagContent(label: effectiveLabel, action: normalizedAction, dir: dir)
+
+    if live {
+      let from = currentRenderedPosition()
+      if let tx = toX, let ty = toY {
+        let dest = CGPoint(x: min(max(CGFloat(tx), 2), w - 2), y: min(max(CGFloat(ty), 2), h - 2))
+        let segDur = isReducedMotion() ? 0 : max(0.03, min(1.5, (durationMs ?? 120) / 1000.0))
+        // Snap smoothly from current position to segment start if nearby, then glide linearly over segDur.
+        if hypot(target.x - from.x, target.y - from.y) > 4 && !appearing {
+          glide(from: from, to: target, duration: 0.04, resting: false, linear: true)
+          let work = DispatchWorkItem { [weak self] in
+            self?.glide(from: target, to: dest, duration: segDur, resting: false, linear: true)
+          }
+          dragWorkItem = work
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+        } else {
+          glide(from: target, to: dest, duration: segDur, resting: false, linear: true)
+        }
+      } else {
+        let dur: CFTimeInterval = (isReducedMotion() || appearing) ? 0 : max(0.04, min(0.5, (durationMs ?? 40) / 1000.0))
+        glide(from: from, to: target, duration: dur, resting: false, linear: true)
+      }
+      let backWork = DispatchWorkItem { [weak self] in
+        self?.returnToRest()
+      }
+      restWorkItem = backWork
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.90, execute: backWork)
+      return
+    }
+
+    let from = currentRenderedPosition()
+    let leg1 = glideDuration(from: from, to: target)
+    glide(from: from, to: target, duration: leg1, resting: false, linear: false)
+
     let isClick =
       normalizedAction == "click"
-      || normalizedAction == "double_click"
       || normalizedAction == "dblclick"
-      || normalizedAction == "right_click"
       || normalizedAction == "rightclick"
-    let isRightClick = normalizedAction == "right_click" || normalizedAction == "rightclick"
+    let isRightClick = normalizedAction == "rightclick"
 
     if isClick {
-      triggerRipple(dashed: isRightClick, delay: 0.16)
-      if normalizedAction == "double_click" || normalizedAction == "dblclick" {
-        triggerRipple(dashed: false, delay: 0.33)
+      triggerRipple(dashed: isRightClick, delay: leg1)
+      if normalizedAction == "dblclick" {
+        triggerRipple(dashed: false, delay: leg1 + (isReducedMotion() ? 0 : 0.17))
       }
     }
 
-    var restDelay = 0.60
+    var totalTime = leg1
     if normalizedAction == "drag", let tx = toX, let ty = toY {
       let dest = CGPoint(x: min(max(CGFloat(tx), 2), w - 2), y: min(max(CGFloat(ty), 2), h - 2))
+      let hold: CFTimeInterval = isReducedMotion() ? 0 : 0.12
+      let leg2 = glideDuration(from: target, to: dest)
       let work = DispatchWorkItem { [weak self] in
-        self?.glide(to: dest, duration: 0.24, resting: false)
+        guard let self else { return }
+        self.glide(from: target, to: dest, duration: leg2, resting: false, linear: false)
       }
       dragWorkItem = work
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.20, execute: work)
-      restDelay = 0.90
+      DispatchQueue.main.asyncAfter(deadline: .now() + leg1 + hold, execute: work)
+      totalTime += hold + leg2
     }
 
+    let backDelay =
+      totalTime
+      + (isReducedMotion() ? 0.15 : 0.60)
+      + (normalizedAction == "dblclick" && !isReducedMotion() ? 0.17 : 0)
     let backWork = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.isResting = true
-      let rest = self.restPoint()
-      self.glide(to: rest, duration: 0.22, resting: true)
-      self.scheduleFade(after: 3.0)
+      self?.returnToRest()
     }
     restWorkItem = backWork
-    DispatchQueue.main.asyncAfter(deadline: .now() + restDelay, execute: backWork)
+    DispatchQueue.main.asyncAfter(deadline: .now() + backDelay, execute: backWork)
   }
 
-  private func glide(to point: CGPoint, duration: CFTimeInterval, resting: Bool) {
-    let from = cursorPos
+  private func returnToRest() {
+    isResting = true
+    applyActionVisuals(action: lastStatusAction, dir: lastStatusDir, resting: true)
+    updateTagContent(label: lastStatusLabel, action: lastStatusAction, dir: lastStatusDir)
+    let rest = restPoint()
+    let from = currentRenderedPosition()
+    let dur = glideDuration(from: from, to: rest)
+    glide(from: from, to: rest, duration: dur, resting: true, linear: false)
+    scheduleFade(after: dur + 3.0)
+  }
+
+  private func normalizeAction(_ raw: String?) -> String {
+    switch (raw ?? "move").lowercased() {
+    case "click": return "click"
+    case "double_click", "dblclick": return "dblclick"
+    case "right_click", "rightclick": return "rightclick"
+    case "type_text", "set_value", "type": return "type"
+    case "scroll": return "scroll"
+    case "move_cursor", "hover": return "hover"
+    case "drag", "draw": return "drag"
+    default: return "move"
+    }
+  }
+
+  private func applyActionVisuals(action: String, dir: String?, resting: Bool) {
+    haloLayer.removeAnimation(forKey: "vixi.halo")
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+
+    if !resting && action == "hover" {
+      haloLayer.fillColor = nil
+      haloLayer.strokeColor = VixiColor.cursorTeal.cgColor
+      haloLayer.opacity = 0.9
+      arrowContainer.transform = CATransform3DIdentity
+      if !isReducedMotion() {
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 0.45
+        pulse.toValue = 0.9
+        pulse.duration = 0.6
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        haloLayer.add(pulse, forKey: "vixi.halo")
+      }
+    } else if !resting && action == "drag" {
+      haloLayer.fillColor = VixiColor.cursorRipple.withAlphaComponent(0.28).cgColor
+      haloLayer.strokeColor = VixiColor.cursorRipple.cgColor
+      haloLayer.opacity = 0.9
+      arrowContainer.transform = CATransform3DMakeScale(0.9, 0.9, 1)
+    } else {
+      haloLayer.opacity = 0
+      arrowContainer.transform = CATransform3DIdentity
+    }
+
+    CATransaction.commit()
+  }
+
+  private func glide(
+    from: CGPoint,
+    to point: CGPoint,
+    duration: CFTimeInterval,
+    resting: Bool,
+    linear: Bool
+  ) {
     cursorPos = point
+    cursorContainer.removeAnimation(forKey: "vixi.glide")
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -427,20 +708,23 @@ private final class FrameOverlayView: NSView {
     cursorContainer.position = point
     CATransaction.commit()
 
-    if hypot(point.x - from.x, point.y - from.y) >= 1 {
+    if duration > 0 && hypot(point.x - from.x, point.y - from.y) >= 1 {
       let anim = CABasicAnimation(keyPath: "position")
       anim.fromValue = NSValue(point: from)
       anim.toValue = NSValue(point: point)
       anim.duration = duration
-      anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1.0)
+      anim.timingFunction = linear
+        ? CAMediaTimingFunction(name: .linear)
+        : CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
       cursorContainer.add(anim, forKey: "vixi.glide")
     }
   }
 
-  private func updateTagText(_ label: String?) {
-    let trimmed = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  private func updateTagContent(label: String, action: String, dir: String?) {
+    let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty {
       tagLayer.isHidden = true
+      stopTagAnimations()
       return
     }
     tagLayer.isHidden = false
@@ -448,21 +732,89 @@ private final class FrameOverlayView: NSView {
     tagTextLayer.contentsScale = scale
     tagTextLayer.string = trimmed
 
+    let showChevron = action == "scroll"
+    let showTyping = action == "type"
+
     let attrs: [NSAttributedString.Key: Any] = [
       .font: NSFont.systemFont(ofSize: 12, weight: .semibold)
     ]
     let measured = (trimmed as NSString).size(withAttributes: attrs)
     let textW = min(ceil(measured.width), 240)
+    let textH = ceil(measured.height)
     let padX: CGFloat = 10
     let pillH: CGFloat = 24
-    let pillW = textW + padX * 2
+    let chevBlock: CGFloat = showChevron ? 17 : 0
+    let dotsBlock: CGFloat = showTyping ? 20 : 0
+    let pillW = padX + chevBlock + textW + dotsBlock + padX
+
+    stopTagAnimations()
 
     CATransaction.begin()
     CATransaction.setDisableActions(true)
+
     tagLayer.bounds = CGRect(x: 0, y: 0, width: pillW, height: pillH)
     tagLayer.cornerRadius = pillH / 2
-    tagTextLayer.frame = CGRect(x: padX, y: (pillH - ceil(measured.height)) / 2, width: textW, height: ceil(measured.height))
+
+    if showChevron {
+      chevronLayer.isHidden = false
+      chevronLayer.position = CGPoint(x: padX + 6, y: pillH / 2)
+      let isUp = (dir ?? "").lowercased() == "up"
+      chevronLayer.transform = isUp
+        ? CATransform3DMakeRotation(.pi, 0, 0, 1)
+        : CATransform3DIdentity
+    } else {
+      chevronLayer.isHidden = true
+    }
+
+    tagTextLayer.frame = CGRect(
+      x: padX + chevBlock,
+      y: (pillH - textH) / 2,
+      width: textW,
+      height: textH
+    )
+
+    let dotsStartX = padX + chevBlock + textW + 6
+    for (i, dot) in typingDotLayers.enumerated() {
+      dot.isHidden = !showTyping
+      if showTyping {
+        dot.position = CGPoint(x: dotsStartX + CGFloat(i) * 5.5, y: pillH / 2)
+        dot.opacity = isReducedMotion() ? 0.85 : 0.35
+      }
+    }
+
     CATransaction.commit()
+
+    if !isReducedMotion() {
+      if showChevron {
+        let bob = CABasicAnimation(keyPath: "position.y")
+        bob.fromValue = pillH / 2 - 1.5
+        bob.toValue = pillH / 2 + 1.5
+        bob.duration = 0.4
+        bob.autoreverses = true
+        bob.repeatCount = .infinity
+        chevronLayer.add(bob, forKey: "vixi.bob")
+      }
+      if showTyping {
+        let now = CACurrentMediaTime()
+        for (i, dot) in typingDotLayers.enumerated() {
+          let pulse = CABasicAnimation(keyPath: "opacity")
+          pulse.fromValue = 0.35
+          pulse.toValue = 1.0
+          pulse.duration = 0.5
+          pulse.beginTime = now + Double(i) * 0.15
+          pulse.autoreverses = true
+          pulse.repeatCount = .infinity
+          dot.add(pulse, forKey: "vixi.dot")
+        }
+      }
+    }
+  }
+
+  private func stopTagAnimations() {
+    chevronLayer.removeAnimation(forKey: "vixi.bob")
+    for dot in typingDotLayers {
+      dot.removeAnimation(forKey: "vixi.dot")
+    }
   }
 
   private func layoutTag(at point: CGPoint, resting: Bool) {
@@ -478,10 +830,10 @@ private final class FrameOverlayView: NSView {
       tagX = -pillW - 10
       tagY = -2
     } else {
-      let preferLeft = point.x + 14 + pillW > w - 12
-      let preferUp = point.y + 20 + pillH > h - 12
+      let preferLeft = point.x + 14 + pillW + 8 > w && point.x - 10 - pillW >= 4
+      let preferUp = point.y + 20 + pillH + 8 > h && point.y - 14 - pillH >= 4
       tagX = preferLeft ? (-pillW - 10) : 14
-      tagY = preferUp ? (-pillH - 10) : 20
+      tagY = preferUp ? (-pillH - 14) : 20
     }
     tagLayer.anchorPoint = CGPoint(x: 0, y: 0)
     tagLayer.position = CGPoint(x: tagX, y: tagY)
@@ -493,11 +845,14 @@ private final class FrameOverlayView: NSView {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
       self.rippleLayer.lineDashPattern = dashed ? [4, 3] : nil
+      self.rippleOuterLayer.lineDashPattern = dashed ? [4, 3] : nil
       CATransaction.commit()
+
+      if isReducedMotion() { return }
 
       let scale = CABasicAnimation(keyPath: "transform.scale")
       scale.fromValue = 0.35
-      scale.toValue = 1.75
+      scale.toValue = 1.72
 
       let opacity = CABasicAnimation(keyPath: "opacity")
       opacity.fromValue = 0.95
@@ -505,45 +860,61 @@ private final class FrameOverlayView: NSView {
 
       let group = CAAnimationGroup()
       group.animations = [scale, opacity]
-      group.duration = 0.48
+      group.duration = 0.62
       group.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1.0)
       group.isRemovedOnCompletion = true
       self.rippleLayer.add(group, forKey: "vixi.ripple")
+      self.rippleOuterLayer.add(group, forKey: "vixi.rippleOuter")
 
       let press = CAKeyframeAnimation(keyPath: "transform.scale")
       press.values = [1.0, 0.82, 1.0]
       press.keyTimes = [0, 0.4, 1]
-      press.duration = 0.22
+      press.duration = 0.25
       press.isRemovedOnCompletion = true
-      self.arrowLayer.add(press, forKey: "vixi.press")
+      self.arrowContainer.add(press, forKey: "vixi.press")
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    rippleWorkItems.append(work)
+    if delay <= 0 {
+      work.perform()
+    } else {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
   }
 
   private func scheduleFade(after seconds: TimeInterval) {
     fadeWorkItem?.cancel()
     let work = DispatchWorkItem { [weak self] in
-      guard let self else { return }
-      self.animateOpacity(to: 0, duration: 0.26)
-      self.cursorVisible = false
+      self?.hideCursor()
     }
     fadeWorkItem = work
     DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
   }
 
+  func hideCursor() {
+    cancelTimers()
+    stopTagAnimations()
+    haloLayer.removeAnimation(forKey: "vixi.halo")
+    if cursorVisible {
+      animateOpacity(to: 0, duration: isReducedMotion() ? 0 : 0.26)
+      cursorVisible = false
+    }
+  }
+
   private func animateOpacity(to value: Float, duration: CFTimeInterval) {
-    let from = cursorContainer.opacity
+    let from = cursorContainer.presentation()?.opacity ?? cursorContainer.opacity
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     cursorContainer.opacity = value
     CATransaction.commit()
 
-    let anim = CABasicAnimation(keyPath: "opacity")
-    anim.fromValue = from
-    anim.toValue = value
-    anim.duration = duration
-    anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1.0)
-    cursorContainer.add(anim, forKey: "vixi.opacity")
+    if duration > 0 {
+      let anim = CABasicAnimation(keyPath: "opacity")
+      anim.fromValue = from
+      anim.toValue = value
+      anim.duration = duration
+      anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1.0)
+      cursorContainer.add(anim, forKey: "vixi.opacity")
+    }
   }
 
   func cancelTimers() {
@@ -553,10 +924,12 @@ private final class FrameOverlayView: NSView {
     fadeWorkItem = nil
     dragWorkItem?.cancel()
     dragWorkItem = nil
+    for item in rippleWorkItems { item.cancel() }
+    rippleWorkItems.removeAll()
   }
 }
 
-// MARK: - Clickable Bottom Capsule Pill Window (Non-Activating, Space-Bound)
+// MARK: - Clickable Bottom Capsule Pill Window (Non-Activating, Auto-Compact, Space-Bound)
 
 private final class NonActivatingPanel: NSPanel {
   override var canBecomeKey: Bool { false }
@@ -635,11 +1008,15 @@ private final class CapsuleButton: NSView {
   }
 
   override func mouseDown(with event: NSEvent) {
-    layer?.opacity = 0.82
+    layer?.opacity = 0.85
+    if !isReducedMotion() {
+      layer?.setAffineTransform(CGAffineTransform(scaleX: 0.96, y: 0.96))
+    }
   }
 
   override func mouseUp(with event: NSEvent) {
     layer?.opacity = 1.0
+    layer?.setAffineTransform(.identity)
     let local = convert(event.locationInWindow, from: nil)
     if bounds.contains(local) {
       onClick()
@@ -649,12 +1026,19 @@ private final class CapsuleButton: NSView {
 
 @MainActor
 private final class PillContentView: NSView {
-  private let backdrop = NSVisualEffectView()
-  private let tintLayer = CALayer()
   private let logoView = VixiLogoView()
   private let titleField = NSTextField(labelWithString: "")
   private let noteField = NSTextField(labelWithString: "")
   private let textStack = NSStackView()
+  private let buttonRow = NSStackView()
+  private let row = NSStackView()
+  private var leadingConstraint: NSLayoutConstraint!
+  private var trailingConstraint: NSLayoutConstraint!
+  private var tracking: NSTrackingArea?
+
+  var isCompact = false
+  var isHovered = false
+  var onLayoutChanged: (() -> Void)?
 
   init(
     appName: String,
@@ -666,21 +1050,9 @@ private final class PillContentView: NSView {
     wantsLayer = true
     layer?.cornerRadius = 22
     layer?.masksToBounds = true
+    layer?.backgroundColor = VixiColor.stageBg.cgColor
     layer?.borderWidth = 1
     layer?.borderColor = VixiColor.hairline.cgColor
-
-    backdrop.material = .hudWindow
-    backdrop.blendingMode = .behindWindow
-    backdrop.state = .active
-    backdrop.appearance = NSAppearance(named: .darkAqua)
-    backdrop.wantsLayer = true
-    backdrop.layer?.cornerRadius = 22
-    backdrop.layer?.masksToBounds = true
-    backdrop.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(backdrop)
-
-    tintLayer.backgroundColor = VixiColor.stageBg.withAlphaComponent(0.84).cgColor
-    backdrop.layer?.addSublayer(tintLayer)
 
     logoView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -721,31 +1093,28 @@ private final class PillContentView: NSView {
     stopBtn.translatesAutoresizingMaskIntoConstraints = false
     stopBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-    let buttonRow = NSStackView(views: [takeBtn, stopBtn])
+    buttonRow.setViews([takeBtn, stopBtn], in: .leading)
     buttonRow.orientation = .horizontal
     buttonRow.spacing = 4
     buttonRow.translatesAutoresizingMaskIntoConstraints = false
     buttonRow.setContentHuggingPriority(.required, for: .horizontal)
     buttonRow.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-    let row = NSStackView(views: [logoView, textStack, buttonRow])
+    row.setViews([logoView, textStack, buttonRow], in: .leading)
     row.orientation = .horizontal
     row.alignment = .centerY
     row.spacing = 12
     row.translatesAutoresizingMaskIntoConstraints = false
     addSubview(row)
 
-    NSLayoutConstraint.activate([
-      backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
-      backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
-      backdrop.topAnchor.constraint(equalTo: topAnchor),
-      backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+    leadingConstraint = row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16)
+    trailingConstraint = row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
 
+    NSLayoutConstraint.activate([
       logoView.widthAnchor.constraint(equalToConstant: 20),
       logoView.heightAnchor.constraint(equalToConstant: 20),
-
-      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+      leadingConstraint,
+      trailingConstraint,
       row.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
 
@@ -757,12 +1126,49 @@ private final class PillContentView: NSView {
     fatalError("init(coder:) not supported")
   }
 
-  override func layout() {
-    super.layout()
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    tintLayer.frame = backdrop.bounds
-    CATransaction.commit()
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let existing = tracking { removeTrackingArea(existing) }
+    let area = NSTrackingArea(
+      rect: bounds,
+      options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+      owner: self,
+      userInfo: nil
+    )
+    addTrackingArea(area)
+    tracking = area
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    isHovered = true
+    if isCompact {
+      applyCompactAppearance()
+      onLayoutChanged?()
+    }
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    isHovered = false
+    if isCompact {
+      applyCompactAppearance()
+      onLayoutChanged?()
+    }
+  }
+
+  func setCompact(_ compact: Bool) {
+    guard isCompact != compact else { return }
+    isCompact = compact
+    applyCompactAppearance()
+    onLayoutChanged?()
+  }
+
+  private func applyCompactAppearance() {
+    let collapsed = isCompact && !isHovered
+    textStack.isHidden = collapsed
+    buttonRow.isHidden = collapsed
+    row.spacing = collapsed ? 0 : 12
+    leadingConstraint.constant = collapsed ? 12 : 16
+    trailingConstraint.constant = collapsed ? -12 : -8
   }
 
   func update(appName: String, note: String?) {
@@ -773,9 +1179,86 @@ private final class PillContentView: NSView {
   }
 
   func preferredSize(maxWidth: CGFloat) -> NSSize {
+    let collapsed = isCompact && !isHovered
+    if collapsed {
+      return NSSize(width: 44, height: 44)
+    }
     layoutSubtreeIfNeeded()
     let fitting = fittingSize
-    let width = min(max(fitting.width + 4, 280), max(280, maxWidth))
+    let width = min(max(fitting.width + 6, 280), max(280, maxWidth))
+    return NSSize(width: ceil(width), height: 44)
+  }
+}
+
+// MARK: - Top Handoff Banner ("Your turn — <message>" + Continue button)
+
+@MainActor
+private final class HandoffBannerView: NSView {
+  private let logoView = VixiLogoView()
+  private let prefixField = NSTextField(labelWithString: "Your turn")
+  private let messageField = NSTextField(labelWithString: "")
+
+  init(onContinue: @escaping () -> Void) {
+    super.init(frame: .zero)
+    wantsLayer = true
+    layer?.cornerRadius = 22
+    layer?.masksToBounds = true
+    layer?.backgroundColor = VixiColor.stageBg.cgColor
+    layer?.borderWidth = 1
+    layer?.borderColor = VixiColor.hairline.cgColor
+
+    logoView.translatesAutoresizingMaskIntoConstraints = false
+
+    prefixField.font = NSFont.systemFont(ofSize: 13, weight: .bold)
+    prefixField.textColor = VixiColor.stageFg
+    prefixField.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    messageField.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+    messageField.textColor = VixiColor.muted
+    messageField.lineBreakMode = .byTruncatingTail
+    messageField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+    let continueBtn = CapsuleButton(
+      title: "Continue",
+      textColor: NSColor.white,
+      baseBg: VixiColor.logoStar,
+      hoverBg: VixiColor.danger,
+      onClick: onContinue
+    )
+    continueBtn.translatesAutoresizingMaskIntoConstraints = false
+    continueBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    let row = NSStackView(views: [logoView, prefixField, messageField, continueBtn])
+    row.orientation = .horizontal
+    row.alignment = .centerY
+    row.spacing = 10
+    row.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(row)
+
+    NSLayoutConstraint.activate([
+      logoView.widthAnchor.constraint(equalToConstant: 20),
+      logoView.heightAnchor.constraint(equalToConstant: 20),
+      row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+      row.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) not supported")
+  }
+
+  func setMessage(_ msg: String?) {
+    let clean = (msg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    messageField.stringValue = String(clean.prefix(180))
+    messageField.isHidden = clean.isEmpty
+  }
+
+  func preferredSize(maxWidth: CGFloat) -> NSSize {
+    layoutSubtreeIfNeeded()
+    let fitting = fittingSize
+    let width = min(max(fitting.width + 8, 220), max(220, maxWidth))
     return NSSize(width: ceil(width), height: 44)
   }
 }
@@ -804,9 +1287,13 @@ private final class WindowOverlaySession {
   let frameView: FrameOverlayView
   let pillWindow: NonActivatingPanel
   let pillView: PillContentView
+  let handoffWindow: NonActivatingPanel
+  let handoffView: HandoffBannerView
 
   var lastFrameRect: NSRect
   var isOrderedIn = false
+  var handoffOpen = false
+  private var compactWorkItem: DispatchWorkItem?
 
   init(windowId: UInt32, appName: String, note: String?, threadId: String?, appKitRect: NSRect) {
     self.windowId = windowId
@@ -816,9 +1303,7 @@ private final class WindowOverlaySession {
     self.threadRef = ref
     self.lastFrameRect = appKitRect
 
-    // 1. Click-through red frame + Vixi cursor window.
-    // Uses .normal level and orders strictly relative to the target window so it NEVER floats
-    // above the user's active window when the target is behind it, and NEVER steals focus.
+    // 1. Click-through red frame + Vixi gradient cursor window.
     let fw = NonActivatingPanel(
       contentRect: appKitRect,
       styleMask: [.borderless, .nonactivatingPanel],
@@ -830,7 +1315,6 @@ private final class WindowOverlaySession {
     fw.hasShadow = false
     fw.ignoresMouseEvents = true
     fw.level = .normal
-    // Stay pinned to the target window's Space — NO .canJoinAllSpaces, NO .moveToActiveSpace.
     fw.collectionBehavior = [.managed, .ignoresCycle]
     fw.canHide = false
     fw.hidesOnDeactivate = false
@@ -841,7 +1325,7 @@ private final class WindowOverlaySession {
     self.frameWindow = fw
     self.frameView = fv
 
-    // 2. Clickable dark glass bottom-center Vixi pill window.
+    // 2. Clickable dark bottom-center Vixi dock pill.
     let pw = NonActivatingPanel(
       contentRect: NSRect(x: appKitRect.midX - 180, y: appKitRect.minY + 16, width: 360, height: 44),
       styleMask: [.borderless, .nonactivatingPanel],
@@ -885,17 +1369,97 @@ private final class WindowOverlaySession {
     self.pillWindow = pw
     self.pillView = pv
 
+    // 3. Clickable top handoff banner (hidden unless computer_handoff is active).
+    let hw = NonActivatingPanel(
+      contentRect: NSRect(x: appKitRect.midX - 180, y: appKitRect.maxY - 60, width: 360, height: 44),
+      styleMask: [.borderless, .nonactivatingPanel],
+      backing: .buffered,
+      defer: false
+    )
+    hw.isOpaque = false
+    hw.backgroundColor = .clear
+    hw.hasShadow = true
+    hw.ignoresMouseEvents = false
+    hw.level = .normal
+    hw.collectionBehavior = [.managed, .ignoresCycle]
+    hw.canHide = false
+    hw.hidesOnDeactivate = false
+    hw.isReleasedWhenClosed = false
+
+    let hv = HandoffBannerView(onContinue: {
+      var payload: [String: Any] = [
+        "event": "action",
+        "action": "handoff_continue",
+        "windowId": capturedWindowId,
+      ]
+      if let tid = ref.id { payload["threadId"] = tid }
+      emitJSON(payload)
+    })
+    hw.contentView = hv
+    self.handoffWindow = hw
+    self.handoffView = hv
+
+    pv.onLayoutChanged = { [weak self] in
+      guard let self else { return }
+      self.updatePillFrame(for: self.lastFrameRect)
+    }
+
     updatePillFrame(for: appKitRect)
+    updateHandoffFrame(for: appKitRect)
+    scheduleAutoCompact()
+  }
+
+  func markActiveActivity() {
+    frameView.setState("active")
+    pillView.setCompact(false)
+    scheduleAutoCompact()
+  }
+
+  func setState(_ state: String) {
+    frameView.setState(state)
+    compactWorkItem?.cancel()
+    compactWorkItem = nil
+    if state == "idle" {
+      pillView.setCompact(true)
+    } else {
+      pillView.setCompact(false)
+      if state == "active" {
+        scheduleAutoCompact()
+      }
+    }
+  }
+
+  func setHandoff(open: Bool, message: String?) {
+    handoffOpen = open
+    handoffView.setMessage(message)
+    updateHandoffFrame(for: lastFrameRect)
+    if open && isOrderedIn {
+      handoffWindow.order(.above, relativeTo: pillWindow.windowNumber)
+    } else {
+      handoffWindow.orderOut(nil)
+    }
+  }
+
+  private func scheduleAutoCompact() {
+    compactWorkItem?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.pillView.setCompact(true)
+    }
+    compactWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 9.0, execute: work)
   }
 
   func syncVisibility(isOnscreen: Bool) {
     if isOnscreen {
-      // Order directly above the target CGWindowID so the overlay stays sandwiched on the target
-      // window and never covers other windows the user has in front of it.
+      // Order directly above target CGWindowID so overlay never floats above other windows.
       frameWindow.order(.above, relativeTo: Int(windowId))
       pillWindow.order(.above, relativeTo: frameWindow.windowNumber)
+      if handoffOpen {
+        handoffWindow.order(.above, relativeTo: pillWindow.windowNumber)
+      }
       isOrderedIn = true
     } else if isOrderedIn {
+      handoffWindow.orderOut(nil)
       pillWindow.orderOut(nil)
       frameWindow.orderOut(nil)
       isOrderedIn = false
@@ -907,6 +1471,7 @@ private final class WindowOverlaySession {
     lastFrameRect = newAppKitRect
     frameWindow.setFrame(newAppKitRect, display: true)
     updatePillFrame(for: newAppKitRect)
+    updateHandoffFrame(for: newAppKitRect)
   }
 
   func updatePillText(appName: String? = nil, note: String?) {
@@ -917,8 +1482,7 @@ private final class WindowOverlaySession {
   }
 
   private func updatePillFrame(for windowRect: NSRect) {
-    // Never let the clickable pill overflow past a narrow window (e.g. basic Calculator).
-    let available = max(140, windowRect.width - 16)
+    let available = max(44, windowRect.width - 16)
     let maxW = min(available, 540)
     let size = pillView.preferredSize(maxWidth: maxW)
     let clampedW = min(size.width, available)
@@ -930,16 +1494,33 @@ private final class WindowOverlaySession {
     }
   }
 
+  private func updateHandoffFrame(for windowRect: NSRect) {
+    let available = max(180, windowRect.width - 24)
+    let maxW = min(available, 540)
+    let size = handoffView.preferredSize(maxWidth: maxW)
+    let clampedW = min(size.width, available)
+    let x = round(windowRect.midX - clampedW / 2)
+    let y = round(windowRect.maxY - size.height - 16)
+    let target = NSRect(x: x, y: y, width: clampedW, height: size.height)
+    if rectsDiffer(handoffWindow.frame, target) {
+      handoffWindow.setFrame(target, display: true)
+    }
+  }
+
   func close() {
+    compactWorkItem?.cancel()
+    compactWorkItem = nil
     frameView.cancelTimers()
+    handoffWindow.orderOut(nil)
     pillWindow.orderOut(nil)
     frameWindow.orderOut(nil)
+    handoffWindow.close()
     pillWindow.close()
     frameWindow.close()
   }
 }
 
-// MARK: - Overlay Controller & 350ms Bounds-Sync Timer
+// MARK: - Overlay Controller & 120ms Bounds-Sync Timer
 
 @MainActor
 private final class OverlayController {
@@ -959,15 +1540,27 @@ private final class OverlayController {
     case "note":
       guard let windowId = cmd.windowId, let session = sessions[windowId] else { return }
       session.updatePillText(note: cmd.note)
+    case "state":
+      guard let windowId = cmd.windowId, let session = sessions[windowId], let st = cmd.state else {
+        return
+      }
+      session.setState(st)
+    case "handoff":
+      guard let windowId = cmd.windowId, let session = sessions[windowId] else { return }
+      session.setHandoff(open: cmd.open ?? true, message: cmd.message)
     case "cursor":
       guard let windowId = cmd.windowId, let session = sessions[windowId] else { return }
+      session.markActiveActivity()
       session.frameView.updateCursor(
         x: cmd.x,
         y: cmd.y,
         toX: cmd.toX,
         toY: cmd.toY,
         action: cmd.action,
-        label: cmd.label
+        label: cmd.label,
+        dir: cmd.dir,
+        live: cmd.live ?? false,
+        durationMs: cmd.durationMs
       )
     case "detach":
       guard let windowId = cmd.windowId else { return }
@@ -983,6 +1576,7 @@ private final class OverlayController {
     if let existing = sessions[windowId] {
       if let threadId { existing.threadId = threadId }
       existing.updatePillText(appName: appName, note: note)
+      existing.markActiveActivity()
       return
     }
     guard let snap = queryWindowSnapshot(windowId) else { return }
@@ -1017,12 +1611,12 @@ private final class OverlayController {
 
   private func ensureSyncTimer() {
     guard syncTimer == nil else { return }
-    let timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+    let timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.syncBounds()
       }
     }
-    timer.tolerance = 0.05
+    timer.tolerance = 0.03
     syncTimer = timer
   }
 

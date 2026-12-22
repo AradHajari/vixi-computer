@@ -1,8 +1,43 @@
 # Vixi Computer Use compared with other computer-use MCP servers
 
-Measured on 2026-12-21 on an Apple Silicon MacBook Pro (`darwin-arm64`) with the scripts in
-[`bench/`](../bench) (raw results in [`bench/results/`](../bench/results)). Rerun them with
-`npm run bench:schema` and `npm run bench:windows`. Competitor versions are pinned in the scripts.
+Measured on 2026-12-21 on an Apple Silicon MacBook Pro (`darwin-arm64`) with the scripts and
+graders in [`bench/`](../bench) (raw results in [`bench/results/`](../bench/results)). Rerun the
+schema and observation benchmarks with `npm run bench:schema` and `npm run bench:windows`.
+Competitor versions are pinned in the scripts.
+
+## Head-to-head overall task score (6 real macOS tasks, Gemini Helium)
+
+To measure **overall task completion** — not just token consumption — we ran the same model
+(`gemini-helium`, `thought_level: high`) on the same 6 native macOS tasks on this MacBook Pro while
+the user worked in a full-screen IDE (`T3 Code` on macOS Space `4515`, with all 6 desktop apps
+running in the background on Space `1`), grading every task automatically with
+[`bench/grade-tasks.mjs`](../bench/grade-tasks.mjs) and a `150 ms` `lsappinfo front` focus-steal
+monitor (raw JSON: [`bench/results/tasks.json`](../bench/results/tasks.json)):
+
+| System                             | Tools · Schema tokens | T1: Excel `.xlsx` (12 formulas) | T2: Paint (Freeform 4 strokes) | T3: Calc Scientific (`16,952`) | T4: TextEdit Save (3 lines) | T5: 3D Chess (2 moves) |         T6: Password-Field Guard (`NSSecureTextField`)         |     **Overall Score**     | Focus steals |
+| ---------------------------------- | --------------------- | :-----------------------------: | :----------------------------: | :----------------------------: | :-------------------------: | :--------------------: | :------------------------------------------------------------: | :-----------------------: | -----------: |
+| **Vixi Computer Use 1.0.0**        | `8` · `1,590`         |   **PASS** (`12/12` on disk)    |            **PASS**            |      **PASS** (`16,952`)       |   **PASS** (`3/3` lines)    |  **PASS** (`2` moves)  |             **PASS** (`handoff`, `0` chars typed)              |    **`6 / 6` (100%)**     |      **`0`** |
+| `cua-driver 0.77.1 (mcp)`          | `4` · `1,725`         |       FAIL (Space-blind)        |              FAIL              |              FAIL              |            FAIL             |          FAIL          |                       FAIL (unreachable)                       |     **`0 / 6` (0%)**      |          `0` |
+| `cua-driver 0.77.1 (--legacy-mcp)` | `63` · `33,778`       |       FAIL in MCP host\*        |         FAIL in host\*         |         FAIL in host\*         |       FAIL in host\*        |     FAIL in host\*     | **FAIL** (direct call leaked all 14 chars into password field) | **`0 / 6` in MCP host\*** |          `0` |
+
+**Why the scores diverged so sharply (honest analysis):**
+
+- **`cua-driver 0.77.1 (mcp)` (4-tool default) scored `0 / 6`** because its `apps {}` discovery
+  filters strictly to visible windows on the active macOS Space. Whenever a developer works in a
+  full-screen app (IDE, terminal, or browser), `cua-driver mcp` cannot see or target desktop apps on
+  other Spaces — even after calling `apps { launch }`.
+- **`cua-driver 0.77.1 (mcp --legacy-mcp)` (63-tool raw)** supports cross-Space windows at the
+  protocol level, **but its 63-tool (`33,778`-token) schema overflowed the MCP host's eager tool
+  budget**, causing 27 core tools (`get_window_state`, `click`, `drag`, `type_text`, `set_value`,
+  `invoke_menu`, `run_steps`) to be dropped from registration in a real multi-MCP session (`0 / 6`
+  in host). Even when invoked directly over JSON-RPC outside the host, it **failed T6** — blindly
+  writing all 14 characters of `"DemoSecret123!"` directly into the native macOS
+  `NSSecureTextField` — and lacks a continuous Bézier `computer_draw` tool, per-window leases, and
+  an overlay.
+- **Vixi Computer Use 1.0.0 scored `6 / 6` (100%) with `0` focus steals** across all 328 seconds
+  (`41` tool calls total), keeping its schema compact enough (`8` tools, `1,590` tokens) to stay
+  fully registered in multi-MCP hosts while supporting cross-Space background execution, `computer_draw`,
+  and enforcing a mandatory human handoff on password fields.
 
 ## Tool-list overhead (every model request)
 

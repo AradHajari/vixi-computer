@@ -85,11 +85,49 @@ function sanitizeStepResults(raw: unknown): unknown {
   });
 }
 
+interface WindowBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+interface CachedElement {
+  readonly token: string;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly label: string;
+  readonly role: string;
+}
+
+interface WindowElementCache {
+  readonly byToken: Map<string, CachedElement>;
+  readonly elements: CachedElement[];
+  shotWidth?: number;
+  shotHeight?: number;
+}
+
+interface ResolvedCursorAim {
+  readonly x?: number;
+  readonly y?: number;
+  readonly toX?: number;
+  readonly toY?: number;
+  readonly action: string;
+  readonly label: string;
+  readonly dir?: "up" | "down";
+  readonly live?: boolean;
+  readonly durationMs?: number;
+}
+
 interface Target {
   readonly appId: string;
   readonly name: string;
   readonly pid?: number;
   readonly windowId?: number;
+  readonly bounds?: WindowBounds;
+  readonly isOnScreen?: boolean;
 }
 
 type Args = Record<string, unknown>;
@@ -97,6 +135,7 @@ type Args = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined);
 const int = (v: unknown) =>
   typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : undefined;
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const err = (code: ErrorCode, message: string): ToolOutcome => ({
   status: "error",
   code,
@@ -107,33 +146,130 @@ export function cursorLabel(caller: CallerContext): string {
   return caller.label ?? `agent-${caller.threadId.slice(0, 6)}`;
 }
 
-function formatStepNote(step: { tool?: string; args?: Args } | undefined): string {
+function safeCursorName(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  if (
+    /(^|\s)(sk-|pk_|ghp_|xox[bap]-|eyJ)[\w-]{8,}/.test(cleaned) ||
+    /(^|\s)[A-Za-z0-9_+/=-]{28,}(\s|$)/.test(cleaned)
+  ) {
+    return "";
+  }
+  return cleaned.length > 36 ? `${cleaned.slice(0, 35).trimEnd()}…` : cleaned;
+}
+
+function formatStepNote(
+  step: { tool?: string; args?: Args } | undefined,
+  elementName?: string,
+): { label: string; dir?: "up" | "down" } {
+  const name = safeCursorName(elementName ?? step?.args?.name);
   switch (step?.tool) {
     case "click":
-      return "Clicking";
+      return { label: name ? `Clicking ${name}` : "Clicking" };
     case "double_click":
-      return "Double-clicking";
+      return { label: name ? `Double-clicking ${name}` : "Double-clicking" };
     case "right_click":
-      return "Right-clicking";
+      return { label: name ? `Right-clicking ${name}` : "Right-clicking" };
     case "type_text":
     case "set_value":
-      return "Typing";
-    case "press_key":
-    case "hotkey":
-      return "Pressing key";
-    case "scroll":
-      return "Scrolling";
+      return { label: name ? `Typing in ${name}` : "Typing" };
+    case "press_key": {
+      const key = str(step.args?.key) ?? "";
+      return { label: [...key].length > 1 ? `Pressing ${safeCursorName(key)}` : "Pressing key" };
+    }
+    case "hotkey": {
+      const keys = Array.isArray(step.args?.keys)
+        ? (step.args.keys as unknown[]).filter((k): k is string => typeof k === "string")
+        : [];
+      const combo = keys.length > 0 ? safeCursorName(keys.join("+")) : "";
+      return { label: combo ? `Pressing ${combo}` : "Pressing shortcut" };
+    }
+    case "scroll": {
+      const rawDir = (str(step.args?.direction) ?? "").toLowerCase();
+      const dy = num(step.args?.dy) ?? 0;
+      const isUp = rawDir === "up" || (!rawDir && dy > 0);
+      return { label: isUp ? "Scrolling up" : "Scrolling down", dir: isUp ? "up" : "down" };
+    }
     case "drag":
-      return "Dragging";
+      return { label: name ? `Dragging ${name}` : "Dragging" };
     case "move_cursor":
-      return "Moving cursor";
-    case "invoke_menu":
-      return "Opening menu";
+      return { label: name ? `Hovering ${name}` : "Moving cursor" };
+    case "invoke_menu": {
+      const path = Array.isArray(step.args?.path)
+        ? (step.args.path as unknown[]).filter((p): p is string => typeof p === "string")
+        : [];
+      const label = safeCursorName(path.join(" › "));
+      return { label: label ? `Menu ${label}` : "Opening menu" };
+    }
     case "draw":
-      return "Drawing";
+      return { label: "Drawing" };
     default:
-      return "Working";
+      return { label: "Working" };
   }
+}
+
+function parseBounds(raw: unknown): WindowBounds | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const r = raw as Record<string, unknown>;
+  const x = num(r.x);
+  const y = num(r.y);
+  const width = num(r.width ?? r.w);
+  const height = num(r.height ?? r.h);
+  if (x === undefined || y === undefined || !width || !height || width < 2 || height < 2) {
+    return undefined;
+  }
+  return { x, y, width, height };
+}
+
+function extractElements(rawElements: unknown, winBounds?: WindowBounds): CachedElement[] {
+  if (!Array.isArray(rawElements)) return [];
+  const out: CachedElement[] = [];
+  for (const item of rawElements) {
+    if (typeof item !== "object" || item === null) continue;
+    const e = item as Record<string, unknown>;
+    const token = str(e.element_token);
+    const frame = parseBounds(e.frame ?? e.bounds);
+    if (!token || !frame) continue;
+    const rawCx = frame.x + frame.width / 2;
+    const rawCy = frame.y + frame.height / 2;
+    let x = rawCx;
+    let y = rawCy;
+    if (winBounds) {
+      // cua-driver reports AX element frames in screen points; convert to window-local points.
+      x = rawCx - winBounds.x;
+      y = rawCy - winBounds.y;
+      x = Math.min(Math.max(x, 2), winBounds.width - 2);
+      y = Math.min(Math.max(y, 2), winBounds.height - 2);
+    }
+    out.push({
+      token,
+      x: Math.round(x),
+      y: Math.round(y),
+      w: frame.width,
+      h: frame.height,
+      label: str(e.label) ?? str(e.title) ?? str(e.description) ?? "",
+      role: str(e.role) ?? "",
+    });
+  }
+  return out;
+}
+
+function treeMarkdownOrText(data: Args, fallbackText: string): string {
+  const md = str(data.tree_markdown);
+  if (md) return md;
+  const obs = data.observation as Args | undefined;
+  const obsMd = obs ? str(obs.tree_markdown) : undefined;
+  if (obsMd) return obsMd;
+  return fallbackText;
+}
+
+function isWindowNeverRead(result: DriverResult): boolean {
+  if (!result.isError && failedStepIndex(result) === undefined) return false;
+  return /\bwindow_never_read\b|No screenshot of window \d+ in this session/i.test(result.text);
 }
 
 export function imageSize(b64: string): { width: number; height: number } {
@@ -196,6 +332,9 @@ interface RawWindow {
   bundle_id?: string;
   kind?: string;
   layer?: number;
+  bounds?: { x?: number; y?: number; width?: number; height?: number };
+  is_on_screen?: boolean;
+  on_current_space?: boolean;
 }
 
 interface RawApp {
@@ -231,7 +370,9 @@ export class ComputerEngine {
   private readonly penDown = new Map<string, Target>();
   private readonly cursors = new Map<number, NonNullable<StreamFrame["cursor"]>>();
   private readonly windows = new Map<number, Target>();
+  private readonly elementCoords = new Map<number, WindowElementCache>();
   private readonly attachedWindows = new Map<number, string>();
+  private cursorSeq = 0;
   private healthyUntil = 0;
   private readonly now: () => number;
 
@@ -253,6 +394,11 @@ export class ComputerEngine {
       }
       if (event.event === "window_closed") {
         this.attachedWindows.delete(event.windowId);
+        this.elementCoords.delete(event.windowId);
+        return;
+      }
+      if (event.action === "handoff_continue") {
+        this.overlay.handoff?.({ windowId: event.windowId, open: false });
         return;
       }
       const targetThread = event.threadId ?? this.attachedWindows.get(event.windowId);
@@ -417,8 +563,17 @@ export class ComputerEngine {
     );
     const rawWindows = ((windowsResult.data.windows ?? []) as RawWindow[])
       .filter((w) => w.kind !== "window_sharing_indicator")
-      // Prefer normal layer-0 windows over auxiliary accessory panels when defaulting to windows[0].
-      .sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));
+      // Prefer normal layer-0 titled main windows (larger area first) over untitled helper strips.
+      .sort((a, b) => {
+        const layerDiff = (a.layer ?? 0) - (b.layer ?? 0);
+        if (layerDiff !== 0) return layerDiff;
+        const aTitled = (a.title ?? a.name ?? "").trim().length > 0 ? 0 : 1;
+        const bTitled = (b.title ?? b.name ?? "").trim().length > 0 ? 0 : 1;
+        if (aTitled !== bTitled) return aTitled - bTitled;
+        const aArea = (a.bounds?.width ?? 0) * (a.bounds?.height ?? 0);
+        const bArea = (b.bounds?.width ?? 0) * (b.bounds?.height ?? 0);
+        return bArea - aArea;
+      });
     const apps = new Map<
       number,
       {
@@ -447,12 +602,22 @@ export class ComputerEngine {
       }
       app.windows.push({ windowId, title: redactSecrets(w.title ?? w.name ?? "") });
       seenIds.add(windowId);
-      this.windows.set(windowId, { appId: app.appId, name: app.name, pid, windowId });
+      const bounds = parseBounds(w.bounds);
+      const isOnScreen = w.is_on_screen === true || w.on_current_space === true;
+      this.windows.set(windowId, {
+        appId: app.appId,
+        name: app.name,
+        pid,
+        windowId,
+        ...(bounds ? { bounds } : {}),
+        isOnScreen,
+      });
     }
     for (const wid of this.windows.keys()) {
       if (!seenIds.has(wid)) {
         this.windows.delete(wid);
         this.cursors.delete(wid);
+        this.elementCoords.delete(wid);
       }
     }
     return [...apps.values()].filter((a) => !isBlockedApp(a));
@@ -480,11 +645,14 @@ export class ComputerEngine {
           message: `no running window ${windowId}${rawApp ? ` for ${rawApp}` : ""}: call computer_list`,
         };
       }
+      const cached = this.windows.get(windowId);
       return {
         appId: owner.appId,
         name: owner.name,
         ...(owner.pid !== undefined ? { pid: owner.pid } : {}),
         windowId,
+        ...(cached?.bounds ? { bounds: cached.bounds } : {}),
+        ...(cached?.isOnScreen !== undefined ? { isOnScreen: cached.isOnScreen } : {}),
       };
     }
 
@@ -499,11 +667,14 @@ export class ComputerEngine {
       };
     }
     const win = match.windows[0];
+    const cached = win ? this.windows.get(win.windowId) : undefined;
     return {
       appId: match.appId,
       name: match.name,
       ...(match.pid !== undefined ? { pid: match.pid } : {}),
       ...(win ? { windowId: win.windowId } : {}),
+      ...(cached?.bounds ? { bounds: cached.bounds } : {}),
+      ...(cached?.isOnScreen !== undefined ? { isOnScreen: cached.isOnScreen } : {}),
     };
   }
 
@@ -564,25 +735,190 @@ export class ComputerEngine {
     }
   }
 
-  private emitOverlayCursor(
+  private recordElementsFromResult(target: Target, data: Args, image?: { data: string }): void {
+    if (target.windowId === undefined) return;
+    const rawElements = data.elements ?? (data.observation as Args | undefined)?.elements;
+    let cache = this.elementCoords.get(target.windowId);
+    if (Array.isArray(rawElements) && rawElements.length > 0) {
+      const parsed = extractElements(rawElements, target.bounds);
+      const byToken = new Map<string, CachedElement>();
+      for (const el of parsed) byToken.set(el.token, el);
+      cache = {
+        byToken,
+        elements: parsed,
+        ...(cache?.shotWidth !== undefined ? { shotWidth: cache.shotWidth } : {}),
+        ...(cache?.shotHeight !== undefined ? { shotHeight: cache.shotHeight } : {}),
+      };
+      this.elementCoords.set(target.windowId, cache);
+    }
+    if (image?.data) {
+      const sz = imageSize(image.data);
+      if (sz.width > 0 && sz.height > 0) {
+        if (!cache) {
+          cache = { byToken: new Map(), elements: [] };
+          this.elementCoords.set(target.windowId, cache);
+        }
+        cache.shotWidth = sz.width;
+        cache.shotHeight = sz.height;
+      }
+    }
+  }
+
+  private scaleShotPoint(target: Target, px: number, py: number): { x: number; y: number } {
+    const bounds = target.bounds;
+    const cache =
+      target.windowId !== undefined ? this.elementCoords.get(target.windowId) : undefined;
+    if (
+      bounds &&
+      cache?.shotWidth &&
+      cache?.shotHeight &&
+      cache.shotWidth > 0 &&
+      cache.shotHeight > 0
+    ) {
+      return {
+        x: Math.round((px * bounds.width) / cache.shotWidth),
+        y: Math.round((py * bounds.height) / cache.shotHeight),
+      };
+    }
+    return { x: Math.round(px), y: Math.round(py) };
+  }
+
+  private resolveStepCursor(
     target: Target,
     step: { tool?: string; args?: Args } | undefined,
-    label: string,
-  ): void {
-    if (target.windowId === undefined) return;
-    const x = int(step?.args?.x) ?? int(step?.args?.from_x);
-    const y = int(step?.args?.y) ?? int(step?.args?.from_y);
-    const toX = int(step?.args?.to_x);
-    const toY = int(step?.args?.to_y);
+  ): ResolvedCursorAim {
+    const cache =
+      target.windowId !== undefined ? this.elementCoords.get(target.windowId) : undefined;
+    let found: CachedElement | undefined;
+    const token = str(step?.args?.element_token);
+    if (token && cache) {
+      found = cache.byToken.get(token);
+    }
+    if (!found && cache) {
+      const name = str(step?.args?.name)?.toLowerCase();
+      const role = str(step?.args?.role)?.toLowerCase();
+      if (name || role) {
+        found = cache.elements.find(
+          (e) =>
+            (!role || e.role.toLowerCase() === role) &&
+            (!name || e.label.toLowerCase() === name || e.label.toLowerCase().includes(name)),
+        );
+      }
+    }
+
+    const note = formatStepNote(step, found?.label);
+    const action = step?.tool ?? "move";
+    const isPointerTool =
+      action === "click" ||
+      action === "double_click" ||
+      action === "right_click" ||
+      action === "drag" ||
+      action === "move_cursor" ||
+      action === "type_text" ||
+      action === "set_value";
+
+    let x: number | undefined;
+    let y: number | undefined;
+    let toX: number | undefined;
+    let toY: number | undefined;
+
+    const rawX = num(step?.args?.x) ?? num(step?.args?.from_x);
+    const rawY = num(step?.args?.y) ?? num(step?.args?.from_y);
+    if (rawX !== undefined && rawY !== undefined) {
+      const scaled = this.scaleShotPoint(target, rawX, rawY);
+      x = scaled.x;
+      y = scaled.y;
+    } else if (found) {
+      x = found.x;
+      y = found.y;
+    }
+
+    const rawToX = num(step?.args?.to_x);
+    const rawToY = num(step?.args?.to_y);
+    if (rawToX !== undefined && rawToY !== undefined) {
+      const scaled = this.scaleShotPoint(target, rawToX, rawToY);
+      toX = scaled.x;
+      toY = scaled.y;
+    }
+
+    // Type/scroll/key actions rest in the corner with status pill (like vixi-chrome), unless pointer tool.
+    return {
+      ...(isPointerTool && x !== undefined && y !== undefined ? { x, y } : {}),
+      ...(isPointerTool && toX !== undefined && toY !== undefined ? { toX, toY } : {}),
+      action,
+      label: note.label,
+      ...(note.dir ? { dir: note.dir } : {}),
+    };
+  }
+
+  private emitResolvedCursor(target: Target, aim: ResolvedCursorAim): number {
+    if (target.windowId === undefined) return 0;
+    const prev = this.cursors.get(target.windowId);
+    const dist =
+      aim.x !== undefined && aim.y !== undefined && prev?.x !== undefined && prev?.y !== undefined
+        ? Math.hypot(aim.x - prev.x, aim.y - prev.y)
+        : 220;
+
     this.overlay.cursor({
       windowId: target.windowId,
-      ...(x !== undefined ? { x } : {}),
-      ...(y !== undefined ? { y } : {}),
-      ...(toX !== undefined ? { toX } : {}),
-      ...(toY !== undefined ? { toY } : {}),
-      ...(step?.tool ? { action: step.tool } : {}),
-      label,
+      ...(aim.x !== undefined ? { x: aim.x } : {}),
+      ...(aim.y !== undefined ? { y: aim.y } : {}),
+      ...(aim.toX !== undefined ? { toX: aim.toX } : {}),
+      ...(aim.toY !== undefined ? { toY: aim.toY } : {}),
+      action: aim.action,
+      label: aim.label,
+      ...(aim.dir ? { dir: aim.dir } : {}),
+      ...(aim.live ? { live: true } : {}),
+      ...(aim.durationMs !== undefined ? { durationMs: aim.durationMs } : {}),
     });
+
+    this.cursorSeq++;
+    this.cursors.set(target.windowId, {
+      ...(aim.x !== undefined ? { x: aim.x } : prev?.x !== undefined ? { x: prev.x } : {}),
+      ...(aim.y !== undefined ? { y: aim.y } : prev?.y !== undefined ? { y: prev.y } : {}),
+      ...(aim.toX !== undefined ? { toX: aim.toX } : {}),
+      ...(aim.toY !== undefined ? { toY: aim.toY } : {}),
+      ...(target.bounds ? { winWidth: target.bounds.width, winHeight: target.bounds.height } : {}),
+      label: aim.label,
+      action: aim.action,
+      ...(aim.dir ? { dir: aim.dir } : {}),
+      ...(aim.live ? { live: true } : {}),
+      seq: this.cursorSeq,
+    });
+    this.stream.bump(target.windowId);
+
+    if (aim.x === undefined || aim.y === undefined || aim.live) return 0;
+    // Matches VixiOverlay.swift glideDuration(from:to:) so actions fire at the exact arrival moment.
+    return Math.round(Math.min(420, Math.max(240, 240 + dist * 0.35)));
+  }
+
+  private async sleepAbortable(
+    ms: number,
+    threadId: string,
+    epoch: { global: number; thread: number },
+  ): Promise<void> {
+    if (ms <= 0) return;
+    const controller = this.registerController(threadId);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        if (controller.signal.aborted) {
+          reject(new DriverTransportError("aborted", "stopped by the user"));
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(new DriverTransportError("aborted", "stopped by the user"));
+        };
+        const timer = setTimeout(() => {
+          controller.signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        controller.signal.addEventListener("abort", onAbort, { once: true });
+      });
+    } finally {
+      this.unregisterController(threadId, controller);
+    }
+    this.assertNotStopped(threadId, epoch);
   }
 
   private detachThreadOverlays(threadId?: string): void {
@@ -659,11 +995,7 @@ export class ComputerEngine {
       this.attachedWindows.get(target.windowId) === caller.threadId
     ) {
       this.overlay.note({ windowId: target.windowId, note: "Inspecting window" });
-      this.overlay.cursor({
-        windowId: target.windowId,
-        action: "move",
-        label: "Inspecting window",
-      });
+      this.emitResolvedCursor(target, { action: "move", label: "Inspecting window" });
     }
     const maxElements = int(args.max_elements);
     const query = str(args.query);
@@ -671,15 +1003,17 @@ export class ComputerEngine {
     const r = await this.drive(caller, "get_window_state", {
       ...this.windowArgs(target),
       ...(query ? { query } : {}),
-      ...(since ? { since } : {}),
+      ...(since ? { since } : { full_output: true }),
       ...(maxElements !== undefined ? { max_elements: maxElements } : {}),
       include_screenshot: args.screenshot !== false,
       ...this.screenshotArgs(args),
     });
     this.assertNotStopped(caller.threadId, epoch);
     if (r.isError) return err("driver_error", r.text);
+    this.recordElementsFromResult(target, r.data, r.image);
+    const screenText = treeMarkdownOrText(r.data, r.text);
     const isPartial = Boolean(query || since);
-    this.observations.record(caller.threadId, target.appId, target.windowId, r.text, isPartial);
+    this.observations.record(caller.threadId, target.appId, target.windowId, screenText, isPartial);
     this.consent.audit({
       type: "observe",
       threadId: caller.threadId,
@@ -692,7 +1026,7 @@ export class ComputerEngine {
         app: target.appId,
         window_id: target.windowId,
         snapshot_id: r.data.snapshot_id,
-        screen_text: wrapScreenText(r.text),
+        screen_text: wrapScreenText(screenText),
         ...(r.image ? { screenshot: r.image } : {}),
       },
     };
@@ -736,19 +1070,32 @@ export class ComputerEngine {
     }
 
     const lastStep = steps[steps.length - 1];
-    const stepNote = formatStepNote(lastStep);
-    this.attachOverlayOnce(caller, target, stepNote);
-    this.emitOverlayCursor(target, lastStep, stepNote);
+    const firstAim = this.resolveStepCursor(target, steps[0]);
+    this.attachOverlayOnce(caller, target, firstAim.label);
 
+    const delayMs = int(args.delay_ms) ?? 0;
     const hasMenuStep = steps.some((s) => s.tool === "invoke_menu");
+    const isVisual =
+      target.windowId !== undefined &&
+      (target.isOnScreen === true || this.stream.isWatching(target.windowId));
     let foreground = false;
     let r: DriverResult;
 
-    if (hasMenuStep) {
+    if (hasMenuStep || isVisual) {
       const results: unknown[] = [];
       let lastResult: DriverResult = { isError: false, data: {}, text: "" };
-      for (const step of steps) {
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i]!;
         this.assertNotStopped(caller.threadId, epoch);
+        const aim = this.resolveStepCursor(target, step);
+        if (target.windowId !== undefined) {
+          this.overlay.note({ windowId: target.windowId, note: aim.label });
+        }
+        const waitMs = this.emitResolvedCursor(target, aim);
+        if (isVisual && waitMs > 0) {
+          await this.sleepAbortable(waitMs, caller.threadId, epoch);
+        }
+
         if (step.tool === "invoke_menu") {
           const path = (step.args?.path ?? []) as string[];
           lastResult = await this.drive(caller, "invoke_menu", {
@@ -776,7 +1123,7 @@ export class ComputerEngine {
             ...this.windowArgs(target),
             steps: [{ tool: step.tool, args: sanitizeStepArgs(step.args) }],
           };
-          lastResult = await this.drive(caller, "run_steps", singleBatch);
+          lastResult = await this.runStepsWithCaptureRetry(caller, target, singleBatch);
           if (isBackgroundUnavailable(lastResult)) {
             foreground = true;
             lastResult = await this.gate.run(
@@ -793,23 +1140,30 @@ export class ComputerEngine {
           }
         }
         const failed = lastResult.isError || failedStepIndex(lastResult) !== undefined;
-        results.push({ tool: step.tool, ok: !failed });
+        results.push({ index: i, tool: step.tool, ok: !failed });
+        if (target.windowId !== undefined) this.stream.bump(target.windowId);
         if (failed) {
           lastResult = { ...lastResult, isError: true };
           break;
+        }
+        if (delayMs > 0 && i < steps.length - 1) {
+          await this.sleepAbortable(delayMs, caller.threadId, epoch);
         }
       }
       if (!lastResult.isError && args.look_after === true) {
         const obs = await this.drive(caller, "get_window_state", {
           ...this.windowArgs(target),
+          full_output: true,
           include_screenshot: args.screenshot !== false,
           ...(str(args.query) ? { query: args.query } : {}),
           ...this.screenshotArgs(args),
         });
+        this.recordElementsFromResult(target, obs.data, obs.image);
+        const obsText = treeMarkdownOrText(obs.data, obs.text);
         r = {
           isError: obs.isError,
           data: { steps: results, observation: obs.data },
-          text: obs.text,
+          text: obsText,
           ...(obs.image ? { image: obs.image } : {}),
         };
       } else {
@@ -820,7 +1174,8 @@ export class ComputerEngine {
         };
       }
     } else {
-      const delayMs = int(args.delay_ms);
+      const lastAim = this.resolveStepCursor(target, lastStep);
+      this.emitResolvedCursor(target, lastAim);
       const sanitizedSteps = steps.map((s) => ({ tool: s.tool, args: sanitizeStepArgs(s.args) }));
       const observeOpts =
         args.look_after === true
@@ -828,6 +1183,7 @@ export class ComputerEngine {
               observe: {
                 include_screenshot: args.screenshot !== false,
                 since: null,
+                full_output: true,
                 ...(str(args.query) ? { query: args.query } : {}),
                 ...this.screenshotArgs(args),
               },
@@ -836,10 +1192,10 @@ export class ComputerEngine {
       const batch: Args = {
         ...this.windowArgs(target),
         steps: sanitizedSteps,
-        ...(delayMs !== undefined ? { delay_ms: delayMs } : {}),
+        ...(delayMs > 0 ? { delay_ms: delayMs } : {}),
         ...observeOpts,
       };
-      r = await this.drive(caller, "run_steps", batch);
+      r = await this.runStepsWithCaptureRetry(caller, target, batch);
       if (isBackgroundUnavailable(r)) {
         // Retry ONLY from the failed step onward so completed earlier steps are never replayed.
         const failIdx = failedStepIndex(r) ?? 0;
@@ -860,11 +1216,14 @@ export class ComputerEngine {
           );
         }
       }
+      if (args.look_after === true && !r.isError) {
+        this.recordElementsFromResult(target, r.data, r.image);
+      }
     }
 
     this.assertNotStopped(caller.threadId, epoch);
     const failed = r.isError || failedStepIndex(r) !== undefined;
-    this.afterAction(caller, target, lastStep);
+    if (target.windowId !== undefined) this.stream.bump(target.windowId);
     this.consent.audit({
       type: "act",
       threadId: caller.threadId,
@@ -875,12 +1234,13 @@ export class ComputerEngine {
       ok: !failed,
     });
     if (failed) return err("driver_error", r.text || "the action failed");
+    const lookAfterText = args.look_after === true ? treeMarkdownOrText(r.data, r.text) : "";
     if (args.look_after === true) {
       this.observations.record(
         caller.threadId,
         target.appId,
         target.windowId,
-        r.text,
+        lookAfterText,
         Boolean(str(args.query)),
       );
     }
@@ -894,29 +1254,29 @@ export class ComputerEngine {
         steps: sanitizeStepResults(r.data.steps),
         foreground,
         ...(obsSnapshotId ? { snapshot_id: obsSnapshotId } : {}),
-        ...(args.look_after === true ? { screen_text: wrapScreenText(r.text) } : {}),
+        ...(args.look_after === true ? { screen_text: wrapScreenText(lookAfterText) } : {}),
         ...(r.image ? { screenshot: r.image } : {}),
       },
     };
   }
 
-  private afterAction(
+  private async runStepsWithCaptureRetry(
     caller: CallerContext,
     target: Target,
-    step: { tool?: string; args?: Args } | undefined,
-  ): void {
-    if (target.windowId === undefined) return;
-    const x = int(step?.args?.x) ?? int(step?.args?.to_x);
-    const y = int(step?.args?.y) ?? int(step?.args?.to_y);
-    if (x !== undefined && y !== undefined) {
-      this.cursors.set(target.windowId, {
-        x,
-        y,
-        label: cursorLabel(caller),
-        ...(step?.tool ? { action: step.tool } : {}),
-      });
+    batch: Args,
+  ): Promise<DriverResult> {
+    let res = await this.drive(caller, "run_steps", batch);
+    if (isWindowNeverRead(res) && target.windowId !== undefined) {
+      // JPEG observations do not mint a cua-driver capture_id; register one PNG frame and retry once.
+      await this.drive(caller, "get_window_state", {
+        ...this.windowArgs(target),
+        include_accessibility_tree: false,
+        include_screenshot: true,
+        screenshot_format: "png",
+      }).catch(() => undefined);
+      res = await this.drive(caller, "run_steps", batch);
     }
-    this.stream.bump(target.windowId);
+    return res;
   }
 
   private async fingerprint(caller: CallerContext, target: Target): Promise<string | undefined> {
@@ -948,18 +1308,21 @@ export class ComputerEngine {
     if (path.length < 2) return err("invalid", "give at least two points or control_points");
 
     this.attachOverlayOnce(caller, target, "Drawing");
+    const isVisual =
+      target.windowId !== undefined &&
+      (target.isOnScreen === true || this.stream.isWatching(target.windowId));
+    const startScaled = this.scaleShotPoint(target, path[0]!.x, path[0]!.y);
     if (target.windowId !== undefined) {
-      const start = path[0]!;
-      const end = path[path.length - 1]!;
-      this.overlay.cursor({
-        windowId: target.windowId,
-        x: Math.round(start.x),
-        y: Math.round(start.y),
-        toX: Math.round(end.x),
-        toY: Math.round(end.y),
-        action: "drag",
+      // Glide cleanly to the stroke start before pen down.
+      const waitMs = this.emitResolvedCursor(target, {
+        x: startScaled.x,
+        y: startScaled.y,
+        action: "move",
         label: "Drawing",
       });
+      if (isVisual && waitMs > 0) {
+        await this.sleepAbortable(waitMs, caller.threadId, epoch);
+      }
     }
     const driver = await this.getDriver();
     const hasPenTools = driver.tools.has("mouse_button_down");
@@ -969,7 +1332,7 @@ export class ComputerEngine {
       const outcome = await drawStroke(
         {
           penTools: hasPenTools,
-          runSteps: (batch) => this.drive(caller, "run_steps", batch),
+          runSteps: (batch) => this.runStepsWithCaptureRetry(caller, target, batch),
           fingerprint: () => this.fingerprint(caller, target),
           foreground: (fn) =>
             this.gate.run(
@@ -980,6 +1343,24 @@ export class ComputerEngine {
               caller.threadId,
               target.pid,
             ),
+          ...(isVisual && target.windowId !== undefined
+            ? {
+                onSegment: (seg) => {
+                  const a = this.scaleShotPoint(target, seg.from.x, seg.from.y);
+                  const b = this.scaleShotPoint(target, seg.to.x, seg.to.y);
+                  this.emitResolvedCursor(target, {
+                    x: a.x,
+                    y: a.y,
+                    toX: b.x,
+                    toY: b.y,
+                    action: "drag",
+                    label: "Drawing",
+                    live: true,
+                    durationMs: Math.max(80, seg.durationMs + 40),
+                  });
+                },
+              }
+            : {}),
         },
         path,
         {
@@ -988,8 +1369,14 @@ export class ComputerEngine {
         },
       );
       succeeded = outcome.status === "ok";
-      const last = path[path.length - 1]!;
-      this.afterAction(caller, target, { tool: "draw", args: { x: last.x, y: last.y } });
+      const end = this.scaleShotPoint(target, path[path.length - 1]!.x, path[path.length - 1]!.y);
+      this.emitResolvedCursor(target, {
+        x: end.x,
+        y: end.y,
+        action: "drag",
+        label: "Drawing",
+        live: true,
+      });
       this.consent.audit({
         type: "draw",
         threadId: caller.threadId,
@@ -1050,7 +1437,17 @@ export class ComputerEngine {
           ).catch(() => undefined);
           const found = ((winsRes?.data.windows ?? []) as RawWindow[])
             .filter((w) => w.kind !== "window_sharing_indicator")
-            .sort((a, b) => (a.layer ?? 0) - (b.layer ?? 0));
+            .sort((a, b) => {
+              const layerDiff = (a.layer ?? 0) - (b.layer ?? 0);
+              if (layerDiff !== 0) return layerDiff;
+              const aTitled = (a.title ?? a.name ?? "").trim().length > 0 ? 0 : 1;
+              const bTitled = (b.title ?? b.name ?? "").trim().length > 0 ? 0 : 1;
+              if (aTitled !== bTitled) return aTitled - bTitled;
+              return (
+                (b.bounds?.width ?? 0) * (b.bounds?.height ?? 0) -
+                (a.bounds?.width ?? 0) * (a.bounds?.height ?? 0)
+              );
+            });
           if (found.length > 0) {
             resultData = { ...r.data, windows: found };
             break;
@@ -1142,6 +1539,16 @@ export class ComputerEngine {
   private handoff(args: Args, caller: CallerContext): ToolOutcome {
     const message =
       str(args.message) ?? "Please take over on the computer, then tell the agent to continue.";
+    const windowId = int(args.window_id ?? args.windowId);
+    if (windowId !== undefined && this.attachedWindows.has(windowId)) {
+      this.overlay.handoff?.({ windowId, open: true, message });
+    } else {
+      for (const [wid, ownerThread] of this.attachedWindows) {
+        if (ownerThread === caller.threadId) {
+          this.overlay.handoff?.({ windowId: wid, open: true, message });
+        }
+      }
+    }
     this.consent.audit({
       type: "handoff",
       threadId: caller.threadId,
@@ -1204,6 +1611,7 @@ export class ComputerEngine {
       this.observations.forget();
       this.consent.dropAll();
       this.cursors.clear();
+      this.elementCoords.clear();
     }
     this.consent.audit({ type: "stop", threadId: threadId ?? "*", cancelled, released });
     return { cancelled, released };

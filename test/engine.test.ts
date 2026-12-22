@@ -665,4 +665,105 @@ describe("ComputerEngine — no initial focus stealing & core behavior", () => {
       expect(title).toContain("[REDACTED]");
     }
   });
+
+  it("resolves element_token bounds to window-local cursor coordinates and animates every visible step", async () => {
+    const cursorEvents: Array<{
+      windowId: number;
+      x?: number;
+      y?: number;
+      action?: string;
+      label?: string;
+    }> = [];
+    const overlay = {
+      attach: () => undefined,
+      cursor: (p: { windowId: number; x?: number; y?: number; action?: string; label?: string }) =>
+        cursorEvents.push(p),
+      note: () => undefined,
+      handoff: () => undefined,
+      detach: () => undefined,
+      detachAll: () => undefined,
+      onAction: () => () => undefined,
+      close: () => undefined,
+    };
+
+    const { driver } = fakeDriver({
+      list_windows: () => ({
+        isError: false,
+        data: {
+          windows: [
+            {
+              window_id: 999,
+              pid: 100,
+              app_name: "Calculator",
+              title: "",
+              layer: 0,
+              bounds: { x: 400, y: 500, width: 400, height: 80 },
+              is_on_screen: true,
+            },
+            {
+              window_id: 101,
+              pid: 100,
+              app_name: "Calculator",
+              title: "Calculator",
+              layer: 0,
+              bounds: { x: 400, y: 500, width: 600, height: 400 },
+              is_on_screen: true,
+            },
+          ],
+        },
+        text: "",
+      }),
+      get_window_state: () => ({
+        isError: false,
+        data: {
+          snapshot_id: "s1",
+          tree_markdown: '- [1] AXButton "5"\n- [2] AXButton "Equals"',
+          elements: [
+            {
+              element_token: "s1:1",
+              role: "AXButton",
+              label: "5",
+              frame: { x: 500, y: 600, w: 60, h: 40 },
+            },
+            {
+              element_token: "s1:2",
+              role: "AXButton",
+              label: "Equals",
+              frame: { x: 700, y: 700, w: 60, h: 40 },
+            },
+          ],
+        },
+        text: "raw fallback",
+      }),
+    });
+
+    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
+    const engine = new ComputerEngine({ driver: async () => driver, consent, overlay });
+
+    // Window ranking must pick titled window 101 over untitled helper 999
+    const obs = await engine.call("computer_observe", { app: "Calculator" }, autoCaller);
+    expect(obs.status).toBe("ok");
+    if (obs.status === "ok") {
+      expect((obs.result as { window_id: number }).window_id).toBe(101);
+      expect((obs.result as { screen_text: string }).screen_text).toContain('AXButton "5"');
+    }
+
+    const act = await engine.call(
+      "computer_act",
+      {
+        app: "Calculator",
+        steps: [
+          { tool: "click", args: { element_token: "s1:1" } },
+          { tool: "click", args: { element_token: "s1:2" } },
+        ],
+      },
+      autoCaller,
+    );
+    expect(act.status).toBe("ok");
+    // Both steps must emit exact window-local centers: (500+30-400=130, 600+20-500=120) and (330, 220)
+    expect(cursorEvents).toEqual([
+      { windowId: 101, x: 130, y: 120, action: "click", label: "Clicking 5" },
+      { windowId: 101, x: 330, y: 220, action: "click", label: "Clicking Equals" },
+    ]);
+  });
 });

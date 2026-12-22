@@ -23,6 +23,9 @@ export interface OverlayCursorParams {
   readonly toY?: number;
   readonly action?: string;
   readonly label?: string;
+  readonly dir?: "up" | "down";
+  readonly live?: boolean;
+  readonly durationMs?: number;
 }
 
 export interface OverlayNoteParams {
@@ -30,10 +33,21 @@ export interface OverlayNoteParams {
   readonly note: string;
 }
 
+export interface OverlayStateParams {
+  readonly windowId: number;
+  readonly state: "active" | "idle" | "takeover" | "stopped";
+}
+
+export interface OverlayHandoffParams {
+  readonly windowId: number;
+  readonly open: boolean;
+  readonly message?: string;
+}
+
 export type OverlayEvent =
   | {
       readonly event: "action";
-      readonly action: "stop" | "take_control";
+      readonly action: "stop" | "take_control" | "handoff_continue";
       readonly windowId: number;
       readonly threadId?: string;
     }
@@ -49,6 +63,8 @@ export interface ComputerOverlay {
   attach(params: OverlayAttachParams): void;
   cursor(params: OverlayCursorParams): void;
   note(params: OverlayNoteParams): void;
+  state?(params: OverlayStateParams): void;
+  handoff?(params: OverlayHandoffParams): void;
   detach(windowId: number): void;
   detachAll(): void;
   onAction(listener: (event: OverlayEvent) => void): () => void;
@@ -60,6 +76,8 @@ export function noopOverlay(): ComputerOverlay {
     attach: () => undefined,
     cursor: () => undefined,
     note: () => undefined,
+    state: () => undefined,
+    handoff: () => undefined,
     detach: () => undefined,
     detachAll: () => undefined,
     onAction: () => () => undefined,
@@ -170,7 +188,9 @@ export class NativeMacOverlay implements ComputerOverlay {
           const ev = parsed as OverlayEvent;
           if (
             (ev.event === "action" &&
-              (ev.action === "stop" || ev.action === "take_control") &&
+              (ev.action === "stop" ||
+                ev.action === "take_control" ||
+                ev.action === "handoff_continue") &&
               typeof ev.windowId === "number") ||
             (ev.event === "window_closed" && typeof ev.windowId === "number")
           ) {
@@ -218,6 +238,9 @@ export class NativeMacOverlay implements ComputerOverlay {
       ...(params.toY !== undefined ? { toY: params.toY } : {}),
       ...(params.action !== undefined ? { action: params.action } : {}),
       ...(params.label !== undefined ? { label: params.label } : {}),
+      ...(params.dir !== undefined ? { dir: params.dir } : {}),
+      ...(params.live !== undefined ? { live: params.live } : {}),
+      ...(params.durationMs !== undefined ? { durationMs: params.durationMs } : {}),
     });
   }
 
@@ -226,6 +249,23 @@ export class NativeMacOverlay implements ComputerOverlay {
       op: "note",
       windowId: params.windowId,
       note: params.note,
+    });
+  }
+
+  state(params: OverlayStateParams): void {
+    this.send({
+      op: "state",
+      windowId: params.windowId,
+      state: params.state,
+    });
+  }
+
+  handoff(params: OverlayHandoffParams): void {
+    this.send({
+      op: "handoff",
+      windowId: params.windowId,
+      open: params.open,
+      ...(params.message !== undefined ? { message: params.message } : {}),
     });
   }
 
