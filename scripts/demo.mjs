@@ -2,10 +2,10 @@
 // moment it gets its task until it says it is done. The video is the VM's screen as macOS records it, uncut and at its
 // original speed; the GIF is the same video, faster.
 //
-//   node scripts/demo.mjs sheet|painting --image <tart image> --share <folder> [--out demo-out] [--model gemini-helium-high]
+//   node scripts/demo.mjs sheet|painting|housing --image <tart image> --share <folder> [--out demo-out] [--model <model>]
 //                         [--seconds 1800] [--gif 8]
 //
-// The image is set up with bench/vm/install.sh. Needs tart, the `agy` CLI and ffmpeg.
+// The image is set up with bench/vm/install.sh. Needs tart, ffmpeg and the model's CLI (`agy` or `claude`).
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -21,16 +21,22 @@ const { values: opt, positionals } = parseArgs({
     image: { type: "string" },
     share: { type: "string" },
     out: { type: "string", default: "demo-out" },
-    model: { type: "string", default: "gemini-helium-high" },
+    model: { type: "string" },
     seconds: { type: "string", default: "1800" },
     gif: { type: "string", default: "8" },
   },
 });
+/** Who works in each scene. */
+const MODELS = {
+  sheet: "gemini-helium-high",
+  painting: "gemini-helium-high",
+  housing: "claude-sonnet-5-6",
+};
 const [scene] = positionals;
-if (!/^(sheet|painting)$/.test(scene ?? "") || !opt.image || !opt.share) {
-  console.error(
-    "usage: node scripts/demo.mjs sheet|painting --image <tart image> --share <folder>",
-  );
+const model = opt.model ?? MODELS[scene];
+if (!MODELS[scene] || !opt.image || !opt.share) {
+  const scenes = Object.keys(MODELS).join("|");
+  console.error(`usage: node scripts/demo.mjs ${scenes} --image <tart image> --share <folder>`);
   process.exit(2);
 }
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -63,7 +69,7 @@ try {
   person.catch(() => undefined);
   const run = await runAgent({
     out: join(out, "run"),
-    model: opt.model,
+    model,
     seconds,
     prompt: readFileSync(join(root, `scripts/demo/${scene}.txt`), "utf8"),
     server: inside(vm, "vixi-computer mcp"),

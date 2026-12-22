@@ -321,10 +321,9 @@ function changedPart(was: string, is: string): string {
 /** A node without its role, which things in one line share. */
 function words(node: Node, { maxChars, scale }: Writing, was?: Node): string {
   const { ref, label, value, notes, frame, role } = node;
-  const at =
-    scale && frame && ref && !label && role !== "text"
-      ? `at ${Math.round((frame.x + frame.width / 2) * scale.x)},${Math.round((frame.y + frame.height / 2) * scale.y)}`
-      : "";
+  const [x, y] = frame ? [frame.x + frame.width / 2, frame.y + frame.height / 2] : [-1, -1];
+  const isPlaced = scale && ref && !label && role !== "text" && x >= 0 && y >= 0;
+  const at = isPlaced ? `at ${Math.round(x * scale.x)},${Math.round(y * scale.y)}` : "";
   const part =
     value && was?.value && value.length > 200 ? changedPart(was.value, value) : (value ?? "");
   const said = value && (role !== "text" || label !== value) ? quote(part, maxChars / 2) : "";
