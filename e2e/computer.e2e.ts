@@ -202,8 +202,11 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
   it("still reads an app that replaced itself, as some do when they start for the first time", async () => {
     canvas.kill("SIGUSR1");
     await vi.waitFor(() => expect(events().at(-1)).toBe("ready"), 10_000);
-    const { text } = await agent.call("computer_observe", { app: APP });
-    expect(text).toMatch(/textfield e\d+ "Title"/);
+    // Its new window may not be listed yet.
+    await vi.waitFor(async () => {
+      const { text } = await agent.call("computer_observe", { app: APP });
+      expect(text).toMatch(/textfield e\d+ "Title"/);
+    }, 3000);
   });
 });
 
