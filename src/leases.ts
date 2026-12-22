@@ -64,8 +64,8 @@ export class LeaseTable {
 }
 
 export class UserActiveError extends Error {
-  constructor() {
-    super("the user is using the computer; try again when they stop");
+  constructor(advice = "try again when they stop") {
+    super(`the user is using the computer; ${advice}`);
   }
 }
 
@@ -165,9 +165,10 @@ export class ForegroundGate {
       return result;
     } finally {
       const now = await this.hooks.frontmost().catch(() => undefined);
-      const moved = front && (front.pid !== now?.pid || front.windowId !== now?.windowId);
-      const ours = now?.pid === undefined || pids.has(now.pid);
-      if (!keep && moved && ours && signal.reason !== TAKEN_OVER) {
+      // The driver may have made the user's app active again and left its window behind the agent's.
+      const isBack = front?.pid === now?.pid && front?.windowId === now?.windowId;
+      const isOurs = now?.pid === undefined || pids.has(now.pid);
+      if (!keep && front && (isBack || isOurs) && signal.reason !== TAKEN_OVER) {
         await this.hooks.restore(front).catch(() => undefined);
       }
     }

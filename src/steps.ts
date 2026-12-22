@@ -20,6 +20,7 @@ import {
   type Failure,
 } from "./driver/results.ts";
 import { describeStep } from "./labels.ts";
+import { UserActiveError } from "./leases.ts";
 import { ADDRESS, contains, everyNode, isBlank } from "./outline.ts";
 import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
@@ -97,6 +98,9 @@ const named = ({ args }: Step) => (args.ref ?? args.name ?? args.role) !== undef
 
 const KEPT =
   "the keyboard did not go there: something else in the app keeps it. In a sheet that is a chart being edited: click an empty cell in the picture first";
+
+const NO_PIXELS =
+  "this app takes clicks on x and y only in front. Use a ref, keys or a menu, or try again when they stop";
 
 const IS_REF = /^e\d+$/;
 const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
@@ -521,7 +525,7 @@ export class StepRunner {
       const failure = await this.send(run, window, step, { last });
       const isKept = failure !== undefined && isElsewhere(failure);
       if (!failure || !(isKept || needsForeground(failure))) return done(failure);
-      const again = await desk.inForeground(run, window, async () => {
+      const inFront = async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
@@ -530,6 +534,11 @@ export class StepRunner {
         } finally {
           desk.overlay.interactive(true);
         }
+      };
+      const again = await desk.inForeground(run, window, inFront).catch((error: unknown) => {
+        throw error instanceof UserActiveError && byPixel(step)
+          ? new UserActiveError(NO_PIXELS)
+          : error;
       });
       return done(again, true);
     } finally {

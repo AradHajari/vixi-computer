@@ -128,11 +128,18 @@ final class Session {
     if info.onScreen {
       // Reading the whole window order costs more than reading one frame: not while the window is being dragged.
       if appeared || !moved { stack(above: info) }
-    } else if onScreen {
-      for panel in [glass, bar.panel, banner.panel] { panel.orderOut(nil) }
+      onScreen = true
+    } else {
+      hide()
     }
-    onScreen = info.onScreen
     return moved
+  }
+
+  /// Until the window is on the screen again.
+  func hide() {
+    guard onScreen else { return }
+    for panel in [glass, bar.panel, banner.panel] { panel.orderOut(nil) }
+    onScreen = false
   }
 
   func close() {

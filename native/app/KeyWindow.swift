@@ -56,5 +56,11 @@ enum KeyWindow {
     guard let window = window ?? SkyLight.topWindow(of: pid) else { return }
     SkyLight.bringForward(window: window)
     SkyLight.makeKey(window: window)
+    // An app that is in front already keeps its window where it is, and that may be behind another app's.
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    let windows: [AXUIElement] = app.value(kAXWindowsAttribute) ?? []
+    let own = windows.first { $0.windowNumber == window }
+    own.map { _ = AXUIElementPerformAction($0, kAXRaiseAction as CFString) }
   }
 }

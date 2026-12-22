@@ -677,7 +677,8 @@ describe("typing", () => {
     const outcome = await call("computer_act", { app: "Notes", steps: [type({ ref: "B1" })] });
     expect(result(outcome).foreground).toBe(true);
     const order = log.filter((entry) => /^(click|type_text|bring_to_front)$/.test(entry));
-    expect(order.slice(0, 4)).toEqual(["click", "bring_to_front", "click", "type_text"]);
+    const shown = ["click", "bring_to_front", "click", "bring_to_front"];
+    expect(order.slice(0, 5)).toEqual([...shown, "type_text"]);
   });
 
   it("clicks and types by itself where the app does not say what is in its window", async () => {

@@ -89,6 +89,12 @@ describe("an app that only takes input in front", () => {
     expect(at.restored).toEqual([]);
   });
 
+  it("raises the user's window also when their app is in front again by itself", async () => {
+    const { call, at } = user(safari, 5000, { tools: { run_steps: (args) => refused(args) } });
+    await call("computer_act", { app: "Notes", steps: [click("Save")] });
+    expect(at.restored).toEqual([safari]);
+  });
+
   it("is left alone while the user is typing", async () => {
     const { call, of } = user(safari, 100, { tools: { run_steps: (args) => refused(args) } });
     expect(await call("computer_act", { app: "Notes", steps: [click("Save")] })).toMatchObject({
@@ -194,7 +200,7 @@ describe("another window of the app the user is in", () => {
     };
     const typing = await act(true);
     expect(typing.outcome).toMatchObject({ code: "user_active" });
-    expect(typing.at.restored).toEqual([]);
+    expect(typing.at.front).toEqual(safari);
     const away = await act(false);
     expect(away.outcome.status).toBe("ok");
     expect(away.at.restored).toEqual([safari]);

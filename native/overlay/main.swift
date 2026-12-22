@@ -5,7 +5,7 @@ import AppKit
 final class Overlay: NSObject, NSApplicationDelegate {
   private static let restInterval = 0.1
   private static let trackInterval = 1.0 / 120
-  /// How long to keep following closely after a window last moved, and how long to wait for a window to appear.
+  /// How long to keep following closely after a window last moved, and how long to wait for one to appear, or to come back.
   private static let trackFor = 0.5
   private static let missingFor = 2.0
 
@@ -78,6 +78,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
         close(id)
         Event.windowClosed(id).send()
       } else {
+        session.hide()
         missing[id] = missing[id] ?? now
       }
     }
