@@ -44,7 +44,7 @@ const textOf = ({ content = [] }) =>
 const vm = "vixi-reads";
 await boot(opt.image, vm, resolve(opt.share));
 try {
-  const ready = await exec(vm, `'${SHARE}/bench/prepare.sh' reads`, 240);
+  const ready = await exec(vm, `'${SHARE}/bench/prepare.sh' reads`, 600);
   if (!ready.endsWith("ready")) throw new Error(`prepare: ${ready}`);
   const servers = {};
   for (const [id, { command }] of Object.entries(SYSTEMS)) {

@@ -25,15 +25,39 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
 
 ## See it work
 
-Both videos are at **[tavix.dev/computer](https://tavix.dev/computer)**, uncut and at their original speed, so the time the
-model spends thinking is in them. The agent is Gemini Helium, and somebody is typing in TextEdit all the while. The recorder is
-[`scripts/demo.mjs`](scripts/demo.mjs), in a macOS virtual machine.
+Three recordings of agents using Vixi Computer Use on their own, while somebody types in TextEdit. The full videos are at
+**[tavix.dev/computer](https://tavix.dev/computer)**, at their original speed: only the waits before the first call and after the
+last one are cut. They were filmed in a macOS virtual machine by [`scripts/demo.mjs`](scripts/demo.mjs).
 
-**A report and a whiteboard, one spreadsheet** (5 min 42 s; the preview above plays at 8×). The agent reads sales from a PDF
-and costs from a photo of a whiteboard, types them into LibreOffice Calc, adds formulas for revenue, profit and margin, sorts
-and formats the table, inserts a titled chart and saves the file.
+| Video                                      | Model             | Length      | Tokens | API cost |
+| ------------------------------------------ | ----------------- | ----------- | -----: | -------: |
+| A report and a whiteboard, one spreadsheet | Gemini Helium     | 5 min 53 s  |  1.85M |    $0.53 |
+| The Starry Night, by hand                  | Gemini Helium     | 18 min 21 s |  2.80M |    $0.86 |
+| A bearing housing, from its drawing        | Claude Sonnet 5.6 | 16 min 14 s |  9.97M |    $2.31 |
 
-@@PAINT@@
+Costs are the list prices of December 22, 2026 ([Gemini](https://aistudio.google.com/docs/pricing),
+[Claude](https://platform.claude.com/docs/en/about-claude/pricing)). Most of the tokens are the conversation, which a model reads
+again with every call: 92 to 98% of the input came from the cache.
+
+**A report and a whiteboard, one spreadsheet** (preview above, at 8×). **Gemini Helium** reads sales from a PDF and costs from a
+photo of a whiteboard, types them into LibreOffice Calc, adds formulas for revenue, profit and margin, sorts and formats the
+table, inserts a titled chart and saves the file. It takes 31 tool calls, 24 of them batches with 180 steps in all.
+
+**The Starry Night, by hand** (preview below, at 60×). **Gemini Helium** looks at Van Gogh's painting in Preview and paints it in
+[Krita](https://krita.org) with 682 brush strokes, in 29 tool calls.
+
+![Gemini Helium paints The Starry Night in Krita](docs/media/painting-demo.gif)
+
+**A bearing housing, from its drawing** (below, at 60×). **Claude Sonnet 5.6** reads the dimensions from a technical drawing and models
+the part in [Blender](https://www.blender.org) with the mouse and the keyboard, as a person would: a plate with a boss, a bearing
+seat and bore, two sets of holes, four ribs and the bolts. Then it gives them materials, sets up a camera and renders the picture.
+Blender says nothing about its windows to macOS, so all 671 steps go by pictures.
+
+![Claude Sonnet 5.6 models a bearing housing in Blender from its technical drawing](docs/media/housing-demo.gif)
+
+- **Work:** 88 tool calls, 80 of them batches of steps.
+- **Check:** a [script](scripts/demo/housing-check.py) compared the saved file with the drawing. The housing is one solid part, and all 18 checks passed, from the size of every hole to the bolts in their counterbores.
+- **Limits:** the drawing was made for this demo. No scripting was allowed, and the agent was told so.
 
 ## Quick start
 
@@ -121,7 +145,7 @@ Every tool has a strict JSON schema and MCP annotations, so clients can tell rea
 
 ```
  agent ──stdio──▶ cli.mjs ──socket──▶ daemon ─┬─▶ Vixi Computer Use.app ──▶ the agent's window
-        MCP       one per             one per  │   cua-driver: reads, clicks, keys; pen: strokes
+        MCP       one per             one per  │   cua-driver: reads, clicks; pen and keys
                   session             user     └─▶ overlay: outline, cursor, bar
 ```
 

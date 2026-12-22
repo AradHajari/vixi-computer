@@ -72,7 +72,7 @@ async function trial({ id, system, task }, vm) {
   mkdirSync(files, { recursive: true });
   await boot(opt.image, vm, share);
   try {
-    const ready = await exec(vm, `'${SHARE}/bench/prepare.sh' ${task}`, 180);
+    const ready = await exec(vm, `'${SHARE}/bench/prepare.sh' ${task}`, 600);
     if (!ready.endsWith("ready")) throw new Error(`prepare: ${ready}`);
     const report = `~/user.json`;
     const seconds = Number(opt.seconds);
