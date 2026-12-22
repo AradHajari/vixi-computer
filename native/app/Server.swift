@@ -1,0 +1,165 @@
+// The app's own socket: owner-only, one request per connection, one line of JSON each. docs/PROTOCOL.md has the requests.
+import AppKit
+
+/// Which of the fields is there says what is asked for.
+private struct Request: Decodable {
+  struct Window: Decodable {
+    let pid: pid_t
+    let windowId: CGWindowID?
+  }
+  let user: Bool?
+  let focus: Window?
+  let makeKey: Window?
+  let bringForward: Window?
+  let keepBack: FrontGuard.App?
+
+  let windowId: CGWindowID?
+  let click: Click?
+  let keys: [KeyPress]?
+  let strokes: [[Double]]?
+  let ms: Double?
+}
+
+private let maxRequest = 4 << 20
+
+final class Server {
+  private let path: String
+  /// There is one hand: what it does waits for each other.
+  private let hand = DispatchQueue(label: "dev.tavix.vixi.hand", qos: .userInteractive)
+
+  init(path: String) { self.path = path }
+
+  func start() throws {
+    unlink(path)
+    let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else {
+      throw PenError(code: "invalid", message: "the socket path is too long")
+    }
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+    let size = socklen_t(MemoryLayout<sockaddr_un>.size)
+    // Created for the owner only, rather than narrowed afterwards.
+    let mask = umask(0o177)
+    let bound = withUnsafePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, size) }
+    }
+    umask(mask)
+    guard bound == 0, listen(listener, 16) == 0 else {
+      throw PenError(code: "socket", message: String(cString: strerror(errno)))
+    }
+    Thread.detachNewThread { [self] in
+      while true {
+        let peer = accept(listener, nil, nil)
+        guard peer >= 0 else {
+          // Out of file descriptors, for one: no reason to spin.
+          Thread.sleep(forTimeInterval: 0.05)
+          continue
+        }
+        var user: uid_t = 0
+        var group: gid_t = 0
+        guard getpeereid(peer, &user, &group) == 0, user == getuid() else {
+          close(peer)
+          continue
+        }
+        Thread.detachNewThread { [self] in serve(Peer(peer)) }
+      }
+    }
+  }
+
+  private func serve(_ peer: Peer) {
+    guard let line = peer.readLine(max: maxRequest) else { return }
+    guard let request = try? JSONDecoder().decode(Request.self, from: line) else {
+      return peer.send(["code": "invalid", "error": "not a request"])
+    }
+    if request.user != nil {
+      let front = KeyWindow.users
+      let idle = CGEventSource.secondsSinceLastEventType(
+        .combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+      peer.send(["idleMs": idle * 1000, "pid": front?.pid, "windowId": front?.window])
+    } else if let window = request.focus {
+      let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
+      peer.send(["password": focus.password, "frame": focus.frame])
+    } else if let window = request.bringForward {
+      KeyWindow.bringForward(window.pid, window.windowId)
+      peer.send(["ok": true])
+    } else if let app = request.keepBack {
+      onMain { FrontGuard.shared.keep(app) }
+      peer.send(["ok": true])
+      peer.waitForEnd()
+      onMain { FrontGuard.shared.release(app) }
+    } else {
+      hand.async {
+        do {
+          try self.input(request, from: peer)
+          peer.send(["ok": true])
+        } catch let error as PenError {
+          peer.send(["code": error.code, "error": error.message])
+        } catch {
+          peer.send(["code": "failed", "error": "\(error)"])
+        }
+      }
+      peer.waitForEnd()
+    }
+  }
+
+  private func input(_ request: Request, from peer: Peer) throws {
+    if let window = request.makeKey, let number = window.windowId {
+      return KeyWindow.move(in: window.pid, to: number)
+    }
+    guard let window = request.windowId else {
+      throw PenError(code: "invalid", message: "not a request")
+    }
+    if let click = request.click {
+      try click.send(to: window)
+    } else if let keys = request.keys {
+      try Keys.press(keys, window: window) { peer.isGone }
+    } else {
+      let job = try PenJob(window: window, strokes: request.strokes ?? [], ms: request.ms ?? 0)
+      try Pen(job, stopped: { peer.isGone }) { peer.send(["at": [$0.x, $0.y]]) }.draw()
+    }
+  }
+
+  private func onMain(_ work: @MainActor () -> Void) {
+    DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
+  }
+}
+
+/// The other end of a connection. Nothing more is expected of it after its line: whatever comes next, it is gone.
+private final class Peer {
+  private let handle: FileHandle
+  private let lock = NSLock()
+  private var hasLeft = false
+
+  init(_ descriptor: Int32) { handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true) }
+
+  var isGone: Bool { lock.withLock { hasLeft } }
+
+  /// Not FileHandle's read(upToCount:), which waits until it has that many bytes.
+  func readLine(max: Int) -> Data? {
+    var chunk = [UInt8](repeating: 0, count: 65_536)
+    var line = Data()
+    while line.last != 0x0A {
+      let count = read(handle.fileDescriptor, &chunk, chunk.count)
+      guard count > 0, line.count + count <= max else { return nil }
+      line.append(contentsOf: chunk[..<count])
+    }
+    return line
+  }
+
+  /// Leaves out what is nil.
+  func send(_ fields: [String: Any?]) {
+    guard var answer = try? JSONSerialization.data(withJSONObject: fields.compactMapValues { $0 })
+    else { return }
+    answer.append(0x0A)
+    do { try handle.write(contentsOf: answer) } catch { leave() }
+  }
+
+  func waitForEnd() {
+    var byte: UInt8 = 0
+    _ = read(handle.fileDescriptor, &byte, 1)
+    leave()
+  }
+
+  private func leave() { lock.withLock { hasLeft = true } }
+}

@@ -1,10 +1,10 @@
 // The main program of "Vixi Computer Use.app", the one part of Vixi that macOS grants Accessibility and Screen Recording.
 //
-// It does two things. It runs cua-driver, which inherits the app's permissions, as a child for as long as it lives itself.
-// And it sends the input that cua-driver cannot. A pen stroke is one press, a move for every point, and one release, where
-// the driver has only straight drags. Clicks and keys are for windows whose app does not say what is in them. All of it is
-// posted to the target window only: the user's pointer, frontmost app and window order stay as they are. The event recipe is
-// cua-driver's background drag (MIT, Cua AI).
+// It does three things. It runs cua-driver, which inherits the app's permissions, as a child for as long as it lives itself.
+// It keeps the user's keyboard theirs (FrontGuard.swift, KeyWindow.swift). And it sends the input that cua-driver cannot: a pen
+// stroke is one press, a move for every point, and one release, where the driver has only straight drags, and clicks and keys
+// are for windows whose app does not say what is in them. All of it is posted to the target window only: the user's pointer,
+// frontmost app and window order stay as they are. The event recipe is cua-driver's background drag (MIT, Cua AI).
 import AppKit
 
 signal(SIGPIPE, SIG_IGN)
@@ -21,7 +21,7 @@ guard let flag = arguments.firstIndex(of: "--sockets"), arguments.count > flag +
 }
 let sockets = URL(fileURLWithPath: arguments[flag + 1], isDirectory: true)
 
-// Whatever the driver and the pen create, their sockets included, is the user's alone.
+// Whatever it and the driver create, their sockets included, is the user's alone.
 umask(0o077)
 
 let driver = Process()
@@ -37,7 +37,7 @@ driver.environment = ProcessInfo.processInfo.environment.merging([
 driver.terminationHandler = { exit($0.terminationStatus) }
 
 do {
-  try PenServer(path: sockets.appendingPathComponent("pen.sock").path).start()
+  try Server(path: sockets.appendingPathComponent("app.sock").path).start()
   try driver.run()
 } catch {
   FileHandle.standardError.write(Data("\(error)\n".utf8))

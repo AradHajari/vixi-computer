@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Focus } from "../src/pen.ts";
+import type { Focus } from "../src/appClient.ts";
 import { ELEMENTS, answer, png, result, screen, world } from "./helpers.ts";
 
 const click = (args: Record<string, unknown>) => ({ tool: "click", ...args });

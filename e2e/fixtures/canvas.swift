@@ -1,7 +1,8 @@
-// The app under test: a window with a field, a password field, a button and a canvas that draws, and one that the app draws
+// The app under test: a window with a field, a password field, two buttons and a canvas that draws, and one that the app draws
 // itself and says nothing about. To the file given as the first argument it writes one line for every mouse event on the
-// canvas, every submit, every change of the password, and all that the other window gets. On SIGUSR1 it replaces itself with
-// a new process of the same id, as LibreOffice does the first time it starts.
+// canvas, every submit, every change of the password, every app that comes to the front, and all that the other window gets.
+// The button "Front" puts it in front, as LibreOffice does by itself when it opens a document. On SIGUSR1 it replaces itself
+// with a new process of the same id, as LibreOffice does the first time it starts.
 import AppKit
 
 signal(SIGUSR1) { _ in execv(CommandLine.unsafeArgv[0]!, CommandLine.unsafeArgv) }
@@ -37,17 +38,12 @@ final class Canvas: NSView {
   }
 }
 
-/// Reads keys the way 3D programs and games do: which modifiers are down it knows from their own events.
+/// Reads its input the way 3D programs and games do: every move of the mouse, and which modifiers are down from their own events.
 final class Scene: NSView {
   private var held: NSEvent.ModifierFlags = []
   override var isFlipped: Bool { true }
   override var acceptsFirstResponder: Bool { true }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  override func updateTrackingAreas() {
-    let options: NSTrackingArea.Options = [.mouseMoved, .activeAlways, .inVisibleRect]
-    trackingAreas.forEach(removeTrackingArea)
-    addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self))
-  }
 
   private func log(_ name: String, _ event: NSEvent) {
     let at = convert(event.locationInWindow, from: nil)
@@ -62,7 +58,8 @@ final class Scene: NSView {
   override func rightMouseDown(with event: NSEvent) { log("right", event) }
   override func mouseMoved(with event: NSEvent) {
     let at = convert(event.locationInWindow, from: nil)
-    note("move \(Int(at.x.rounded())) \(Int(at.y.rounded()))")
+    // It gets those over the app's other window too.
+    if bounds.contains(at) { note("move \(Int(at.x.rounded())) \(Int(at.y.rounded()))") }
   }
   override func draw(_ dirtyRect: NSRect) {
     NSColor.darkGray.setFill()
@@ -86,18 +83,28 @@ final class Delegate: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     field.nextKeyView = password
     let button = NSButton(title: "Submit", target: self, action: #selector(submit))
     button.frame = NSRect(x: 330, y: 400, width: 100, height: 32)
+    let front = NSButton(title: "Front", target: self, action: #selector(comeForward))
+    front.frame = NSRect(x: 425, y: 400, width: 70, height: 32)
     let canvas = Canvas(frame: NSRect(x: 0, y: 0, width: 500, height: 390))
-    for view in [field, password, button, canvas] { window.contentView?.addSubview(view) }
+    for view in [field, password, button, front, canvas] { window.contentView?.addSubview(view) }
     let scene = Scene(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
     other.contentView?.addSubview(scene)
     other.initialFirstResponder = scene
+    other.acceptsMouseMovedEvents = true
     other.title = "Scene"
     other.orderFront(nil)
     window.title = "Canvas"
     window.orderFront(nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+    ) { _ in note("front \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "")") }
     note("ready")
   }
   @objc func submit() { note("submit") }
+  @objc func comeForward() {
+    NSApp.activate(ignoringOtherApps: true)
+    window.makeKeyAndOrderFront(nil)
+  }
   func controlTextDidChange(_: Notification) { note("password") }
 }
 

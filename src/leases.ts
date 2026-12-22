@@ -92,14 +92,18 @@ export class ForegroundGate {
   private readonly hooks: ForegroundHooks;
   private readonly idleRequiredMs: number;
   private readonly maxWaitMs: number;
+  private readonly now: () => number;
+  /** When a burst last did something: its clicks and keys are input like the user's. */
+  private busyUntil = 0;
 
   constructor(
     hooks: ForegroundHooks,
-    options: { idleRequiredMs?: number; maxWaitMs?: number } = {},
+    options: { idleRequiredMs?: number; maxWaitMs?: number; now?: () => number } = {},
   ) {
     this.hooks = hooks;
     this.idleRequiredMs = options.idleRequiredMs ?? 1500;
     this.maxWaitMs = options.maxWaitMs ?? 10_000;
+    this.now = options.now ?? Date.now;
   }
 
   /** `pids` are the apps the burst puts in front, as far as it has got. With `stays` they keep it, unless the burst fails. */
@@ -118,13 +122,27 @@ export class ForegroundGate {
   async quiet(signal: AbortSignal): Promise<void> {
     for (let waited = 0; ;) {
       signal.throwIfAborted();
-      const idle = await this.hooks.idleMs();
+      const idle = await this.idleMs();
       if (idle >= this.idleRequiredMs) return;
       if (waited >= this.maxWaitMs) throw new UserActiveError();
       const pause = Math.max(50, this.idleRequiredMs - idle);
       await this.hooks.wait(pause, signal);
       waited += pause;
     }
+  }
+
+  /** Something that puts a window in front, or works in one there. */
+  async busy<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } finally {
+      this.busyUntil = this.now();
+    }
+  }
+
+  private async idleMs(): Promise<number> {
+    const idle = await this.hooks.idleMs();
+    return this.now() - idle <= this.busyUntil ? Infinity : idle;
   }
 
   private async runOne<T>(
@@ -136,10 +154,10 @@ export class ForegroundGate {
     await this.quiet(signal);
     const front = await this.hooks.frontmost();
     // Asking took a moment: the user may have come back in it.
-    if ((await this.hooks.idleMs()) < this.idleRequiredMs / 3) throw new UserActiveError();
+    if ((await this.idleMs()) < this.idleRequiredMs / 3) throw new UserActiveError();
     let keep = false;
     try {
-      const result = await burst();
+      const result = await this.busy(burst);
       keep = stays;
       return result;
     } finally {

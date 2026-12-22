@@ -13,13 +13,13 @@ that make that true, and explains the decisions that are hard to see in the code
                             cli.mjs serve (one per user)
                             who may do what, who holds which window, what to show
                               │                    │                      │
-                              │ stdin/stdout       │ driver.sock          │ pen.sock
+                              │ stdin/stdout       │ driver.sock          │ app.sock
                               ▼                    ▼                      ▼
-                       vixi-overlay         ┌───── Vixi Computer Use.app ─────┐
-                       outline, cursor,     │  cua-driver          pen        │
-                       bar; no permissions  │  reads, clicks,      strokes    │
-                                            │  keys, captures                 │
-                                            └─────────────────────────────────┘
+                       vixi-overlay         ┌───── Vixi Computer Use.app ──────┐
+                       outline, cursor,     │  cua-driver          Vixi's own  │
+                       bar; no permissions  │  reads, clicks,      pen, focus, │
+                                            │  keys, captures      your front  │
+                                            └──────────────────────────────────┘
 ```
 
 - **`cli.mjs mcp`** is what your MCP client starts, once per session. It checks arguments, asks you for approvals, and passes
@@ -28,8 +28,10 @@ that make that true, and explains the decisions that are hard to see in the code
 - **`cli.mjs serve`** is the daemon that all sessions share. It outlives them, so that two agents can work at once and your
   permissions stay granted. Ten minutes after the last client leaves, it ends, and everything below it with it.
 - **`Vixi Computer Use.app`** is the only part macOS gives Accessibility and Screen Recording to. `vixi-computer setup` makes
-  it on your Mac from the pinned [cua-driver](https://github.com/trycua/cua) release and Vixi's launcher
-  ([`native/app`](../native/app)), which also holds the pen and tells the daemon what has the keyboard in a window.
+  it on your Mac from the pinned [cua-driver](https://github.com/trycua/cua) release and Vixi's own part
+  ([`native/app`](../native/app)). The driver reads and operates apps that say what is in their windows. Vixi's part does what
+  the driver can't: it draws, works in windows whose app says nothing, knows which window has the keyboard and moves it
+  between two windows of one app, and keeps the apps agents work in behind yours.
 - **`vixi-overlay`** ([`native/overlay`](../native/overlay)) draws. It has no permissions and sends no input.
 
 On Linux and Windows the daemon talks to cua-driver directly, and there is no overlay and no pen yet.
@@ -82,19 +84,34 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
 
 - **Reading, clicking, typing and drawing happen in the background.** The driver uses accessibility actions where an app has
   them and otherwise posts events to one process and one window. The system pointer does not move.
-- **System prompts only appear during `setup`.** The one thing that used to take the keyboard at first use was macOS asking for
-  a permission. `setup` raises each of those prompts, one after another, while you expect them.
-- **One key window per app.** macOS has one keyboard target per app, so input to window B of an app would pull your typing
-  out of window A of the same app. When you are typing in the app the agent works in, Vixi waits for a pause of 1.5 seconds.
+- **An app that puts itself in front is sent back** ([`FrontGuard.swift`](../native/app/FrontGuard.swift)). Some do so when they
+  open a window, seconds after the click that asked for it, and what you are typing would go on in there. From an agent's first
+  step in an app until five seconds after its last, macOS tells Vixi when that app comes to the front, and Vixi gives the front
+  back within a few milliseconds. Unless it was you: a click, the app switcher or a change of Space right before counts as your
+  choice. Opening the app by name in Spotlight does not, so it goes back until you click its window or press Take over.
+- **One keyboard per app** ([`KeyWindow.swift`](../native/app/KeyWindow.swift)). Text that is sent to an app goes to the app's
+  key window, whichever window it was meant for. So before a step types in another window of the same app, Vixi tells the app
+  that it has stopped being active, waits until it says so itself, and makes the other window the key one. You see none of it.
+  If the app is the one you are typing in, your keys would move along, so Vixi waits for a pause of 1.5 seconds first.
 - **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
   forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. If you
   don't pause within ten seconds the agent gets `user_active` and nothing has happened.
+- **Your input is told apart from the agent's.** What is posted to a process does not count as yours, and what a step does in
+  front is timed, so that an agent never waits for itself.
+- **System prompts only appear during `setup`.** The one thing that used to take the keyboard at first use was macOS asking for
+  a permission. `setup` raises each of those prompts, one after another, while you expect them.
 
-## 5. The pen
+## 5. The pen, and apps that say nothing
 
 cua-driver drags in straight lines, so a curve would be many short strokes with visible joints. A `draw` step sends the
 whole path to the app's pen instead: one press, a move for every point at up to 120 a second, one release. Points in between
 come from a Catmull-Rom spline when `smooth` is on. The pen reports its position as it moves, and the cursor follows it.
+
+Blender and many games draw everything themselves and tell macOS nothing. The driver has nothing there to click or to check its
+typing against, so Vixi's own part sends the events ([`Click.swift`](../native/app/Click.swift),
+[`Keys.swift`](../native/app/Keys.swift)) the way hardware would: the mouse moves before every press, and Shift goes down and
+up as a key of its own. An app that lets macOS tell it when the pointer enters a part of its window, rather than reading the
+events, does not notice a `hover` in the background.
 
 After the strokes Vixi compares the window with a picture from before. If nothing changed, the step fails with
 `no_visible_change` instead of letting the agent believe it drew something.
@@ -113,6 +130,9 @@ Most of what computer use costs is the model reading the screen again and again,
 - **Pictures only where they help.** A picture costs as much as a thousand words. It comes when it is asked for, or when the
   window has nothing to read, as with apps that draw everything themselves.
 - **Fifty steps, several windows, one call.**
+
+A cell is named by its address, so an agent can fill `B2` without having seen it. Vixi types the address in the sheet's name
+box, and types nothing if something else, such as a chart that is being edited, would get the text.
 
 An app that replaces its own process while it starts, as LibreOffice does the first time, leaves macOS with a dead
 accessibility connection to it for as long as the asking process lives. The window then looks empty. The reader recognises the
@@ -136,17 +156,18 @@ streamed.
 
 ## 9. Where to look
 
-| For                                           | Read                                                                                                              |
-| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Tools, their descriptions and argument checks | [`src/tools.ts`](../src/tools.ts)                                                                                 |
-| A call from start to end                      | [`src/engine.ts`](../src/engine.ts), [`src/steps.ts`](../src/steps.ts)                                            |
-| What an agent reads of a window               | [`src/outline.ts`](../src/outline.ts), [`src/reader.ts`](../src/reader.ts)                                        |
-| Permission, leases, the driver                | [`src/desk.ts`](../src/desk.ts)                                                                                   |
-| Which apps are blocked or protected           | [`src/policy.ts`](../src/policy.ts)                                                                               |
-| Approvals and the audit log                   | [`src/consent.ts`](../src/consent.ts), [`src/consentPage.ts`](../src/consentPage.ts)                              |
-| Who has a window: agent, or you               | [`src/control.ts`](../src/control.ts), [`src/leases.ts`](../src/leases.ts)                                        |
-| The cursor's timing and words                 | [`src/pointer.ts`](../src/pointer.ts), [`src/labels.ts`](../src/labels.ts), [`src/words.json`](../src/words.json) |
-| What is drawn                                 | [`native/overlay`](../native/overlay)                                                                             |
-| The pen                                       | [`src/pen.ts`](../src/pen.ts), [`native/app/Pen.swift`](../native/app/Pen.swift)                                  |
-| Downloading the driver and making the app     | [`src/driver/fetch.ts`](../src/driver/fetch.ts), [`src/driver/macApp.ts`](../src/driver/macApp.ts)                |
-| Every message between the parts               | [PROTOCOL.md](PROTOCOL.md)                                                                                        |
+| For                                           | Read                                                                                                                                                             |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tools, their descriptions and argument checks | [`src/tools.ts`](../src/tools.ts)                                                                                                                                |
+| A call from start to end                      | [`src/engine.ts`](../src/engine.ts), [`src/steps.ts`](../src/steps.ts)                                                                                           |
+| What an agent reads of a window               | [`src/outline.ts`](../src/outline.ts), [`src/reader.ts`](../src/reader.ts)                                                                                       |
+| Permission, leases, the driver                | [`src/desk.ts`](../src/desk.ts)                                                                                                                                  |
+| Which apps are blocked or protected           | [`src/policy.ts`](../src/policy.ts)                                                                                                                              |
+| Approvals and the audit log                   | [`src/consent.ts`](../src/consent.ts), [`src/consentPage.ts`](../src/consentPage.ts)                                                                             |
+| Who has a window: agent, or you               | [`src/control.ts`](../src/control.ts), [`src/leases.ts`](../src/leases.ts)                                                                                       |
+| The cursor's timing and words                 | [`src/pointer.ts`](../src/pointer.ts), [`src/labels.ts`](../src/labels.ts), [`src/words.json`](../src/words.json)                                                |
+| What is drawn                                 | [`native/overlay`](../native/overlay)                                                                                                                            |
+| The pen                                       | [`src/pen.ts`](../src/pen.ts), [`native/app/Pen.swift`](../native/app/Pen.swift)                                                                                 |
+| Keeping the front and the keyboard yours      | [`src/frontGuard.ts`](../src/frontGuard.ts), [`native/app/FrontGuard.swift`](../native/app/FrontGuard.swift), [`KeyWindow.swift`](../native/app/KeyWindow.swift) |
+| Downloading the driver and making the app     | [`src/driver/fetch.ts`](../src/driver/fetch.ts), [`src/driver/macApp.ts`](../src/driver/macApp.ts)                                                               |
+| Every message between the parts               | [PROTOCOL.md](PROTOCOL.md)                                                                                                                                       |

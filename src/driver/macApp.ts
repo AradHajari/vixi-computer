@@ -29,7 +29,7 @@ const PLIST: Readonly<Record<string, string>> = {
 
 export const macAppPath = () => NodePath.join(computerHome(), "Vixi Computer Use.app");
 export const driverSocket = () => NodePath.join(computerHome(), "driver.sock");
-export const penSocket = () => NodePath.join(computerHome(), "pen.sock");
+export const appSocket = () => NodePath.join(computerHome(), "app.sock");
 export const driverBinary = (app = macAppPath()) =>
   NodePath.join(app, "Contents", "MacOS", "cua-driver");
 

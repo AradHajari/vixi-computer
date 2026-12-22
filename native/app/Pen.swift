@@ -6,6 +6,20 @@ struct PenJob {
   let strokes: [[CGPoint]]
   /// Seconds from press to release of each stroke.
   let duration: Double
+
+  private static let maxPoints = 100_000
+
+  /// Each stroke as x, y, x, y and so on.
+  init(window: UInt32, strokes flat: [[Double]], ms: Double) throws {
+    strokes = flat.map { flat in
+      stride(from: 0, to: flat.count - 1, by: 2).map { CGPoint(x: flat[$0], y: flat[$0 + 1]) }
+    }
+    guard !strokes.isEmpty, strokes.allSatisfy({ $0.count > 1 }),
+      strokes.reduce(0, { $0 + $1.count }) <= Self.maxPoints
+    else { throw PenError(code: "invalid", message: "a stroke needs at least two points") }
+    self.window = window
+    duration = min(max(ms, 0), 10_000) / 1000
+  }
 }
 
 final class Pen {

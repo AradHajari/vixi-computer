@@ -332,6 +332,7 @@ export class StepRunner {
       const last = !next;
       const wanted = this.windowOf(run, step);
       if (wanted !== undefined) trail.goTo(wanted);
+      await this.giveKeyboard(run, trail.top(step), step);
       if (await this.isKeptFromSheet(run, trail.top(step), step)) {
         return outcome({ code: "", message: KEPT, index });
       }
@@ -403,6 +404,19 @@ export class StepRunner {
     const { at, password } = await this.desk.focus({ pid, windowId });
     if (password || !frame || !at || contains(frame, at)) return step;
     return { ...step, args: { ...step.args, ref: field.ref } };
+  }
+
+  /** An app has its keyboard in one window, and its menus act on that one too. A menu or a palette has none of its own. */
+  private async giveKeyboard(run: Run, window: AppWindow | undefined, step: Step): Promise<void> {
+    if (window?.layer !== 0) return;
+    const { tool, args } = step;
+    const { pid, windowId } = window;
+    const [node] = this.desk.memory(run).find(windowId, args);
+    const isField =
+      node?.cell || TAKES_TEXT.test(node?.role ?? "") || ADDRESS.test(String(args.ref));
+    if (/^(type|press|set_value|menu)$/.test(tool) || (tool === "click" && isField)) {
+      await this.desk.makeKey({ pid, windowId });
+    }
   }
 
   /**

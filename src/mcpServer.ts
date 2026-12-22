@@ -1,4 +1,4 @@
-// `vixi-computer mcp`: stdio MCP server exposing the 8 computer_* tools over the local daemon.
+// `vixi-computer mcp`: stdio MCP server exposing the computer_* tools over the local daemon.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodeURL from "node:url";
@@ -426,17 +426,17 @@ export async function runMcpServer(): Promise<void> {
         .finally(() => inFlight.delete(id));
     }
   });
-  process.stdin.on("end", () => {
+  let isLeaving = false;
+  /** The client is gone, and what it had under way ends with it. */
+  const leave = async () => {
+    if (isLeaving) return;
+    isLeaving = true;
     consentPage?.close();
-    const current = daemon;
-    const done = () => {
-      current?.close();
-      process.exit(0);
-    };
-    if (!current) {
-      process.exit(0);
-      return;
-    }
-    current.request({ method: "stop", params: { threadId: caller().threadId } }).then(done, done);
-  });
+    const params = { threadId: caller().threadId };
+    await daemon?.request({ method: "stop", params }).catch(() => undefined);
+    daemon?.close();
+    process.exit(0);
+  };
+  process.stdin.on("end", () => void leave());
+  process.stdout.on("error", () => void leave());
 }

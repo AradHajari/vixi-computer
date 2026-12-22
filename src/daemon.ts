@@ -5,6 +5,7 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { AppClient } from "./appClient.ts";
 import { defaultSocketPath } from "./client.ts";
 import { ConsentStore } from "./consent.ts";
 import { SYSTEM } from "./desk.ts";
@@ -13,7 +14,7 @@ import {
   driverBinary,
   driverSocket,
   installMacApp,
-  penSocket,
+  appSocket,
   startMacApp,
   stopMacApp,
 } from "./driver/macApp.ts";
@@ -21,7 +22,6 @@ import { McpStdioDriver, type Drivers } from "./driver/mcpStdio.ts";
 import { ComputerEngine } from "./engine.ts";
 import { NativeOverlay, noOverlay } from "./overlay.ts";
 import { computerHome, ensurePrivateDir } from "./paths.ts";
-import { AppPen } from "./pen.ts";
 import type { DaemonEvent, DaemonRequest, DaemonResponse } from "./protocol.ts";
 import { VERSION } from "./version.ts";
 import { systemLanguage } from "./words.ts";
@@ -201,13 +201,25 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
   const language = await systemLanguage();
   const overlay = mac ? new NativeOverlay(language) : noOverlay;
   const drivers = driverPool();
-  const app = mac ? new AppPen(penSocket()) : undefined;
+  const app = mac ? new AppClient(appSocket()) : undefined;
   const engine = new ComputerEngine({
     drivers,
     consent,
     overlay,
     words: language.words,
-    ...(app ? { pen: app, focus: (window) => app.focus(window) } : {}),
+    ...(app
+      ? {
+          pen: app,
+          focus: (window) => app.focus(window),
+          makeKey: (window) => app.makeKey(window),
+          keepBack: (target) => app.keepBack(target),
+          foreground: {
+            idleMs: async () => (await app.user()).idleMs,
+            frontmost: async () => (await app.user()).front,
+            restore: (front) => app.bringForward(front),
+          },
+        }
+      : {}),
   });
 
   let shuttingDown = false;

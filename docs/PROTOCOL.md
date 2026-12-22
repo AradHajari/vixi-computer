@@ -92,21 +92,25 @@ the length of a drag. `live` follows a moving pen without a glide.
 | `{ event: "button", windowId, action }` | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue`                 |
 | `{ event: "window_closed", windowId }`  | the window is gone                                                              |
 
-## Pen and focus
+## The native app
 
-`~/.vixi-computer/pen.sock`, mode `0600`, served by `Vixi Computer Use.app` to processes of the same user. One request per
-connection, in points from the window's top-left corner.
+`~/.vixi-computer/app.sock`, mode `0600`, served by `Vixi Computer Use.app` to processes of the same user. One request per
+connection. `windowId` is the window server's number of a window, and coordinates are points from its top-left corner.
 
-To draw:
+| Request                                                          | Effect                                                                                        |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `{ user: true }`                                                 | `{ idleMs, pid?, windowId? }`: how long ago you last did something, and the window you are in |
+| `{ focus: { pid, windowId } }`                                   | `{ password?, frame? }`: what has the keyboard in a window, see below                         |
+| `{ makeKey: { pid, windowId } }`                                 | gives the app's keyboard to one of its windows, behind yours                                  |
+| `{ keepBack: { id, pid? } }`                                     | sends an app back that puts itself in front, until the connection closes                      |
+| `{ bringForward: { pid, windowId? } }`                           | puts an app in front, with one window                                                         |
+| `{ windowId, click: { at: [x, y], count, isRight, modifiers } }` | clicks in a window whose app doesn't say what is in it; a `count` of 0 only moves the mouse   |
+| `{ windowId, keys: [{ key, modifiers }, …] }`                    | presses keys there                                                                            |
+| `{ windowId, strokes: [[x, y, x, y, …], …], ms }`                | draws; `ms` is the time from press to release of each stroke                                  |
 
-- Request: `{ windowId, strokes: [[x, y, x, y, …], …], ms }`. `ms` is the time from press to release of each stroke.
-- While it draws: `{ at: [x, y] }`.
-- At the end: `{ ok: true }` or `{ code, error }`.
+An answer is one line: what is in the table, `{ ok: true }`, or `{ code, error }`. While the pen draws there is a line
+`{ at: [x, y] }` for every move before it. Closing the connection lifts the pen where it is, and ends the typing after the
+key that is down.
 
-Closing the connection lifts the pen where it is.
-
-To know what has the keyboard:
-
-- Request: `{ focus: { pid, windowId } }`.
-- Answer: `{ password?, frame? }`: whether it is a password field, and its `[x, y, width, height]`, or those of the insertion
-  point in a text area. Both are missing when the app doesn't say, or when the keyboard is in another window.
+`password` is whether the keyboard is in a password field, and `frame` that field's `[x, y, width, height]`, or those of the
+insertion point in a text area. Both are missing when the app doesn't say, or when the keyboard is in another window.

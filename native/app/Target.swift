@@ -30,20 +30,63 @@ enum SkyLight {
     as: (@convention(c) (Int32, UInt32, UnsafeMutablePointer<Int32>) -> Int32).self)
   static let connectionProcess = symbol(
     "SLSGetConnectionPSN", as: (@convention(c) (Int32, UnsafeMutableRawPointer) -> Int32).self)
+  private static let setFront = symbol(
+    "_SLPSSetFrontProcessWithOptions",
+    as: (@convention(c) (UnsafeRawPointer, UInt32, UInt32) -> Int32).self)
 
-  /// Tells an app that it is active with `window` key, without raising it or taking the user's keyboard focus.
-  static func activate(window: UInt32, _ active: Bool) {
-    guard let postRecord, let mainConnection, let windowOwner, let connectionProcess else { return }
+  /// How the window server knows the process that a window belongs to.
+  private static func process(of window: UInt32) -> [UInt8]? {
+    guard let mainConnection, let windowOwner, let connectionProcess else { return nil }
     var owner: Int32 = 0
     var process = [UInt8](repeating: 0, count: 8)
     guard windowOwner(mainConnection(), window, &owner) == 0,
       process.withUnsafeMutableBytes({ connectionProcess(owner, $0.baseAddress!) }) == 0
-    else { return }
+    else { return nil }
+    return process
+  }
+
+  /// The one on top, among those on screen. An app without a window may still have the desktop or a menu.
+  static func topWindow(of pid: pid_t) -> CGWindowID? {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
+    let own = all.filter { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
+    let top = own.first { $0[kCGWindowLayer as String] as? Int == 0 } ?? own.first
+    return top?[kCGWindowNumber as String] as? CGWindowID
+  }
+
+  static func owner(of window: CGWindowID) -> pid_t? {
+    let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]]
+    return info?.first?[kCGWindowOwnerPID as String] as? pid_t
+  }
+
+  /// Puts a window and its app in front, and none of the app's other windows.
+  static func bringForward(window: CGWindowID) {
+    let asTheUser: UInt32 = 0x200
+    _ = process(of: window)?.withUnsafeBytes { setFront?($0.baseAddress!, window, asTheUser) }
+  }
+
+  /// Tells an app that it is active with `window` key, or that it no longer is, without raising it or taking the user's
+  /// keyboard.
+  static func activate(window: CGWindowID, _ active: Bool) {
+    send(0x0D, to: window) { $0[0x8A] = active ? 1 : 2 }
+  }
+
+  /// Makes a window the key one of its app, if the app takes itself for active. It is a click that is nowhere.
+  static func makeKey(window: CGWindowID) {
+    for type: UInt8 in [0x01, 0x02] {
+      send(type, to: window) {
+        $0[0x3A] = 0x10
+        $0.replaceSubrange(0x20..<0x30, with: repeatElement(0xFF, count: 0x10))
+      }
+    }
+  }
+
+  private static func send(_ type: UInt8, to window: CGWindowID, _ fill: (inout [UInt8]) -> Void) {
+    guard let postRecord, let process = process(of: window) else { return }
     var record = [UInt8](repeating: 0, count: 0xF8)
     record[0x04] = 0xF8
-    record[0x08] = 0x0D
+    record[0x08] = type
     withUnsafeBytes(of: window.littleEndian) { record.replaceSubrange(0x3C..<0x40, with: $0) }
-    record[0x8A] = active ? 1 : 2
+    fill(&record)
     _ = process.withUnsafeBytes { postRecord($0.baseAddress!, record) }
   }
 }

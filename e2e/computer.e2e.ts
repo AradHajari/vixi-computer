@@ -142,6 +142,37 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     expect(front()).toBe(before);
   });
 
+  it("types in two windows of one app in turn", async () => {
+    const before = front();
+    const { text } = await agent.call("computer_list", { app: APP });
+    const [canvasId, sceneId] = ["Canvas", "Scene"].map((title) =>
+      Number(new RegExp(`(\\d+) .* "${title}"`).exec(text)![1]),
+    );
+    const got = await during(async () => {
+      const steps = ["one", "two"].flatMap((value, turn) => [
+        { window_id: canvasId, tool: "set_value", name: "Title", value: "" },
+        { window_id: canvasId, tool: "click", name: "Title" },
+        { window_id: canvasId, tool: "type", text: value },
+        { window_id: sceneId, tool: "press", key: turn ? "b" : "a" },
+      ]);
+      const outcome = await agent.call("computer_act", { steps });
+      expect(outcome).toMatchObject({ status: "ok" });
+      expect(outcome).not.toHaveProperty("foreground");
+      expect(outcome.text).toMatch(/textfield e\d+ "Title" = "two"/);
+    });
+    expect(got).toEqual(["key 0 a", "key 11 b"]);
+    expect(front()).toBe(before);
+  });
+
+  it("sends an app back that puts itself in front", async () => {
+    const got = await during(async () => {
+      const steps = [{ tool: "click", name: "Front" }];
+      expect(await agent.call("computer_act", { app: APP, steps })).toMatchObject({ status: "ok" });
+      await vi.waitFor(() => expect(events().at(-1)).toBe("front Finder"), 3000);
+    });
+    expect(got).toEqual([`front ${APP}`, "front Finder"]);
+  });
+
   it("types nothing into a password field, however the keyboard got there", async () => {
     const { image } = await agent.call("computer_observe", { app: APP, screenshot: true });
     const scale = jpegWidth(Buffer.from(image!, "base64")) / 500;
@@ -168,7 +199,7 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     const before = front();
     const { text } = await agent.call("computer_list", { app: APP });
     const window_id = Number(/(\d+) .* "Scene"/.exec(text)![1]);
-    const { image } = await agent.call("computer_observe", { window_id });
+    const { image } = await agent.call("computer_observe", { window_id, screenshot: true });
     const scale = jpegWidth(Buffer.from(image!, "base64")) / 400;
     const at = { x: 100 * scale, y: 132 * scale };
     const got = await during(async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { Front } from "../src/leases.ts";
 import { answer, world, type WorldOptions } from "./helpers.ts";
@@ -15,6 +15,7 @@ function user(front: Front, idle: number, more: WorldOptions = {}) {
   const made = world({
     ...more,
     engine: {
+      ...more.engine,
       foreground: {
         idleMs: async () => at.idle,
         frontmost: async () => at.front,
@@ -25,6 +26,7 @@ function user(front: Front, idle: number, more: WorldOptions = {}) {
         wait: async (ms) => {
           at.waited += ms;
         },
+        ...more.engine?.foreground,
       },
     },
   });
@@ -51,6 +53,22 @@ describe("an app that only takes input in front", () => {
       "interactive false",
       "interactive true",
     ]);
+  });
+
+  it("does not take its own clicks for the user's", async () => {
+    let idle = 5000;
+    const { call, of } = user(safari, 0, {
+      tools: {
+        run_steps: (args) => {
+          if (args.foreground_fallback) idle = 0;
+          return refused(args);
+        },
+      },
+      engine: { foreground: { idleMs: async () => idle } },
+    });
+    const steps = [click("Save"), { ...click("Save"), window_id: 21 }];
+    expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({ status: "ok" });
+    expect(of("run_steps")).toHaveLength(4);
   });
 
   it("stays with a user who takes over in the middle of it", async () => {
@@ -91,6 +109,67 @@ describe("an app that only takes input in front", () => {
     });
     await call("computer_act", { app: "Notes", steps: [click("Save")] });
     expect(at.restored).toEqual([]);
+  });
+});
+
+describe("an app that an agent works in", () => {
+  /** The native app keeps apps back, and notes when. Its holds can be broken off. */
+  function guarded(more: WorldOptions = {}) {
+    const holds: Array<{ isOver: boolean }> = [];
+    const made = user(safari, 5000, {
+      ...more,
+      engine: {
+        keepBack: async ({ appId, pid }) => {
+          made.log.push(`keep back ${appId} ${pid}`);
+          const hold = {
+            isOver: false,
+            end: async () => {
+              hold.isOver = true;
+              made.log.push(`let go ${pid}`);
+            },
+          };
+          holds.push(hold);
+          return hold;
+        },
+      },
+    });
+    const happened = () => made.log.filter((entry) => /^(keep|let|run_steps)/.test(entry));
+    return { ...made, holds, happened };
+  }
+  const save = { app: "Notes", steps: [click("Save")] };
+  const KEPT = "keep back com.apple.Notes 100";
+
+  it("is kept behind the user's from before the first step until a while after the last", async () => {
+    vi.useFakeTimers();
+    const { call, happened } = guarded();
+    await call("computer_act", save);
+    await vi.advanceTimersByTimeAsync(4000);
+    await call("computer_act", save);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(happened()).toEqual([KEPT, "run_steps", "run_steps"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(happened()).toEqual([KEPT, "run_steps", "run_steps", "let go 100"]);
+    vi.useRealTimers();
+  });
+
+  it("may come to the front as long as it has to be there", async () => {
+    const { call, happened } = guarded({ tools: { run_steps: refused } });
+    await call("computer_act", save);
+    expect(happened()).toEqual([KEPT, "run_steps", "let go 100", "run_steps", KEPT]);
+  });
+
+  it("is kept back again when the native app was started again", async () => {
+    const { call, happened, holds } = guarded();
+    await call("computer_act", save);
+    holds[0]!.isOver = true;
+    await call("computer_act", save);
+    expect(happened()).toEqual([KEPT, "run_steps", KEPT, "run_steps"]);
+  });
+
+  it("is not kept back by a look at it", async () => {
+    const { call, happened } = guarded();
+    await call("computer_observe", { app: "Notes", screenshot: true });
+    expect(happened()).toEqual([]);
   });
 });
 

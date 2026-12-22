@@ -2,7 +2,8 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { AppPen, drawPath } from "../src/pen.ts";
+import { AppClient } from "../src/appClient.ts";
+import { drawPath } from "../src/pen.ts";
 import { tempDir } from "./helpers.ts";
 
 const servers: NodeNet.Server[] = [];
@@ -10,19 +11,19 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close();
 });
 
-/** A pen at the other end of a socket that does as `serve` says. */
-async function pen(serve: (socket: NodeNet.Socket, job: unknown) => void): Promise<AppPen> {
+/** The app at the other end of a socket, which does as `serve` says. */
+async function app(serve: (socket: NodeNet.Socket, job: unknown) => void): Promise<AppClient> {
   const path =
     process.platform === "win32"
-      ? `\\\\.\\pipe\\vixi-pen-${process.pid}-${servers.length}`
-      : NodePath.join(tempDir(), "pen.sock");
+      ? `\\\\.\\pipe\\vixi-app-${process.pid}-${servers.length}`
+      : NodePath.join(tempDir(), "app.sock");
   const server = NodeNet.createServer((socket) => {
     socket.on("error", () => undefined);
     socket.once("data", (line) => serve(socket, JSON.parse(String(line))));
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(path, resolve));
-  return new AppPen(path);
+  return new AppClient(path);
 }
 
 const job = {
@@ -68,10 +69,10 @@ describe("the path of a stroke", () => {
   });
 });
 
-describe("the pen's client", () => {
+describe("the client of the native app", () => {
   it("sends the job, reports the moves and ends with the answer", async () => {
     let got: unknown;
-    const client = await pen((socket, sent) => {
+    const client = await app((socket, sent) => {
       got = sent;
       socket.write('{"at":[1,2]}\n{"at":[3,');
       socket.write('4]}\n{"ok":true}\n');
@@ -87,7 +88,7 @@ describe("the pen's client", () => {
 
   it("sends clicks and keys", async () => {
     const got: unknown[] = [];
-    const client = await pen((socket, sent) => (got.push(sent), socket.write('{"ok":true}\n')));
+    const client = await app((socket, sent) => (got.push(sent), socket.write('{"ok":true}\n')));
     const click = { at: { x: 1, y: 2 }, count: 1, isRight: false, modifiers: ["shift"] } as const;
     await client.click(7, click, never);
     const keys = [{ key: "a", modifiers: [] }];
@@ -99,7 +100,7 @@ describe("the pen's client", () => {
   });
 
   it("passes on what went wrong", async () => {
-    const client = await pen((socket) => socket.write('{"code":"not_found","error":"gone"}\n'));
+    const client = await app((socket) => socket.write('{"code":"not_found","error":"gone"}\n'));
     await expect(client.draw(job, never, () => {})).rejects.toMatchObject({
       code: "not_found",
       message: "gone",
@@ -115,18 +116,50 @@ describe("the pen's client", () => {
     ];
     const said = await Promise.all(
       answers.map(async (line) => {
-        const client = await pen((socket) => socket.write(`${line}\n`));
+        const client = await app((socket) => socket.write(`${line}\n`));
         return client.focus({ pid: 1, windowId: 7 });
       }),
     );
     expect(said).toEqual([{ password: true }, { password: false, at: { x: 25, y: 40 } }, {}, {}]);
   });
 
+  it("counts the user as there when nobody says otherwise", async () => {
+    const said = async (line: string) => (await app((socket) => socket.write(`${line}\n`))).user();
+    expect(await said('{"idleMs":1200,"pid":5,"windowId":7}')).toEqual({
+      idleMs: 1200,
+      front: { pid: 5, windowId: 7 },
+    });
+    expect(await said("what?")).toEqual({ idleMs: 0 });
+  });
+
+  it("keeps an app back for as long as it is asked to, or the native app lives", async () => {
+    let got: unknown;
+    let leave = () => {};
+    let hungUp = () => {};
+    const closed = new Promise<void>((resolve) => (hungUp = resolve));
+    const client = await app((socket, sent) => {
+      got = sent;
+      leave = () => socket.destroy();
+      socket.on("close", hungUp);
+      socket.write('{"ok":true}\n');
+    });
+    const notes = { appId: "com.apple.Notes", pid: 100 };
+    const hold = await client.keepBack(notes);
+    expect(got).toEqual({ keepBack: { id: "com.apple.Notes", pid: 100 } });
+    expect(hold.isOver).toBe(false);
+    await hold.end();
+    await closed;
+    const other = await client.keepBack(notes);
+    leave();
+    await other.end();
+    expect(other.isOver).toBe(true);
+  });
+
   it("hangs up when stopped, which lifts the pen", async () => {
     const stop = new AbortController();
     let hungUp = () => {};
     const closed = new Promise<void>((resolve) => (hungUp = resolve));
-    const client = await pen((socket) => {
+    const client = await app((socket) => {
       socket.on("close", hungUp);
       stop.abort();
     });
@@ -137,9 +170,9 @@ describe("the pen's client", () => {
   });
 
   it("fails when there is no pen, or it goes away", async () => {
-    const nobody = new AppPen(NodePath.join(tempDir(), "none.sock"));
+    const nobody = new AppClient(NodePath.join(tempDir(), "none.sock"));
     await expect(nobody.draw(job, never, () => {})).rejects.toMatchObject({ code: "unavailable" });
-    const leaves = await pen((socket) => socket.destroy());
+    const leaves = await app((socket) => socket.destroy());
     await expect(leaves.draw(job, never, () => {})).rejects.toMatchObject({ code: "unavailable" });
   });
 });

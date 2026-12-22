@@ -19,7 +19,8 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   host app. They are missing from `computer_list`, and every tool refuses them. An app is judged by the id the system gives it,
   not by what the agent calls it.
 - **Always asks you, every time:** terminals, System Settings, Mail, Messages and banking apps; the clipboard; force-quitting;
-  a picture of the full screen. "Always allow" does not apply to these. `VIXI_COMPUTER_APPROVAL_MODE=ask` makes every app ask
+  a picture of the full screen. "Always allow" does not apply to these. An approval is for one call, and is gone
+  after five minutes if that never comes. `VIXI_COMPUTER_APPROVAL_MODE=ask` makes every app ask
   before its first use.
 - **No typing into password fields** ([`src/passwords.ts`](src/passwords.ts)). Right before a step types, presses a shortcut or
   picks a menu item, Vixi asks macOS what has the keyboard. If it is a password field, the agent gets a `handoff` answer and
@@ -33,6 +34,9 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   on that window are refused for two minutes, or until you dismiss it. After Take over, until you hand the window back, or for
   15 minutes. Quitting the app counts as a call on its windows. Cancelling in your MCP client ends the call you cancel; closing
   the client ends all of its work.
+- **It works behind you.** An app that puts itself in front while an agent works in it is sent back, so that what you type does
+  not end up in there. To tell your choice from the app's, Vixi watches for clicks and for the Command and Control keys while
+  an agent works. It does not see what you type.
 - **A record.** Every action is a line in `~/.vixi-computer/audit.jsonl`: which session, app, window and steps, without the text
   that was typed.
 
@@ -48,8 +52,8 @@ An agent can be wrong, or be talked into something by text it reads on the scree
 ### 3. Other programs and web pages on your computer
 
 - **Files and sockets.** `~/.vixi-computer` is `0700` and must be a real directory of yours, not a link. The three sockets in
-  it, the approvals and the log are yours alone too. The pen's socket also checks that the process at the other end is yours. Message sizes are
-  limited.
+  it, the approvals and the log are yours alone too. The native app's socket also checks that the process at the other end is yours. Message
+  sizes are limited.
 - **The approval page** for MCP clients without elicitation listens on `127.0.0.1` only. It checks the `Host` header, uses
   one-time links with 192 random bits that expire after five minutes, refuses posts from other sites, escapes everything it
   shows and can't be framed. A client that supports elicitation is the better choice, because an agent that can also drive your

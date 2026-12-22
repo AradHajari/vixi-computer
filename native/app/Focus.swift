@@ -3,7 +3,7 @@
 // the typing goes.
 import AppKit
 
-struct Focus: Encodable {
+struct Focus {
   /// Whether it is a password field. Nil when the app does not say which control it is.
   var password: Bool?
   /// Where typed text goes, as x, y, width and height in the window's own points: that control, or the insertion point in
@@ -14,13 +14,6 @@ struct Focus: Encodable {
   private static let vague = [
     kAXApplicationRole, kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole, "AXWebArea",
   ]
-  /// AXUIElement has no public way to its window's number.
-  private static let windowNumber = dlsym(
-    UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow"
-  ).map {
-    unsafeBitCast(
-      $0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
-  }
 
   /// Of an app, if the keyboard is in that window of it.
   init(pid: pid_t, window: CGWindowID) {
@@ -29,11 +22,9 @@ struct Focus: Encodable {
     guard let focused = app.element(kAXFocusedUIElementAttribute) else { return }
     // Wherever it is: no password field of the app gets any text.
     if focused.value(kAXSubroleAttribute) == kAXSecureTextFieldSubrole { password = true }
-    guard let home = focused.element(kAXWindowAttribute), let windowNumber = Self.windowNumber,
+    guard let home = focused.element(kAXWindowAttribute), home.windowNumber == window,
       let role: String = focused.value(kAXRoleAttribute), !Self.vague.contains(role)
     else { return }
-    var number: CGWindowID = 0
-    guard windowNumber(home, &number) == .success, number == window else { return }
     password = password ?? (role.hasPrefix("AXText") && focused.isNamedAsSecret)
     if let box = focused.insertionPoint ?? focused.frame, let origin = home.frame?.origin {
       frame = [box.minX - origin.x, box.minY - origin.y, box.width, box.height]
@@ -42,6 +33,21 @@ struct Focus: Encodable {
 }
 
 extension AXUIElement {
+  /// There is no public way from a window to its number.
+  private static let numberOf = dlsym(
+    UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow"
+  ).map {
+    unsafeBitCast(
+      $0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
+  }
+
+  /// Of a window.
+  var windowNumber: CGWindowID? {
+    var number: CGWindowID = 0
+    guard Self.numberOf?(self, &number) == .success else { return nil }
+    return number
+  }
+
   func value<T>(_ attribute: String) -> T? {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(self, attribute as CFString, &value)

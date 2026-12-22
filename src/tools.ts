@@ -133,7 +133,7 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
   },
   {
     name: "computer_act",
-    description: `Runs 1 to ${MAX_STEPS} steps in the background, without the user's mouse or keyboard focus, and returns what changed in each window: no need to observe afterwards. Put everything you already know how to do into one call. It stops at the first step that fails.
+    description: `Runs a batch of up to ${MAX_STEPS} steps in the background, without the user's mouse or keyboard focus, and returns what changed in each window: no need to observe afterwards. Put everything you already know how to do into one call. It stops at the first step that fails.
 Steps, all flat like {"tool":"click","ref":"e12"}:
 click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers; "B2:D9" as a ref of click selects these cells
 type: text, ref; a tab or line break in it goes to the next cell or line, so one step fills a table; what you type into a cell is entered

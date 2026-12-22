@@ -21,19 +21,24 @@ struct Click: Decodable {
     try target.whileActive { target in
       if count > 0 { target.prime(at: point) }
       try target.holding(modifiers) { flags in
-        // Twice, as an app may take the first one for the mouse coming in.
-        for _ in 0..<2 {
+        func move() {
           target.mouse(.mouseMoved, at: point, phase: 2, clicks: 0, flags: flags)
           Thread.sleep(forTimeInterval: 0.016)
         }
+        // An app may take the first one for the mouse coming in.
+        move()
+        if count == 0 { move() }
         for click in stride(from: 1, through: count, by: 1) {
+          // Blender takes the second press for a click of its own only after a move.
+          move()
           let (down, up): (CGEventType, CGEventType) =
             isRight ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
           let button: CGMouseButton = isRight ? .right : .left
           target.mouse(down, at: point, phase: 3, clicks: click, button: button, flags: flags)
           Thread.sleep(forTimeInterval: 0.03)
           target.mouse(up, at: point, phase: 3, clicks: click, button: button, flags: flags)
-          Thread.sleep(forTimeInterval: 0.03)
+          // An app has to have dealt with the first click when the second one comes.
+          Thread.sleep(forTimeInterval: click < count ? 0.1 : 0.03)
         }
       }
     }

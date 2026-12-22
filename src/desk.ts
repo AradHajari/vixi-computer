@@ -1,4 +1,5 @@
 // What every tool works with: the driver, the windows and who may use them, and the cursor the user sees in them.
+import type { Focus } from "./appClient.ts";
 import type { ConsentStore } from "./consent.ts";
 import { WindowControl } from "./control.ts";
 import {
@@ -7,6 +8,7 @@ import {
   type DriverResult,
   type Drivers,
 } from "./driver/mcpStdio.ts";
+import { FrontGuard, type GuardedApp, type KeepBack } from "./frontGuard.ts";
 import {
   ForegroundGate,
   LeaseTable,
@@ -15,10 +17,10 @@ import {
   type Front,
 } from "./leases.ts";
 import { noOverlay, type CursorMessage, type Overlay } from "./overlay.ts";
-import type { Focus, Pen } from "./pen.ts";
+import type { Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
 import { isBlockedApp, isProtectedApp } from "./policy.ts";
-import { macIdleMs, pause } from "./presence.ts";
+import { pause } from "./presence.ts";
 import {
   Refused,
   type CallerContext,
@@ -68,6 +70,8 @@ export interface Run {
   readonly admitted: Set<string>;
   /** The apps it has brought to the front, while it has the foreground gate. */
   gated?: Set<number>;
+  /** The apps it keeps behind the user's, once they are. */
+  readonly kept: Map<string, Promise<() => void>>;
 }
 
 export const newRun = (caller: CallerContext): Run => {
@@ -78,6 +82,7 @@ export const newRun = (caller: CallerContext): Run => {
     abort: (reason) => controller.abort(reason),
     held: new Set(),
     admitted: new Set(),
+    kept: new Map(),
   };
 };
 
@@ -87,6 +92,8 @@ export interface DeskOptions {
   readonly overlay?: Overlay;
   readonly pen?: Pen;
   readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
+  readonly makeKey?: (window: { pid: number; windowId: number }) => Promise<void>;
+  readonly keepBack?: KeepBack;
   readonly platform?: HealthReport["platform"];
   /** What the cursor says, in the user's language. */
   readonly words?: Words;
@@ -100,6 +107,7 @@ export class Desk {
   readonly overlay: Overlay;
   readonly pen: Pen | undefined;
   readonly focus: NonNullable<DeskOptions["focus"]>;
+  readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
   readonly now: () => number;
@@ -110,6 +118,7 @@ export class Desk {
   readonly hooks: ForegroundHooks;
   readonly memories = new Map<string, WindowMemory>();
   private readonly gate: ForegroundGate;
+  private readonly guard: FrontGuard | undefined;
   /** Remote viewers of the windows: they get a new picture sooner when something happens. */
   private readonly live: Pick<StreamHub, "isWatching" | "bump">;
 
@@ -120,6 +129,8 @@ export class Desk {
     this.overlay = options.overlay ?? noOverlay;
     this.pen = options.pen;
     this.focus = options.focus ?? (async () => ({}));
+    this.makeKey = options.makeKey ?? (async () => undefined);
+    this.guard = options.keepBack && new FrontGuard(options.keepBack);
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;
@@ -129,7 +140,8 @@ export class Desk {
     this.windows = new WindowDirectory((tool) => this.system(tool, {}), this.now);
     this.windows.onList = () => this.forgetClosed();
     this.hooks = {
-      idleMs: macIdleMs,
+      // Unknown counts as now, so that nothing barges in.
+      idleMs: async () => 0,
       wait: pause,
       frontmost: async () => {
         await this.windows.list();
@@ -146,6 +158,7 @@ export class Desk {
   async drive(run: Run, tool: string, args: Args): Promise<DriverResult> {
     const { threadId } = run.caller;
     const session = threadId.slice(0, 64);
+    await Promise.all(run.kept.values());
     const result = await this.ask(threadId, tool, { ...args, session }, { signal: run.signal });
     if (run.signal.aborted) throw new DriverTransportError("aborted", "stopped");
     return result;
@@ -229,8 +242,15 @@ export class Desk {
     run.admitted.add(target.appId);
   }
 
+  /** From now until a while after the call. */
+  private keepBehind(run: Run, { appId, pid }: GuardedApp): void {
+    const key = `${appId} ${pid ?? ""}`;
+    if (this.guard && !run.kept.has(key)) run.kept.set(key, this.guard.keep({ appId, pid }));
+  }
+
   /** Makes sure that nobody else has a window of an app that a call is about to do something to, and lets Stop end the call. */
   claimApp(run: Run, app: Target, write: boolean): void {
+    this.keepBehind(run, app);
     for (const window of this.windows.ofApp(app)) {
       this.checkFree(run, window, write);
       run.held.add(window.windowId);
@@ -261,8 +281,11 @@ export class Desk {
       this.consent.giveBack(spent);
       throw error;
     }
-    for (const { appId, name, windowId } of windows) {
-      if (write) this.leases.acquire(leaseKey(appId, windowId), run.caller.threadId);
+    for (const { appId, pid, name, windowId } of windows) {
+      if (write) {
+        this.leases.acquire(leaseKey(appId, windowId), run.caller.threadId);
+        this.keepBehind(run, { appId, pid });
+      }
       run.held.add(windowId);
       this.control.enter(windowId, name, run);
     }
@@ -270,6 +293,7 @@ export class Desk {
 
   release(run: Run): void {
     for (const windowId of run.held) this.control.leave(windowId, run);
+    for (const kept of run.kept.values()) void kept.then((letGo) => letGo());
   }
 
   audit(run: Run, target: Target, entry: { type: string } & Args): void {
@@ -302,13 +326,13 @@ export class Desk {
       // The user may have come back since the gate opened.
       await this.gate.quiet(run.signal);
       if (pid !== undefined) run.gated.add(pid);
-      return burst();
+      return this.gate.busy(burst);
     }
     const pids = new Set(pid === undefined ? [] : [pid]);
     const gated = async () => {
       run.gated = pids;
       try {
-        return await burst();
+        return await (this.guard?.lift(burst) ?? burst());
       } finally {
         delete run.gated;
       }
