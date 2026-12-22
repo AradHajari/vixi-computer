@@ -54,8 +54,8 @@ export interface Overlay {
   set(windowId: number, state: OverlayState, app: string): void;
   cursor(windowId: number, message: CursorMessage): Promise<Arrival>;
   follow(windowId: number, message: CursorMessage): void;
-  /** Shows the "Your turn" banner; without a message it goes away. */
-  handoff(windowId: number, message?: string): void;
+  /** Shows the "Your turn" banner; without a message it goes away. Returns whether there is an overlay to show it. */
+  handoff(windowId: number, message?: string): boolean;
   /** Off while real clicks are sent, so that one can never land on the bar. */
   interactive(on: boolean): void;
   remove(windowId: number): void;
@@ -69,7 +69,7 @@ export const noOverlay: Overlay = {
   set: () => undefined,
   cursor: async () => UNSEEN,
   follow: () => undefined,
-  handoff: () => undefined,
+  handoff: () => false,
   interactive: () => undefined,
   remove: () => undefined,
   onEvent: () => undefined,
@@ -119,8 +119,9 @@ export class NativeOverlay implements Overlay {
     this.send({ op: "cursor", windowId, cursor });
   }
 
-  handoff(windowId: number, message?: string): void {
+  handoff(windowId: number, message?: string): boolean {
     this.send({ op: "handoff", windowId, open: message !== undefined, message });
+    return this.child !== undefined;
   }
 
   interactive(on: boolean): void {

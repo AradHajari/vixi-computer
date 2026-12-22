@@ -13,7 +13,7 @@ export interface McpToolAnnotations {
 export interface ComputerToolSchema {
   readonly name: ComputerToolName;
   readonly description: string;
-  readonly inputSchema: Record<string, unknown>;
+  readonly inputSchema: { readonly properties: Readonly<Record<string, unknown>> };
   readonly annotations: McpToolAnnotations;
 }
 
@@ -31,6 +31,23 @@ export const STEP_TOOLS = [
   "invoke_menu",
 ] as const;
 
+const ELEMENT = ["element_token", "role", "name"];
+const WHERE = [...ELEMENT, "x", "y"];
+/** What a step may say. The driver takes more, such as another window, the front, or a file to write a picture to. */
+const STEP_ARGS: Readonly<Record<(typeof STEP_TOOLS)[number], ReadonlyArray<string>>> = {
+  click: [...WHERE, "count", "modifier"],
+  double_click: WHERE,
+  right_click: [...WHERE, "modifier"],
+  set_value: [...ELEMENT, "value"],
+  type_text: [...ELEMENT, "text", "delay_ms"],
+  press_key: [...ELEMENT, "key", "modifiers"],
+  hotkey: [...ELEMENT, "keys"],
+  scroll: [...WHERE, "direction", "amount", "by"],
+  drag: ["from_x", "from_y", "to_x", "to_y", "duration_ms", "modifier"],
+  move_cursor: ["x", "y"],
+  invoke_menu: ["path"],
+};
+
 export interface Step {
   readonly tool: (typeof STEP_TOOLS)[number];
   readonly args?: Readonly<Record<string, unknown>>;
@@ -46,6 +63,7 @@ export interface DrawArgs {
 const MAX_STEPS = 25;
 const MAX_STROKES = 50;
 const MAX_POINTS = 2000;
+const MAX_STROKE_MS = 10_000;
 
 const target = {
   app: { type: "string", description: "App name or id from computer_list." },
@@ -81,10 +99,11 @@ const step = {
     args: {
       type: "object",
       description:
-        "Where: element_token (`<snapshot_id>:N` for row [N]), or role / name, or x / y in pixels of the last screenshot (drag: from_x, from_y, to_x, to_y). What: text (type_text), value (set_value), key and modifiers (press_key), keys (hotkey), direction and amount (scroll), path (invoke_menu).",
+        "Where: element_token (`<snapshot_id>:N` for row [N]), or role / name, or for the mouse x / y in pixels of the last screenshot (drag: from_x, from_y, to_x, to_y). What: text (type_text; a tab or line break in it presses Tab or Return, so one step can fill a table), value (set_value), key and modifiers (press_key), keys (hotkey), direction and amount (scroll), path (invoke_menu).",
     },
   },
   required: ["tool"],
+  additionalProperties: false,
 };
 
 const point = {
@@ -98,6 +117,7 @@ const schema = (properties: Record<string, unknown>, required: ReadonlyArray<str
   type: "object",
   properties,
   ...(required.length > 0 ? { required } : {}),
+  additionalProperties: false,
 });
 
 const annotations = (
@@ -147,15 +167,22 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
   {
     name: "computer_act",
     description:
-      "Acts in one window in the background, without the user's mouse or keyboard focus: one action, or up to 25 steps in order that end at the first failure. look_after reads the window afterwards in the same call.",
-    inputSchema: schema({
-      ...target,
-      action: step,
-      steps: { type: "array", items: step, minItems: 1, maxItems: MAX_STEPS },
-      delay_ms: { type: "integer", minimum: 0, maximum: 2000, description: "Pause between steps." },
-      look_after: { type: "boolean", description: "Read the window after the last step." },
-      ...look,
-    }),
+      "Acts in one window in the background, without the user's mouse or keyboard focus: 1 to 25 steps in order, ending at the first failure. look_after reads the window afterwards in the same call, or the dialog the steps opened.",
+    inputSchema: schema(
+      {
+        ...target,
+        steps: { type: "array", items: step, minItems: 1, maxItems: MAX_STEPS },
+        delay_ms: {
+          type: "integer",
+          minimum: 0,
+          maximum: 2000,
+          description: "Pause between steps.",
+        },
+        look_after: { type: "boolean", description: "Read the window after the last step." },
+        ...look,
+      },
+      ["steps"],
+    ),
     annotations: annotations("Act in a window", { destructiveHint: true, openWorldHint: true }),
   },
   {
@@ -167,7 +194,7 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
       points: { type: "array", items: point },
       strokes: { type: "array", items: { type: "array", items: point } },
       smooth: { type: "boolean" },
-      duration_ms: { type: "number" },
+      duration_ms: { type: "integer", minimum: 0, maximum: MAX_STROKE_MS },
     }),
     annotations: annotations("Draw in a window", { destructiveHint: true }),
   },
@@ -201,7 +228,12 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
       {
         ...target,
         message: { type: "string", description: "What the user should do." },
-        timeout_ms: { type: "number", description: "Default 300000." },
+        timeout_ms: {
+          type: "integer",
+          minimum: 1000,
+          maximum: 900_000,
+          description: "Default 300000.",
+        },
       },
       ["message"],
     ),
@@ -222,6 +254,8 @@ const isNumber = (v: unknown): v is number => typeof v === "number" && Number.is
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const isText = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+const unknownKey = (args: Record<string, unknown>, known: ReadonlyArray<string>) =>
+  Object.keys(args).find((key) => !known.includes(key));
 const isOneOf = (v: unknown, options: ReadonlyArray<string>) =>
   options.includes(v as string) ? undefined : options.join(", ");
 
@@ -234,14 +268,21 @@ function range(args: Record<string, unknown>, key: string, min: number, max: num
 }
 
 function checkSteps(args: Record<string, unknown>): string | undefined {
-  const steps = args.steps ?? (args.action === undefined ? [] : [args.action]);
-  if (!Array.isArray(steps) || steps.length === 0) return "give action or steps";
+  const steps = args.steps;
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return 'steps must be a list like [{"tool": "click", "args": {"name": "Save"}}]';
+  }
   if (steps.length > MAX_STEPS) return `at most ${MAX_STEPS} steps per call`;
   for (const [i, raw] of steps.entries()) {
     if (!isObject(raw)) return `steps[${i}] must be an object`;
     const unknown = isOneOf(raw.tool, STEP_TOOLS);
     if (unknown) return `steps[${i}].tool must be one of ${unknown}`;
+    const extra = unknownKey(raw, ["tool", "args"]);
+    if (extra) return `steps[${i}] has tool and args: put ${extra} in args`;
     if (raw.args !== undefined && !isObject(raw.args)) return `steps[${i}].args must be an object`;
+    const takes = STEP_ARGS[raw.tool as Step["tool"]];
+    const stray = unknownKey(raw.args ?? {}, takes);
+    if (stray) return `steps[${i}]: ${raw.tool} takes ${takes.join(", ")}, not ${stray}`;
     const path = raw.args?.path;
     if (
       raw.tool === "invoke_menu" &&
@@ -257,9 +298,8 @@ function checkStrokes(args: Record<string, unknown>): string | undefined {
   const strokes = args.strokes ?? (args.points === undefined ? undefined : [args.points]);
   if (!Array.isArray(strokes) || strokes.length === 0) return "give points or strokes";
   if (strokes.length > MAX_STROKES) return `at most ${MAX_STROKES} strokes per call`;
-  if (args.duration_ms !== undefined && !isNumber(args.duration_ms)) {
-    return "duration_ms must be a number";
-  }
+  const slow = range(args, "duration_ms", 0, MAX_STROKE_MS);
+  if (slow) return slow;
   let points = 0;
   for (const [i, stroke] of strokes.entries()) {
     const name = args.strokes === undefined ? "points" : `strokes[${i}]`;
@@ -278,6 +318,11 @@ function checkStrokes(args: Record<string, unknown>): string | undefined {
 export function validateToolArgs(name: ComputerToolName, raw: unknown): string | undefined {
   if (!isObject(raw)) return "arguments must be a JSON object";
   const args = raw;
+  const known = Object.keys(
+    COMPUTER_TOOLS.find((tool) => tool.name === name)!.inputSchema.properties,
+  );
+  const stray = unknownKey(args, known);
+  if (stray) return `${name} takes ${known.join(", ")}, not ${stray}`;
   const windowId = args.window_id;
   if (windowId !== undefined && !(Number.isInteger(windowId) && Number(windowId) >= 0)) {
     return "window_id must be a non-negative integer";
@@ -291,7 +336,8 @@ export function validateToolArgs(name: ComputerToolName, raw: unknown): string |
       if (!targeted && args.full_screen !== true) return "give app or window_id";
       return range(args, "max_dimension", 64, 4096) ?? range(args, "max_elements", 1, 2000);
     case "computer_act":
-      return targeted ? checkSteps(args) : "give app or window_id";
+      if (!targeted) return "give app or window_id";
+      return checkSteps(args) ?? range(args, "max_dimension", 64, 4096);
     case "computer_draw":
       return targeted ? checkStrokes(args) : "give app or window_id";
     case "computer_app": {

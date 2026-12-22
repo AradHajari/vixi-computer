@@ -108,23 +108,26 @@ export function driverPool(start: () => Promise<McpStdioDriver> = startDriver): 
   const sessions = new Map<string, Promise<McpStdioDriver>>();
   // The first session installs and starts the app; the others wait for it.
   let starting: Promise<unknown> = Promise.resolve();
+  const open = () => {
+    const next = starting.then(start);
+    starting = next.catch(() => undefined);
+    return next;
+  };
   return {
-    get: async (session) => {
-      const existing = await sessions.get(session)?.catch(() => undefined);
-      if (existing?.alive) return existing;
-      const next = starting.then(start);
-      starting = next.catch(() => undefined);
+    get: (session) => {
+      const last = sessions.get(session);
+      const next = last ? last.then((driver) => (driver.alive ? driver : open()), open) : open();
+      // Before anything is awaited, so that two calls at once share one driver.
       sessions.set(session, next);
-      next.catch(() => sessions.delete(session));
       return next;
     },
     close: async (session) => {
       const ending = session === undefined ? [...sessions.keys()] : [session];
       await Promise.all(
         ending.map(async (name) => {
-          const driver = await sessions.get(name)?.catch(() => undefined);
+          const driver = sessions.get(name);
           sessions.delete(name);
-          await driver?.close();
+          await driver?.then((d) => d.close()).catch(() => undefined);
         }),
       );
     },
@@ -153,12 +156,13 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
   const language = await systemLanguage();
   const overlay = mac ? new NativeOverlay(language) : noOverlay;
   const drivers = driverPool();
+  const app = mac ? new AppPen(penSocket()) : undefined;
   const engine = new ComputerEngine({
     drivers,
     consent,
     overlay,
     words: language.words,
-    ...(mac ? { pen: new AppPen(penSocket()) } : {}),
+    ...(app ? { pen: app, focus: (window) => app.focus(window) } : {}),
   });
 
   let shuttingDown = false;
@@ -176,10 +180,11 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     overlay.close();
     await drivers.close().catch(() => undefined);
     if (mac) await stopMacApp();
-    for (const socket of connections) socket.destroy();
     server.close();
     if (process.platform !== "win32") NodeFS.rmSync(socketPath, { force: true });
     release();
+    // Last: to a client this is the sign that a new daemon can start.
+    for (const socket of connections) socket.destroy();
     process.exit(0);
   };
 
@@ -200,14 +205,14 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       case "health":
         return engine.health();
       case "tool.call":
-        if (request.params?.caller?.threadId) threads.add(request.params.caller.threadId);
+        threads.add(request.params.caller.threadId);
         return engine.call(request.params.name, request.params.args, request.params.caller);
       case "consent.list":
         return consent.list();
       case "consent.respond":
         return { ok: consent.respond(request.params.requestId, request.params.scope) };
       case "stop":
-        return engine.stop(request.params.threadId);
+        return engine.stop(request.params?.threadId);
       case "stream.subscribe": {
         const streamId: string = engine.stream.subscribe(
           request.params.windowId,
@@ -233,7 +238,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
         engine.stream.ack(request.params.streamId, request.params.seq);
         return { ok: true };
       case "audit.tail":
-        return consent.tailAudit(request.params.limit);
+        return consent.tailAudit(request.params?.limit);
       case "grants.list":
         return consent.listAlways();
       case "grants.revoke":
@@ -241,6 +246,8 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       case "shutdown":
         setImmediate(() => void shutdown());
         return { ok: true };
+      default:
+        throw new Error(`unknown method ${(request as { method: string }).method}`);
     }
   };
 
@@ -262,7 +269,8 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       while ((newline = buffer.indexOf("\n")) >= 0) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
-        if (!line.trim()) continue;
+        // A daemon on its way out takes nothing new: its clients see the connection close, and start the next one.
+        if (!line.trim() || shuttingDown) continue;
         let parsed: unknown;
         try {
           parsed = JSON.parse(line);

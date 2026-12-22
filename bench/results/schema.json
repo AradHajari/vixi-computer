@@ -1,0 +1,26 @@
+[
+  {
+    "name": "vixi-computer 2.0.0",
+    "tools": 8,
+    "tokens": 1570,
+    "annotated": 8
+  },
+  {
+    "name": "cua-driver 0.83.0",
+    "tools": 4,
+    "tokens": 1656,
+    "annotated": 0
+  },
+  {
+    "name": "cua-driver 0.83.0, full tool list",
+    "tools": 60,
+    "tokens": 27500,
+    "annotated": 60
+  },
+  {
+    "name": "Peekaboo 4.10.0",
+    "tools": 26,
+    "tokens": 12229,
+    "annotated": 0
+  }
+]

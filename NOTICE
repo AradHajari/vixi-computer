@@ -5,5 +5,7 @@ This project is licensed under the MIT License (see LICENSE).
 
 Third-party components:
 - cua-driver (https://github.com/trycua/cua), MIT License.
-  Downloaded at runtime via `vixi-computer fetch-driver` with SHA-256 verification.
+  Downloaded by `vixi-computer setup`, which checks its SHA-256.
+  native/app/Pen.swift follows its recipe for mouse events in background windows.
   See the LICENSE and THIRD_PARTY_NOTICES.md files shipped inside the downloaded archive.
+- scripts/demo/The Starry Night.jpg: Vincent van Gogh, 1889. Public domain.

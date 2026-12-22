@@ -13,6 +13,8 @@ const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
 
 const LAUNCHER = "vixi-computer-use";
 const START_TIMEOUT_MS = 10_000;
+/** The driver's own commands answer at once, or not at all if it hangs. */
+const COMMAND = { env: quietEnv(), timeout: 5000 };
 
 const PLIST: Readonly<Record<string, string>> = {
   CFBundleDisplayName: "Vixi Computer Use",
@@ -31,11 +33,13 @@ export const penSocket = () => NodePath.join(computerHome(), "pen.sock");
 export const driverBinary = (app = macAppPath()) =>
   NodePath.join(app, "Contents", "MacOS", "cua-driver");
 
-const quietEnv = {
-  ...process.env,
-  CUA_DRIVER_RS_TELEMETRY_ENABLED: "0",
-  CUA_DRIVER_RS_UPDATE_CHECK: "0",
-};
+function quietEnv() {
+  return {
+    ...process.env,
+    CUA_DRIVER_RS_TELEMETRY_ENABLED: "0",
+    CUA_DRIVER_RS_UPDATE_CHECK: "0",
+  };
+}
 
 /**
  * Makes the app, unless the one there is already made of the same parts. A new one is a new app to macOS, which then asks
@@ -46,7 +50,7 @@ export async function installMacApp(driverRoot: string): Promise<string> {
   const launcher = bundledFile(LAUNCHER);
   const icon = bundledFile("AppIcon.icns");
   if (!launcher || !icon) throw new Error(`${LAUNCHER} is missing: run npm run build:all`);
-  const identity = process.env.VIXI_SIGN_IDENTITY ?? "-";
+  const identity = process.env.VIXI_SIGN_IDENTITY || "-";
   const hash = NodeCrypto.createHash("sha256");
   for (const part of [JSON.stringify(PLIST), driverRoot, identity]) hash.update(part);
   for (const file of [launcher, icon]) hash.update(NodeFS.readFileSync(file));
@@ -85,7 +89,7 @@ export async function installMacApp(driverRoot: string): Promise<string> {
 
 async function isRunning(): Promise<boolean> {
   if (!NodeFS.existsSync(driverBinary())) return false;
-  return execFile(driverBinary(), ["status", "--socket", driverSocket()], { env: quietEnv }).then(
+  return execFile(driverBinary(), ["status", "--socket", driverSocket()], COMMAND).then(
     () => true,
     () => false,
   );
@@ -95,6 +99,8 @@ async function isRunning(): Promise<boolean> {
 export async function startMacApp(app: string): Promise<void> {
   if (await isRunning()) return;
   const sockets = ensurePrivateDir(computerHome());
+  // The driver does not start over a socket file, and a crash or a power cut leaves one behind.
+  NodeFS.rmSync(driverSocket(), { force: true });
   await execFile("open", ["-n", "-g", "-j", "-a", app, "--args", "--sockets", sockets]);
   for (const until = Date.now() + START_TIMEOUT_MS; Date.now() < until;) {
     if (await isRunning()) return;
@@ -105,12 +111,15 @@ export async function startMacApp(app: string): Promise<void> {
 
 export async function stopMacApp(): Promise<void> {
   if (!NodeFS.existsSync(driverBinary())) return;
-  await execFile(driverBinary(), ["stop", "--socket", driverSocket()], { env: quietEnv }).catch(
+  await execFile(driverBinary(), ["stop", "--socket", driverSocket()], COMMAND).catch(
     () => undefined,
   );
 }
 
 /** Lets macOS ask the user for each permission, one after another, and ends when it has every answer. */
 export async function askForPermissions(app: string): Promise<void> {
-  await execFile("open", ["-n", "-W", "-a", app, "--args", "--setup"]);
+  await execFile("open", ["-n", "-W", "-a", app, "--args", "--setup"]).catch((error: Error) => {
+    // With nothing left to ask the app is gone before `open` can wait for it.
+    if (!error.message.includes("No such process")) throw error;
+  });
 }

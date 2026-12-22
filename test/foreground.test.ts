@@ -4,13 +4,10 @@ import type { Front } from "../src/leases.ts";
 import { answer, world, type WorldOptions } from "./helpers.ts";
 
 const click = (name: string) => ({ tool: "click", args: { name } });
-const refused = (args: Record<string, unknown>, at = 0) =>
+const refused = (args: Record<string, unknown>) =>
   args.foreground_fallback
     ? answer({ steps: [] })
-    : answer({
-        failed_step: at,
-        steps: [{ index: at, ok: false, code: "background_unavailable" }],
-      });
+    : answer({ failed_step: 0, steps: [{ ok: false, code: "background_unavailable" }] });
 
 /** A user in front of `front`, last seen `idle` ms ago. */
 function user(front: Front, idle: number, more: WorldOptions = {}) {
@@ -46,7 +43,7 @@ describe("an app that only takes input in front", () => {
         },
       },
     });
-    const outcome = await call("computer_act", { app: "Notes", action: click("Save") });
+    const outcome = await call("computer_act", { app: "Notes", steps: [click("Save")] });
     expect(outcome).toMatchObject({ status: "ok", result: { foreground: true } });
     expect(of("run_steps")).toHaveLength(2);
     expect(at.restored).toEqual([safari]);
@@ -56,20 +53,27 @@ describe("an app that only takes input in front", () => {
     ]);
   });
 
-  it("does not repeat the steps that ran in the background", async () => {
-    const { call, of } = user(safari, 5000, {
-      visible: false,
-      tools: { run_steps: (args) => refused(args, 1) },
+  it("stays with a user who takes over in the middle of it", async () => {
+    const { call, at, press } = user(safari, 5000, {
+      tools: {
+        run_steps: (args) => {
+          if (args.foreground_fallback) {
+            at.front = { pid: 100, windowId: 11 };
+            press({ event: "button", windowId: 11, action: "takeover" });
+          }
+          return refused(args);
+        },
+      },
     });
-    const steps = [click("Save"), click("Search"), click("Save")];
-    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
-    const again = of("run_steps")[1]!.steps as Array<{ args: { name: string } }>;
-    expect(again.map((step) => step.args.name)).toEqual(["Search", "Save"]);
+    expect(await call("computer_act", { app: "Notes", steps: [click("Save")] })).toMatchObject({
+      code: "user_took_over",
+    });
+    expect(at.restored).toEqual([]);
   });
 
   it("is left alone while the user is typing", async () => {
     const { call, of } = user(safari, 100, { tools: { run_steps: (args) => refused(args) } });
-    expect(await call("computer_act", { app: "Notes", action: click("Save") })).toMatchObject({
+    expect(await call("computer_act", { app: "Notes", steps: [click("Save")] })).toMatchObject({
       status: "error",
       code: "user_active",
     });
@@ -85,13 +89,13 @@ describe("an app that only takes input in front", () => {
         },
       },
     });
-    await call("computer_act", { app: "Notes", action: click("Save") });
+    await call("computer_act", { app: "Notes", steps: [click("Save")] });
     expect(at.restored).toEqual([]);
   });
 });
 
 describe("another window of the app the user is in", () => {
-  const downloads = { app: "Safari", window_id: 52, action: click("Save") };
+  const downloads = { app: "Safari", window_id: 52, steps: [click("Save")] };
 
   it("waits for a pause, because the user's keys would follow", async () => {
     const { call, of, at } = user(safari, 100);

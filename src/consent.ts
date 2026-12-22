@@ -18,7 +18,6 @@ import type {
 /** Reasons that never ride on a standing `always` grant: each use asks again. */
 export const ALWAYS_ASK_REASONS: ReadonlySet<ConsentReason> = new Set([
   "clipboard",
-  "recording",
   "kill_app",
   "protected_app",
   "full_screen",

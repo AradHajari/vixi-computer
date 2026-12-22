@@ -71,13 +71,15 @@ export interface ForegroundHooks {
   idleMs(): Promise<number>;
   frontmost(): Promise<Front | undefined>;
   restore(front: Front): Promise<void>;
-  wait(ms: number): Promise<void>;
+  wait(ms: number, signal: AbortSignal): Promise<void>;
 }
+
+/** Why a call was aborted, when the user pressed Take over: the window is theirs now, and stays in front. */
+export const TAKEN_OVER = "taken over";
 
 /**
  * Foreground bursts take the user's real pointer and focus, so they run one at a time, only after about 1.5 s without
- * input, and give the front back afterwards, unless the user has moved on to another window themselves. Input or a stop
- * ends them.
+ * input, and give the front back afterwards, unless the user has moved on to another window themselves or taken over.
  */
 export class ForegroundGate {
   private tail: Promise<unknown> = Promise.resolve();
@@ -107,7 +109,7 @@ export class ForegroundGate {
       if (idle >= this.idleRequiredMs) break;
       if (waited >= this.maxWaitMs) throw new UserActiveError();
       const pause = Math.max(50, this.idleRequiredMs - idle);
-      await this.hooks.wait(pause);
+      await this.hooks.wait(pause, signal);
       waited += pause;
     }
     const front = await this.hooks.frontmost();
@@ -118,7 +120,8 @@ export class ForegroundGate {
     } finally {
       const now = await this.hooks.frontmost().catch(() => undefined);
       const moved = front && (front.pid !== now?.pid || front.windowId !== now?.windowId);
-      if (moved && (now === undefined || now.pid === target.pid)) {
+      const ours = now === undefined || now.pid === target.pid;
+      if (moved && ours && signal.reason !== TAKEN_OVER) {
         await this.hooks.restore(front).catch(() => undefined);
       }
     }

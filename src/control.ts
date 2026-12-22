@@ -25,11 +25,10 @@ const REFUSALS = {
 
 interface Hold {
   readonly windowId: number;
-  threadId: string;
   app: string;
   state: OverlayState;
-  /** Calls running on the window: it neither idles nor lets go while there are any. */
-  calls: number;
+  /** The agents using the window, with their calls running on it: it neither idles nor lets go while there are any. */
+  readonly calls: Map<string, number>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -42,42 +41,39 @@ export class WindowControl {
   }
 
   /** Why no call may touch this window now, if so. */
-  refusal(windowId: number): ToolOutcome | undefined {
+  refusal(windowId: number): Extract<ToolOutcome, { status: "error" }> | undefined {
     const state = this.holds.get(windowId)?.state;
     return state === "stopped" || state === "takeover" ? REFUSALS[state] : undefined;
   }
 
   /** A call starts on the window: the outline and bar appear, or wake up. */
   enter(windowId: number, app: string, threadId: string): void {
-    const hold = this.holds.get(windowId) ?? {
-      windowId,
-      threadId,
-      app,
-      state: "idle",
-      calls: 0,
-    };
+    const fresh: Hold = { windowId, app, state: "idle", calls: new Map() };
+    const hold = this.holds.get(windowId) ?? fresh;
+    // The window used last is the last one.
+    this.holds.delete(windowId);
     this.holds.set(windowId, hold);
-    hold.threadId = threadId;
     hold.app = app;
-    hold.calls++;
+    hold.calls.set(threadId, (hold.calls.get(threadId) ?? 0) + 1);
     clearTimeout(hold.timer);
     if (hold.state !== "active") this.become(hold, "active");
   }
 
-  leave(windowId: number): void {
+  leave(windowId: number, threadId: string): void {
     const hold = this.holds.get(windowId);
-    if (!hold) return;
-    hold.calls--;
+    const calls = hold?.calls.get(threadId);
+    // The agent may have let go of the window while its call was ending.
+    if (!hold || calls === undefined) return;
+    hold.calls.set(threadId, calls - 1);
     this.schedule(hold);
   }
 
-  /** The user pressed Stop or Take over. Returns whose work that ends. */
-  take(windowId: number, state: "stopped" | "takeover"): string | undefined {
+  /** The user pressed Stop or Take over. */
+  take(windowId: number, state: "stopped" | "takeover"): void {
     const hold = this.holds.get(windowId);
-    if (!hold) return undefined;
+    if (!hold) return;
     this.become(hold, state);
     this.schedule(hold);
-    return hold.threadId;
   }
 
   handBack(windowId: number): void {
@@ -95,16 +91,22 @@ export class WindowControl {
     this.overlay.remove(windowId);
   }
 
-  /** Lets go of everything a thread held, except what the user holds: Stop has to outlast the call it ended. */
+  /**
+   * Lets go of everything an agent held, or all agents, except windows another one is still using, and those the user holds:
+   * Stop has to outlast the call it ended.
+   */
   releaseThread(threadId?: string): void {
     for (const hold of this.holds.values()) {
-      if (threadId !== undefined && hold.threadId !== threadId) continue;
-      if (threadId === undefined || !this.refusal(hold.windowId)) this.release(hold.windowId);
+      if (threadId === undefined) this.release(hold.windowId);
+      else if (hold.calls.delete(threadId) && hold.calls.size === 0) {
+        if (!this.refusal(hold.windowId)) this.release(hold.windowId);
+      }
     }
   }
 
+  /** The windows an agent has used, the latest last. */
   windowsOf(threadId: string): number[] {
-    return [...this.holds.values()].filter((h) => h.threadId === threadId).map((h) => h.windowId);
+    return [...this.holds.values()].filter((h) => h.calls.has(threadId)).map((h) => h.windowId);
   }
 
   /** The overlay process died, and the next one knows nothing. */
@@ -120,7 +122,7 @@ export class WindowControl {
   private schedule(hold: Hold): void {
     clearTimeout(hold.timer);
     if (hold.state === "active") {
-      if (hold.calls > 0) return;
+      if ([...hold.calls.values()].some((calls) => calls > 0)) return;
       hold.timer = setTimeout(() => {
         this.become(hold, "idle");
         this.schedule(hold);

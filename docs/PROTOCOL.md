@@ -1,80 +1,108 @@
 # Protocol
 
-Wire interfaces between the MCP server, the local daemon, the OS driver, and the macOS overlay.
+The messages between Vixi's parts. All of them are one JSON object per line.
 
-## 1. MCP stdio (`vixi-computer mcp`)
+## MCP (`vixi-computer mcp`)
 
-Newline-delimited JSON-RPC 2.0 on stdin/stdout (MCP `2025-11-25`, older versions accepted).
+JSON-RPC 2.0 on stdin and stdout, MCP `2025-11-25` and older versions.
 
-- `initialize` → returns `capabilities: { tools: {} }`, `serverInfo`, and concise `instructions`.
-  Does **not** start the daemon eagerly so `initialize` and `tools/list` answer in ~1 ms.
-- `tools/list` → returns all 8 `computer_*` tools with full MCP annotations (`title`,
-  `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
-- `tools/call` → validates arguments locally, connects to (or starts with a sanitized environment)
-  the daemon, and forwards `tool.call`.
-- `notifications/cancelled` → forwards `stop { threadId }` to the daemon to abort in-flight work.
-- `elicitation/create` (server → client) → used when the MCP host supports elicitation and an
-  action returns `status: "consent_required"`. Hosts without elicitation receive a one-time
-  loopback consent URL (`http://127.0.0.1:<ephemeral>/?t=<48-hex>`).
+- `initialize` and `tools/list` answer without starting the daemon.
+- `tools/call` checks the arguments, connects to the daemon (starting it if needed) and forwards the call.
+- `notifications/cancelled` stops that session's work.
+- `elicitation/create` goes to clients that support it when a call needs your approval. For the others the result contains a
+  one-time link to a local page (`http://127.0.0.1:<port>/?t=<token>`) that asks the same question.
 
-## 2. Local daemon socket (`vixi-computer serve`)
+## Daemon (`vixi-computer serve`)
 
-Newline-delimited JSON over `~/.vixi-computer/daemon.sock` (mode `0600` inside a `0700` directory;
-`\\.\pipe\vixi-computer` on Windows). Maximum line buffer: 4 MiB server-side, 32 MiB client-side.
+`~/.vixi-computer/daemon.sock`, mode `0600` in a `0700` directory (`\\.\pipe\vixi-computer` on Windows). A line may be up to
+4 MiB. A client may have several requests open.
 
-### Requests (`{ id, method, params? }`)
+Requests are `{ id, method, params? }`. Answers are `{ id, ok: true, result }` or `{ id, ok: false, error }`.
 
-| Method               | Params                   | Returns                                                                  |
-| -------------------- | ------------------------ | ------------------------------------------------------------------------ |
-| `health`             | —                        | `HealthReport` (`platform`, `driverVersion`, `ok`, `missing`, `actions`) |
-| `tool.call`          | `{ name, args, caller }` | `ToolOutcome`                                                            |
-| `consent.list`       | —                        | `ConsentRequest[]`                                                       |
-| `consent.respond`    | `{ requestId, scope }`   | `{ ok: boolean }` (`scope`: `once` \| `session` \| `always` \| `deny`)   |
-| `stop`               | `{ threadId? }`          | `{ cancelled, released }`                                                |
-| `stream.subscribe`   | `{ windowId, maxFps? }`  | `{ streamId }`                                                           |
-| `stream.unsubscribe` | `{ streamId }`           | `{ ok: true }`                                                           |
-| `stream.ack`         | `{ streamId, seq }`      | `{ ok: true }`                                                           |
-| `audit.tail`         | `{ limit? }`             | recent entries from `audit.jsonl` (max 500)                              |
-| `grants.list`        | —                        | sorted `appId[]` with standing `always` grants                           |
-| `grants.revoke`      | `{ appIds }`             | `{ revoked: number }`                                                    |
-| `shutdown`           | —                        | `{ ok: true }` (drains `stop()`, closes driver/overlay, exits)           |
+| Method               | Params                   | Result                                                               |
+| -------------------- | ------------------------ | -------------------------------------------------------------------- |
+| `version`            |                          | `{ version }`                                                        |
+| `health`             |                          | `{ platform, driverVersion, ok, missing, actions }`                  |
+| `tool.call`          | `{ name, args, caller }` | a tool outcome, see below                                            |
+| `consent.list`       |                          | approvals that wait for an answer                                    |
+| `consent.respond`    | `{ requestId, scope }`   | `{ ok }`; scope is `once`, `session`, `always` or `deny`             |
+| `stop`               | `{ threadId? }`          | `{ cancelled, released }`; without a thread it stops everyone's work |
+| `stream.subscribe`   | `{ windowId, maxFps? }`  | `{ streamId }`                                                       |
+| `stream.ack`         | `{ streamId, seq }`      | `{ ok }`; frames stop until earlier ones are acknowledged            |
+| `stream.unsubscribe` | `{ streamId }`           | `{ ok }`                                                             |
+| `audit.tail`         | `{ limit? }`             | the last entries of `audit.jsonl`                                    |
+| `grants.list`        |                          | apps with a standing approval                                        |
+| `grants.revoke`      | `{ appIds }`             | `{ revoked }`                                                        |
+| `shutdown`           |                          | `{ ok }`                                                             |
 
-### Server-pushed events (`{ event, ... }`)
+The daemon also sends `{ event: "consent", request }`, `{ event: "frame", frame }` and `{ event: "stream.ended", streamId }`.
+When a connection closes, the work of the threads it called for stops.
 
-| Event          | Payload                                                                          |
-| -------------- | -------------------------------------------------------------------------------- |
-| `frame`        | `{ frame: { streamId, seq, windowId, width, height, mime, data, cursor?, at } }` |
-| `consent`      | `{ request: ConsentRequest }`                                                    |
-| `stream.ended` | `{ streamId }`                                                                   |
+### Tool outcomes
 
-### `ToolOutcome` statuses
+Every outcome has a `status`:
 
-Every tool call returns a discriminated union on `status`:
+| Status             | Meaning                                                           |
+| ------------------ | ----------------------------------------------------------------- |
+| `ok`               | `result` holds the answer                                         |
+| `setup_required`   | the driver or a permission is `missing`; `actions` say what to do |
+| `consent_required` | you have to approve; `requestId` identifies the question          |
+| `not_found`        | no running app or window matches                                  |
+| `blocked`          | the app is never available, or you declined it                    |
+| `handoff`          | a person has to do this, such as typing a password                |
+| `error`            | `code` is one of those below; `message` says what to do           |
 
-- `ok` — `{ status: "ok", result }`
-- `setup_required` — missing driver or OS permissions (`accessibility`, `screen_recording`, `display`) with deep links
-- `consent_required` — waiting for user approval (`requestId`, `appId`, `reason`)
-- `not_found` — no running app/window matched
-- `blocked` — permanently blocked app or user-declined app
-- `handoff` — password field detected or agent requested human takeover
-- `error` — `{ status: "error", code, message }` with `code` in:
-  `invalid`, `background_unavailable`, `no_visible_change`, `lease_busy`, `user_active`,
-  `stale_observation`, `stopped`, `driver_error`.
+| Error code          | Meaning                                                                 |
+| ------------------- | ----------------------------------------------------------------------- |
+| `invalid`           | wrong arguments                                                         |
+| `stale_observation` | tokens or pixels refer to a read that is too old: read the window again |
+| `lease_busy`        | another agent is using the window                                       |
+| `user_active`       | the step needs the front window and you were typing                     |
+| `user_stopped`      | you pressed Stop on the window                                          |
+| `user_took_over`    | you pressed Take over on the window                                     |
+| `no_visible_change` | a stroke left the window as it was                                      |
+| `stopped`           | the call was cancelled                                                  |
+| `driver_error`      | the step failed; the message names it                                   |
 
-## 3. Native macOS overlay (`vixi-overlay`)
+## Overlay
 
-Newline-delimited JSON on stdin/stdout between the daemon and the Swift helper.
+`vixi-overlay` reads commands on stdin and writes events to stdout. It exits when stdin ends. Coordinates are points from the
+window's top-left corner.
 
-### Daemon → `vixi-overlay`
+| Command                                      | Effect                                                                                      |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `{ op: "strings", strings }`                 | the words on the bar and banner; `strings.rtl` mirrors them                                 |
+| `{ op: "set", windowId, state, app }`        | outline and bar: `active`, `idle`, `takeover` or `stopped`                                  |
+| `{ op: "cursor", windowId, id?, cursor }`    | shows a step; with an `id` the overlay answers                                              |
+| `{ op: "handoff", windowId, open, message }` | the "Your turn" banner                                                                      |
+| `{ op: "interactive", on }`                  | whether the bar takes clicks; off while a step needs the front, so that none can land on it |
+| `{ op: "remove", windowId }`                 | takes everything off the window                                                             |
 
-- `{"op":"attach","windowId":123,"app":"Calculator","note":"Clicking","threadId":"..."}`
-- `{"op":"cursor","windowId":123,"x":80,"y":120,"toX":160,"toY":120,"action":"click","label":"Clicking"}`
-- `{"op":"note","windowId":123,"note":"Inspecting window"}`
-- `{"op":"detach","windowId":123}`
-- `{"op":"detach_all"}`
+`cursor` is `{ action, label, at?, to?, ms?, up?, live? }`. `action` is `move`, `click`, `dblclick`, `rightclick`, `type`,
+`scroll`, `hover` or `drag`. Without `at` the cursor rests in the corner and shows the label. `to` and `ms` are the end and
+the length of a drag. `live` follows a moving pen without a glide.
 
-### `vixi-overlay` → Daemon
+| Event                                   | Meaning                                                                         |
+| --------------------------------------- | ------------------------------------------------------------------------------- |
+| `{ event: "cursor", id, ms, visible }`  | the cursor arrives in `ms`; `visible` is false when nobody could see the window |
+| `{ event: "button", windowId, action }` | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue`                 |
+| `{ event: "window_closed", windowId }`  | the window is gone                                                              |
 
-- `{"event":"action","action":"stop","windowId":123,"threadId":"..."}` — cancels the agent without changing focus.
-- `{"event":"action","action":"take_control","windowId":123,"threadId":"..."}` — cancels the agent and brings the window forward for the user.
-- `{"event":"window_closed","windowId":123}` — target window disappeared; daemon clears overlay tracking.
+## Pen and focus
+
+`~/.vixi-computer/pen.sock`, mode `0600`, served by `Vixi Computer Use.app` to processes of the same user. One request per
+connection, in points from the window's top-left corner.
+
+To draw:
+
+- Request: `{ windowId, strokes: [[x, y, x, y, …], …], ms }`. `ms` is the time from press to release of each stroke.
+- While it draws: `{ at: [x, y] }`.
+- At the end: `{ ok: true }` or `{ code, error }`.
+
+Closing the connection lifts the pen where it is.
+
+To know what has the keyboard:
+
+- Request: `{ focus: { pid, windowId } }`.
+- Answer: `{ password?, frame? }`: whether it is a password field, and its `[x, y, width, height]`, or those of the insertion
+  point in a text area. Both are missing when the app doesn't say, or when the keyboard is in another window.

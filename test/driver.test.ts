@@ -3,7 +3,6 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { driverPool } from "../src/daemon.ts";
-import { isDriverToolAllowed } from "../src/driver/allowlist.ts";
 import { fetchDriver } from "../src/driver/fetch.ts";
 import { McpStdioDriver } from "../src/driver/mcpStdio.ts";
 import { failureOf, needsForeground } from "../src/driver/results.ts";
@@ -26,7 +25,6 @@ async function session() {
     for (const line of String(chunk).trim().split("\n")) {
       const request = JSON.parse(line) as Request;
       if (request.method === "initialize") reply(request.id!, {});
-      else if (request.method === "tools/list") reply(request.id!, { tools: [{ name: "click" }] });
       else calls.push(request);
     }
   });
@@ -68,6 +66,25 @@ describe("a driver session", () => {
     });
   });
 
+  it("goes on with the next call when a cancelled one is never answered", async () => {
+    const { driver, calls, tools, reply } = await session();
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const stop = new AbortController();
+      const stopped = driver.call("click", {}, { signal: stop.signal });
+      const next = driver.call("scroll", {});
+      await later();
+      stop.abort();
+      await expect(stopped).rejects.toMatchObject({ code: "aborted" });
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(tools()).toEqual(["click", "scroll"]);
+      reply(calls.at(-1)!.id!, {});
+      expect((await next).isError).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("fails its calls when the driver dies", async () => {
     const { driver, child } = await session();
     const call = driver.call("click", {});
@@ -83,8 +100,8 @@ describe("a driver session", () => {
       started.push(await session());
       return started.at(-1)!.driver;
     });
-    const a = await pool.get("a");
-    expect(await pool.get("a")).toBe(a);
+    const [a, same] = await Promise.all([pool.get("a"), pool.get("a")]);
+    expect(same).toBe(a);
     expect(await pool.get("b")).not.toBe(a);
     started[0]!.child.emit("exit");
     expect(await pool.get("a")).not.toBe(a);
@@ -108,30 +125,21 @@ describe("the driver's download", () => {
 describe("the driver's answers", () => {
   it("fail when a step did, wherever the driver says so", () => {
     expect(failureOf(answer({ steps: [{ ok: true }] }))).toBeUndefined();
-    expect(failureOf(answer({ failed_step: 2, steps: [] }, "why"))).toMatchObject({
-      index: 2,
+    expect(failureOf(answer({ failed_step: 0, steps: [] }, "why"))).toMatchObject({
       message: "why",
     });
     expect(failureOf(answer({ refusal: { code: "blocked" } }, "no", { isError: true }))).toEqual({
-      index: 0,
       code: "blocked",
       message: "no",
     });
   });
 
   it("ask for the foreground by code, never by what is on the screen", () => {
-    const failure = { index: 0, code: "background_unavailable", message: "" };
+    const failure = { code: "background_unavailable", message: "" };
     expect(needsForeground(failure)).toBe(true);
     expect(needsForeground({ ...failure, code: "no", message: "a page about foreground" })).toBe(
       false,
     );
-  });
-
-  it("come only from tools an agent may use", () => {
-    expect(isDriverToolAllowed("run_steps")).toBe(true);
-    expect(isDriverToolAllowed("set_config")).toBe(false);
-    expect(isDriverToolAllowed("get_desktop_state")).toBe(false);
-    expect(isDriverToolAllowed("get_desktop_state", { fullScreenConsented: true })).toBe(true);
   });
 });
 

@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
 import * as NodeURL from "node:url";
 
-import { connectDaemon, defaultSocketPath, type DaemonClient } from "./client.ts";
+import { connectDaemon, defaultSocketPath, type DaemonCall, type DaemonClient } from "./client.ts";
 import { isAlwaysAskReason } from "./consent.ts";
 import { startConsentPage, type ConsentPageHandle } from "./consentPage.ts";
 import type {
@@ -156,8 +156,6 @@ function elicitationMessage(
         : `Allow Vixi Computer Use to read the clipboard on ${outcome.device}?`;
     case "full_screen":
       return `Allow Vixi Computer Use to capture the full screen on ${outcome.device}?`;
-    case "recording":
-      return `Allow Vixi Computer Use to record ${friendlyName} on ${outcome.device}?`;
   }
 }
 
@@ -234,8 +232,7 @@ export async function runMcpServer(): Promise<void> {
   let elicitation = false;
   let nextOutgoing = 1;
   const outgoing = new Map<number, (message: JsonRpc) => void>();
-  const inFlight = new Set<number | string>();
-  const cancelled = new Set<number | string>();
+  const inFlight = new Map<number | string, AbortController>();
   let consentPage: ConsentPageHandle | undefined;
 
   const caller = (): CallerContext => ({
@@ -243,18 +240,22 @@ export async function runMcpServer(): Promise<void> {
     autoApprove: approvalMode === "auto",
   });
   const write = (message: JsonRpc) => process.stdout.write(`${JSON.stringify(message)}\n`);
-  const ask = (method: string, params: unknown) =>
-    new Promise<JsonRpc>((resolve) => {
-      const id = nextOutgoing++;
-      outgoing.set(id, resolve);
-      write({ jsonrpc: "2.0", id, method, params: params as Record<string, unknown> });
-    });
-
+  /** Asks the user through the client. A cancelled call takes its question back, which counts as a no. */
   const elicit = async (
     outcome: Extract<ToolOutcome, { status: "consent_required" }>,
+    signal: AbortSignal,
   ): Promise<ConsentScope> => {
-    const reply = await ask("elicitation/create", buildElicitationParams(outcome));
-    const result = reply.result as { action?: string; content?: { scope?: unknown } } | undefined;
+    const id = nextOutgoing++;
+    const reply = await new Promise<JsonRpc | undefined>((resolve) => {
+      outgoing.set(id, resolve);
+      signal.addEventListener("abort", () => resolve(undefined), { once: true });
+      const params = buildElicitationParams(outcome);
+      write({ jsonrpc: "2.0", id, method: "elicitation/create", params });
+    });
+    if (outgoing.delete(id)) {
+      write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
+    }
+    const result = reply?.result as { action?: string; content?: { scope?: unknown } } | undefined;
     return parseElicitationScope(result, outcome.reason);
   };
 
@@ -269,9 +270,9 @@ export async function runMcpServer(): Promise<void> {
   });
 
   const callTool = async (
-    reqId: number | string,
     name: ComputerToolName,
     args: Record<string, unknown>,
+    signal: AbortSignal,
   ) => {
     const validationError = validateToolArgs(name, args);
     if (validationError) {
@@ -285,42 +286,33 @@ export async function runMcpServer(): Promise<void> {
         isError: true,
       };
     }
-    if (cancelled.has(reqId)) return stoppedResult();
-    const client = await getDaemon();
-    if (cancelled.has(reqId)) return stoppedResult();
+    const request = async (call: DaemonCall) => {
+      const client = await getDaemon();
+      signal.throwIfAborted();
+      return client.request(call);
+    };
+    const params = { name, args, caller: caller() };
+    const run = () => request({ method: "tool.call", params }) as Promise<ToolOutcome>;
 
-    const run = async () =>
-      (await getDaemon()).request({
-        method: "tool.call",
-        params: { name, args, caller: caller() },
-      }) as Promise<ToolOutcome>;
-
-    let outcome = await run();
-    if (cancelled.has(reqId)) return stoppedResult();
-
-    if (outcome.status === "consent_required" && elicitation) {
-      const scope = await elicit(outcome);
-      if (cancelled.has(reqId)) {
-        await client
-          .request({
-            method: "consent.respond",
-            params: { requestId: outcome.requestId, scope: "deny" },
-          })
-          .catch(() => undefined);
-        return stoppedResult();
-      }
-      await (
-        await getDaemon()
-      ).request({
-        method: "consent.respond",
-        params: { requestId: outcome.requestId, scope },
-      });
-      if (cancelled.has(reqId)) return stoppedResult();
+    let outcome: ToolOutcome;
+    try {
       outcome = await run();
+      if (outcome.status === "consent_required" && elicitation && !signal.aborted) {
+        const { requestId } = outcome;
+        const scope = await elicit(outcome, signal);
+        await (
+          await getDaemon()
+        ).request({ method: "consent.respond", params: { requestId, scope } });
+        outcome = await run();
+      }
+      signal.throwIfAborted();
+    } catch (error) {
+      if (signal.aborted) return stoppedResult();
+      throw error;
     }
     const content = toMcpContent(outcome);
     if (outcome.status === "consent_required" || outcome.status === "setup_required") {
-      consentPage ??= await startConsentPage(await getDaemon());
+      consentPage ??= await startConsentPage(async (call) => (await getDaemon()).request(call));
       const url =
         outcome.status === "setup_required"
           ? consentPage.issueUrl({ setupActions: outcome.actions })
@@ -333,13 +325,12 @@ export async function runMcpServer(): Promise<void> {
     return { content, isError: outcome.status === "error" || outcome.status === "blocked" };
   };
 
-  const handle = async (message: JsonRpc): Promise<unknown> => {
+  const handle = async (message: JsonRpc, signal: AbortSignal): Promise<unknown> => {
     switch (message.method) {
       case "initialize": {
         const params = message.params ?? {};
-        elicitation =
-          typeof (params.capabilities as { elicitation?: unknown } | undefined)?.elicitation ===
-          "object";
+        const capabilities = params.capabilities as { elicitation?: object | null } | undefined;
+        elicitation = Boolean(capabilities?.elicitation);
         return {
           protocolVersion: (params.protocolVersion as string | undefined) ?? "2025-11-25",
           capabilities: { tools: {} },
@@ -359,7 +350,7 @@ export async function runMcpServer(): Promise<void> {
         if (!params?.name || !COMPUTER_TOOLS.some((t) => t.name === params.name)) {
           throw Object.assign(new Error(`unknown tool ${String(params?.name)}`), { code: -32602 });
         }
-        return callTool(message.id!, params.name, params.arguments ?? {});
+        return callTool(params.name, params.arguments ?? {}, signal);
       }
       default:
         throw Object.assign(new Error(`method not found: ${message.method}`), { code: -32601 });
@@ -388,41 +379,37 @@ export async function runMcpServer(): Promise<void> {
       if (typeof parsed !== "object" || parsed === null) continue;
       const message = parsed as JsonRpc;
       if (message.method === undefined && typeof message.id === "number") {
-        outgoing.get(message.id)?.(message);
+        const answer = outgoing.get(message.id);
         outgoing.delete(message.id);
+        answer?.(message);
         continue;
       }
       if (message.method === "notifications/cancelled") {
         const reqId = (message.params as { requestId?: number | string } | undefined)?.requestId;
-        if (reqId !== undefined && inFlight.has(reqId)) {
-          cancelled.add(reqId);
-          if (daemon) {
-            void daemon
-              .request({ method: "stop", params: { threadId: caller().threadId } })
-              .catch(() => undefined);
-          }
+        const running = reqId === undefined ? undefined : inFlight.get(reqId);
+        if (running) {
+          running.abort();
+          void daemon
+            ?.request({ method: "stop", params: { threadId: caller().threadId } })
+            .catch(() => undefined);
         }
         continue;
       }
       if (message.id === undefined) continue;
       const id = message.id;
-      inFlight.add(id);
-      handle(message).then(
-        (result) => {
-          inFlight.delete(id);
-          cancelled.delete(id);
-          write({ jsonrpc: "2.0", id, result });
-        },
-        (error: Error & { code?: number }) => {
-          inFlight.delete(id);
-          cancelled.delete(id);
-          write({
-            jsonrpc: "2.0",
-            id,
-            error: { code: error.code ?? -32603, message: error.message },
-          });
-        },
-      );
+      const controller = new AbortController();
+      inFlight.set(id, controller);
+      handle(message, controller.signal)
+        .then(
+          (result) => write({ jsonrpc: "2.0", id, result }),
+          (error: Error & { code?: number }) =>
+            write({
+              jsonrpc: "2.0",
+              id,
+              error: { code: error.code ?? -32603, message: error.message },
+            }),
+        )
+        .finally(() => inFlight.delete(id));
     }
   });
   process.stdin.on("end", () => {

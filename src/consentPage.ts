@@ -3,7 +3,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 
-import type { DaemonClient } from "./client.ts";
+import type { DaemonCall } from "./client.ts";
 import { isAlwaysAskReason } from "./consent.ts";
 import type { ConsentRequest, ConsentScope, SetupAction } from "./protocol.ts";
 
@@ -81,7 +81,10 @@ export interface ConsentPageHandle {
   close(): void;
 }
 
-export async function startConsentPage(daemon: DaemonClient): Promise<ConsentPageHandle> {
+/** `ask` reaches the daemon that is running now: the one from when the page started may have ended since. */
+export async function startConsentPage(
+  ask: (call: DaemonCall) => Promise<unknown>,
+): Promise<ConsentPageHandle> {
   const tokens = new Map<string, IssuedToken>();
   let port = 0;
 
@@ -167,15 +170,22 @@ export async function startConsentPage(daemon: DaemonClient): Promise<ConsentPag
         }
         // Single-use: burn token immediately upon decision.
         tokens.delete(issued.token);
-        const done = () => {
-          res.writeHead(200, { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" });
+        const say = (status: number, text: string) => {
+          const headers = { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8" };
+          res.writeHead(status, headers);
           res.end(
-            `<!DOCTYPE html><meta charset="utf-8"><title>Vixi Computer Use</title><body style="font:15px system-ui;max-width:640px;margin:2rem auto"><p>Decision recorded (${escapeHtml(scope)}). You can close this tab.</p></body>`,
+            `<!DOCTYPE html><meta charset="utf-8"><title>Vixi Computer Use</title><body style="font:15px system-ui;max-width:640px;margin:2rem auto"><p>${escapeHtml(text)}</p></body>`,
           );
         };
-        daemon
-          .request({ method: "consent.respond", params: { requestId, scope } })
-          .then(done, done);
+        const lost = () =>
+          say(410, "This request is no longer waiting. Ask your agent to try again.");
+        ask({ method: "consent.respond", params: { requestId, scope } }).then(
+          (answer) =>
+            (answer as { ok?: boolean }).ok
+              ? say(200, `Decision recorded (${scope}). You can close this tab.`)
+              : lost(),
+          lost,
+        );
       });
       return;
     }
@@ -183,7 +193,7 @@ export async function startConsentPage(daemon: DaemonClient): Promise<ConsentPag
       res.writeHead(405, SECURITY_HEADERS).end();
       return;
     }
-    daemon.request({ method: "consent.list" }).then(
+    ask({ method: "consent.list" }).then(
       (pending) => {
         const list = pending as ConsentRequest[];
         const match = issued.requestId

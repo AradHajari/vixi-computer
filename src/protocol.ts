@@ -12,11 +12,6 @@ export interface CallerContext {
   readonly autoApprove?: boolean;
 }
 
-export interface WindowRef {
-  readonly appId: string;
-  readonly windowId?: number;
-}
-
 export interface ComputerApp {
   readonly appId: string;
   readonly name: string;
@@ -70,14 +65,7 @@ export type ToolOutcome<T = unknown> =
       readonly operation?: string;
       readonly reason: ConsentReason;
     }
-  | {
-      readonly status: "not_found";
-      readonly message: string;
-      readonly alternatives?: ReadonlyArray<{
-        readonly computer: string;
-        readonly hasApp: boolean;
-      }>;
-    }
+  | { readonly status: "not_found"; readonly message: string }
   | { readonly status: "blocked"; readonly message: string }
   | { readonly status: "handoff"; readonly message: string }
   | {
@@ -87,7 +75,7 @@ export type ToolOutcome<T = unknown> =
     };
 
 export type ConsentReason =
-  "control_app" | "protected_app" | "clipboard" | "recording" | "kill_app" | "full_screen";
+  "control_app" | "protected_app" | "clipboard" | "kill_app" | "full_screen";
 
 export interface ConsentRequest {
   readonly requestId: string;

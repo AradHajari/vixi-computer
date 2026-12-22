@@ -5,29 +5,23 @@ import * as NodeUtil from "node:util";
 
 import { healthFromDriver, setupActions, setupOutcome, type ConsentStore } from "./consent.ts";
 import { WindowControl } from "./control.ts";
-import { isDriverToolAllowed } from "./driver/allowlist.ts";
 import { DriverTransportError, type DriverResult, type Drivers } from "./driver/mcpStdio.ts";
-import { failureOf, needsForeground, type Failure } from "./driver/results.ts";
+import { busyWindow, failureOf, needsForeground, tidy, type Failure } from "./driver/results.ts";
 import { describeStep, safeName } from "./labels.ts";
 import {
   ForegroundGate,
   LeaseTable,
+  TAKEN_OVER,
   UserActiveError,
   leaseKey,
   type ForegroundHooks,
   type Front,
 } from "./leases.ts";
 import { noOverlay, type CursorMessage, type Overlay, type OverlayEvent } from "./overlay.ts";
-import { drawPath, type Pen } from "./pen.ts";
+import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
+import { drawPath, type Focus, type Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
-import {
-  ObservationLog,
-  isBlockedApp,
-  isProtectedApp,
-  isTextInputStep,
-  targetsSecureField,
-  wrapScreenText,
-} from "./policy.ts";
+import { isBlockedApp, isProtectedApp, wrapScreenText } from "./policy.ts";
 import type {
   CallerContext,
   ComputerToolName,
@@ -41,7 +35,7 @@ import { redactSecrets } from "./redact.ts";
 import { StreamHub, frameHash, type CapturedFrame } from "./stream.ts";
 import { validateToolArgs, type DrawArgs, type Step } from "./tools.ts";
 import { WindowDirectory, blocked, mainFirst, type WindowTarget } from "./windows.ts";
-import { WindowMemory, imageSize } from "./windowMemory.ts";
+import { WindowMemory, contains, imageSize } from "./windowMemory.ts";
 import { ENGLISH, type Words } from "./words.ts";
 
 const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
@@ -55,24 +49,29 @@ const DRAG_MS = 400;
 const DRAW_MS = 400;
 const HANDOFF_MS = 300_000;
 const LAUNCH_WAIT_MS = 5000;
+const FOLLOW_MS = 60;
 /** Nobody at the keyboard for this long: a window the user has to act on may come to the front by itself. */
 const AWAY_MS = 3000;
 
-/** Step arguments that would point a step at another window or past the foreground gate. */
-const NOT_FOR_AGENTS = new Set([
-  "app",
-  "window",
-  "pid",
-  "window_id",
-  "target",
-  "scope",
-  "delivery_mode",
-  "session",
-  "foreground_fallback",
-]);
-
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/** Open and Save panels are on macOS's layer for modal panels. */
+const MODAL_LAYER = 8;
+
+/** A window to answer, not a menu, a tooltip or a hint that comes and goes. */
+const isDialog = ({ layer, title, bounds }: WindowTarget) =>
+  (!layer || layer === MODAL_LAYER) &&
+  Boolean(title || !bounds || (bounds.width >= 160 && bounds.height >= 80));
+
+/** By convention: a menu item that ends in an ellipsis, and the keys for Open, Print and Save. */
+const opensDialog = ({ tool, args }: Step) =>
+  tool === "invoke_menu"
+    ? Array.isArray(args?.path) && /(\.\.\.|…)$/.test(String(args.path.at(-1)))
+    : tool === "hotkey" &&
+      Array.isArray(args?.keys) &&
+      args.keys.some((key) => /^(cmd|command|ctrl|control)$/i.test(String(key))) &&
+      args.keys.some((key) => /^[ops]$/i.test(String(key)));
 
 const fail = (code: ErrorCode, message: string): Extract<ToolOutcome, { status: "error" }> => ({
   status: "error",
@@ -80,11 +79,13 @@ const fail = (code: ErrorCode, message: string): Extract<ToolOutcome, { status: 
   message: redactSecrets(message),
 });
 
+type HandoffEnd = "continued" | "window_closed";
+
 /** One tool call. Stop, Take over or the client going away aborts it, wherever it is. */
 interface Run {
   readonly caller: CallerContext;
   readonly signal: AbortSignal;
-  readonly abort: () => void;
+  readonly abort: (reason?: unknown) => void;
   windowId?: number;
   /** The call already has the foreground gate. */
   gated?: boolean;
@@ -92,7 +93,8 @@ interface Run {
 
 interface StepsOutcome {
   readonly foreground: boolean;
-  readonly failure?: Failure;
+  /** The step that went wrong. */
+  readonly failure?: Failure & { readonly index: number };
 }
 
 export interface EngineOptions {
@@ -100,6 +102,7 @@ export interface EngineOptions {
   readonly consent: ConsentStore;
   readonly overlay?: Overlay;
   readonly pen?: Pen;
+  readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
   readonly platform?: HealthReport["platform"];
   /** What the cursor says, in the user's language. */
   readonly words?: Words;
@@ -111,12 +114,12 @@ export interface EngineOptions {
 export class ComputerEngine {
   readonly stream: StreamHub;
   readonly leases: LeaseTable;
-  readonly observations: ObservationLog;
   private readonly consent: ConsentStore;
   private readonly overlay: Overlay;
   private readonly control: WindowControl;
   private readonly pointer: Pointer;
   private readonly pen: Pen | undefined;
+  private readonly focus: NonNullable<EngineOptions["focus"]>;
   private readonly drivers: Drivers;
   private readonly platform: HealthReport["platform"];
   private readonly words: Words;
@@ -125,7 +128,7 @@ export class ComputerEngine {
   private readonly windows: WindowDirectory;
   private readonly memories = new Map<string, WindowMemory>();
   private readonly runs = new Set<Run>();
-  private readonly handoffs = new Map<number, () => void>();
+  private readonly handoffs = new Map<number, (end: HandoffEnd) => void>();
   private readonly now: () => number;
   private healthyUntil = 0;
 
@@ -133,11 +136,11 @@ export class ComputerEngine {
     this.drivers = options.drivers;
     this.consent = options.consent;
     this.pen = options.pen;
+    this.focus = options.focus ?? (async () => ({}));
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;
     this.leases = new LeaseTable({ now: this.now });
-    this.observations = new ObservationLog({ now: this.now });
     this.windows = new WindowDirectory((tool) => this.system(tool, {}));
 
     this.overlay = options.overlay ?? noOverlay;
@@ -176,7 +179,8 @@ export class ComputerEngine {
     const problem = validateToolArgs(name, args);
     if (problem) return fail("invalid", problem);
     const controller = new AbortController();
-    const run: Run = { caller, signal: controller.signal, abort: () => controller.abort() };
+    const abort = (reason?: unknown) => controller.abort(reason);
+    const run: Run = { caller, signal: controller.signal, abort };
     this.runs.add(run);
     try {
       return await this.dispatch(run, name, args);
@@ -222,7 +226,6 @@ export class ComputerEngine {
     for (const run of mine) run.abort();
     const released = this.leases.release(threadId);
     this.control.releaseThread(threadId);
-    this.observations.forget(threadId);
     if (threadId === undefined) {
       this.memories.clear();
       this.consent.dropAll();
@@ -287,14 +290,17 @@ export class ComputerEngine {
   }
 
   private async act(run: Run, args: Args): Promise<ToolOutcome> {
-    const steps = (args.steps ?? [args.action]) as ReadonlyArray<Step>;
-    const target = await this.windows.resolve(args);
+    const steps = args.steps as ReadonlyArray<Step>;
+    // An agent that names an element of a dialog means that dialog, not the app's main window.
+    const window_id = args.window_id ?? this.memory(run).windowOf(steps);
+    const target = await this.windows.resolve({ ...args, window_id });
     if ("status" in target) return target;
     const refused = this.refuse(run, target, "act", true);
     if (refused) return refused;
     return this.using(run, target, async () => {
-      const unsafe = await this.refuseSteps(run, target, steps);
-      if (unsafe) return unsafe;
+      const unfit = this.refuseSteps(run, target, steps);
+      if (unfit) return unfit;
+      const before = this.windows.ofApp(target.pid);
       const { foreground, failure } = await this.besideUser(run, target, () =>
         this.runSteps(run, target, steps, num(args.delay_ms)),
       );
@@ -304,18 +310,77 @@ export class ComputerEngine {
         foreground,
         ok: !failure,
       });
+      const last = steps.at(-1)!;
+      const patience = failure ? 0 : opensDialog(last) ? 600 : args.look_after === true ? 200 : 0;
+      const opened = await this.openedSince(run, before, target, patience);
       if (failure) {
-        const { index, message } = failure;
+        const { index } = failure;
+        if (failure.code === PASSWORD_FIELD) {
+          const which = `step ${index} (${steps[index]?.tool}) did not run, ${index} before it did`;
+          return { status: "handoff", message: `${which}. ${failure.message}` };
+        }
         return fail(
           "driver_error",
-          `step ${index} (${steps[index]?.tool}) failed, ${index} before it ran: ${message}. Read the window again before the next step.`,
+          `step ${index} (${steps[index]?.tool}) failed, ${index} before it ran: ${this.reason(failure, target)}. Read the window again before the next step.`,
         );
       }
       const done = { steps: steps.length, foreground };
-      if (args.look_after !== true) return { status: "ok", result: done };
-      const after = await this.read(run, target, args);
-      return after.status === "ok" ? { status: "ok", result: { ...done, ...after.result } } : after;
+      const dialog = opened[0];
+      const windows = opened.map((w) => ({ window_id: w.windowId, title: w.title }));
+      const result = dialog ? { ...done, opened: windows } : done;
+      if (args.look_after !== true) return { status: "ok", result };
+      const { window, after } = await this.lookAfter(run, target, dialog ?? target, args);
+      if (after.status !== "ok") return after;
+      return {
+        status: "ok",
+        result: { ...result, window_id: window.windowId, ...after.result },
+      };
     });
+  }
+
+  /** Reads the window that shows what the steps did. Pressing OK closes a dialog: then it is the app's main window. */
+  private async lookAfter(
+    run: Run,
+    target: WindowTarget,
+    window: WindowTarget,
+    args: Args,
+  ): Promise<{ window: WindowTarget; after: ToolOutcome<Args> }> {
+    const after =
+      window === target
+        ? await this.read(run, window, args)
+        : await this.using(run, window, () => this.read(run, window, args));
+    if (after.status !== "error" || window.windowId === undefined) return { window, after };
+    const main = await this.windows.resolve({ app: window.appId });
+    if ("status" in main || this.windows.known(window.windowId)) return { window, after };
+    return { window: main, after: await this.using(run, main, () => this.read(run, main, args)) };
+  }
+
+  /**
+   * Windows the steps opened: a dialog takes the app's keyboard, and the agent has to know its id to answer it. Apps show
+   * one a moment after the click that asked for it.
+   */
+  private async openedSince(
+    run: Run,
+    before: ReadonlyArray<WindowTarget>,
+    { pid }: WindowTarget,
+    patience: number,
+  ): Promise<WindowTarget[]> {
+    if (pid === undefined) return [];
+    for (const until = this.now() + patience; ;) {
+      await this.windows.list();
+      const opened = this.windows
+        .ofApp(pid)
+        .filter((w) => isDialog(w) && !before.some((old) => old.windowId === w.windowId));
+      if (opened.length > 0 || this.now() >= until) return opened;
+      await pause(50, run.signal);
+    }
+  }
+
+  private reason(failure: Failure, target: WindowTarget): string {
+    const busy = busyWindow(failure.message);
+    if (busy === undefined || busy === target.windowId) return tidy(failure.message);
+    const title = safeName(this.windows.known(busy)?.title ?? "");
+    return `window ${busy}${title && ` "${title}"`} of the app has its keyboard: finish or close that one first`;
   }
 
   private async draw(run: Run, args: Args & DrawArgs): Promise<ToolOutcome> {
@@ -378,10 +443,12 @@ export class ComputerEngine {
     const target = await this.windows.resolve(args);
     if ("status" in target) return target;
     const action = args.action as "focus" | "quit" | "kill";
+    const held = this.windows.ofApp(target.pid).map((w) => this.control.refusal(w.windowId!));
     const refused =
-      action === "kill"
+      held.find(Boolean) ??
+      (action === "kill"
         ? this.ask(run, target, "app:kill", "kill_app")
-        : this.refuse(run, target, `app:${action}`, true);
+        : this.refuse(run, target, `app:${action}`, true));
     if (refused) return refused;
     const quitKeys = this.platform === "darwin" ? ["cmd", "q"] : ["alt", "f4"];
     const result = await {
@@ -395,28 +462,35 @@ export class ComputerEngine {
       : { status: "ok", result: { app: target.appId, action } };
   }
 
-  private async launch(run: Run, app: string): Promise<ToolOutcome> {
-    const named = { appId: app, name: app };
-    if (isBlockedApp(named)) return blocked(app);
-    const reason = isProtectedApp(named) ? "protected_app" : "control_app";
-    const asked = this.ask(run, named, "app:launch", reason);
+  private async launch(run: Run, wanted: string): Promise<ToolOutcome> {
+    // Its name may be a translation or a path, so what it may do is decided by what the system knows it as.
+    const app = await this.windows.installed(wanted);
+    if ("status" in app) return app;
+    if (isBlockedApp(app)) return blocked(app.name);
+    const reason = isProtectedApp(app) ? "protected_app" : "control_app";
+    const asked = this.ask(run, app, "app:launch", reason);
     if (asked) return asked;
-    const byId = /^[\w-]+(\.[\w-]+)+$/.test(app);
-    const result = await this.drive(run, "launch_app", byId ? { bundle_id: app } : { name: app });
-    this.audit(run, named, { type: "app", action: "launch", ok: !result.isError });
+    const byId = /^[\w-]+(\.[\w-]+)+$/.test(app.appId);
+    const result = await this.drive(
+      run,
+      "launch_app",
+      byId ? { bundle_id: app.appId } : { name: app.name },
+    );
+    this.audit(run, app, { type: "app", action: "launch", ok: !result.isError });
     if (result.isError) return fail("driver_error", result.text);
 
     // A cold start may answer before the first window is there: the agent's next call needs its id.
     const pid = num(result.data.pid);
     let windows = mainFirst(result.data.windows);
-    for (const until = this.now() + LAUNCH_WAIT_MS; !windows.length && this.now() < until;) {
+    const until = this.now() + LAUNCH_WAIT_MS;
+    while (pid !== undefined && !windows.length && this.now() < until) {
       await pause(200, run.signal);
       windows = mainFirst((await this.drive(run, "list_windows", { pid })).data.windows);
     }
-    const name = str(result.data.name) ?? app;
+    const { appId, name } = app;
     const windowId = windows[0]?.window_id;
     if (windowId !== undefined) {
-      const opened = { appId: app, name, windowId };
+      const opened = { appId, name, windowId };
       await this.using(run, opened, async () => {
         await this.show(run, opened, {
           action: "move",
@@ -428,7 +502,7 @@ export class ComputerEngine {
     return {
       status: "ok",
       result: {
-        app: str(result.data.bundle_id) ?? app,
+        app: appId,
         name,
         windows: windows.map((w) => ({
           window_id: w.window_id,
@@ -465,6 +539,8 @@ export class ComputerEngine {
     if ("status" in target) return target;
     const { windowId } = target;
     if (windowId === undefined) return { status: "handoff", message };
+    const refused = this.refuse(run, target, "handoff", true);
+    if (refused) return refused;
     if (this.handoffs.has(windowId)) {
       return fail("invalid", "a handoff is already waiting for the user on this window");
     }
@@ -474,18 +550,15 @@ export class ComputerEngine {
       if ((await this.hooks.idleMs()) > AWAY_MS) {
         await this.drive(run, "bring_to_front", windowArgs(target));
       }
-      this.overlay.handoff(windowId, message);
-      const continued = new Promise<true>((resolve) =>
-        this.handoffs.set(windowId, () => resolve(true)),
-      );
+      // Without a banner to press Continue on, the agent has to ask the user itself.
+      if (!this.overlay.handoff(windowId, message)) return { status: "handoff", message };
+      const ended = new Promise<HandoffEnd>((resolve) => this.handoffs.set(windowId, resolve));
       try {
-        const done = await Promise.race([
-          continued,
-          pause(num(args.timeout_ms) ?? HANDOFF_MS, run.signal),
-        ]);
+        const timeout = pause(num(args.timeout_ms) ?? HANDOFF_MS, run.signal);
+        const end = (await Promise.race([ended, timeout])) ?? "timed_out";
         return {
           status: "ok",
-          result: done ? { continued: true } : { continued: false, timed_out: true },
+          result: end === "continued" ? { continued: true } : { continued: false, [end]: true },
         };
       } finally {
         this.handoffs.delete(windowId);
@@ -517,8 +590,8 @@ export class ComputerEngine {
   // Steps
 
   /**
-   * Runs steps in order until one fails. In a window somebody can see, the cursor goes to each step's target first and the
-   * step runs as it arrives; in a hidden one the steps go to the driver together.
+   * Runs steps in order until one fails. The cursor goes to each step's target first, and the step runs as it arrives. In a
+   * window nobody can see there is no cursor to wait for.
    */
   private async runSteps(
     run: Run,
@@ -526,67 +599,118 @@ export class ComputerEngine {
     steps: ReadonlyArray<Step>,
     delayMs = 0,
   ): Promise<StepsOutcome> {
+    const { windowId } = target;
     let foreground = false;
-    let next = 0;
-    while (next < steps.length) {
-      const seen = await this.show(run, target, this.stepMessage(run, target, steps[next]!));
-      const end = seen || steps[next]!.tool === "invoke_menu" ? next + 1 : batchEnd(steps, next);
-      const still =
-        target.windowId === undefined ? undefined : this.pointer.stillWorking(target.windowId);
-      const send = (from: number, inForeground: boolean) =>
-        this.send(run, target, steps.slice(from, end), {
-          delayMs,
-          inForeground,
-          settle: end === steps.length,
-        });
+    for (const [index, step] of steps.entries()) {
+      if (index > 0 && delayMs > 0) await pause(delayMs, run.signal);
+      const message = await this.stepMessage(run, target, step);
+      const seen = await this.show(run, target, message);
+      if (await this.typesPassword(run, target, step)) {
+        return { foreground, failure: { index, code: PASSWORD_FIELD, message: PASSWORD_ADVICE } };
+      }
+      const watch =
+        !seen || windowId === undefined ? undefined : this.accompany(target, message, step);
+      const settle = index === steps.length - 1;
       try {
-        let failure = await send(next, false);
+        let failure = await this.send(run, target, step, { settle });
         if (failure && needsForeground(failure)) {
           foreground = true;
-          next += failure.index;
-          failure = await this.inForeground(run, target, () => send(next, true));
+          failure = await this.inForeground(run, target, async () => {
+            // Real clicks are coming: none may land on the bar.
+            this.overlay.interactive(false);
+            try {
+              return await this.send(run, target, step, { settle, inForeground: true });
+            } finally {
+              this.overlay.interactive(true);
+            }
+          });
         }
-        if (failure) return { foreground, failure: { ...failure, index: next + failure.index } };
+        if (failure) return { foreground, failure: { ...failure, index } };
       } finally {
-        still?.();
-        if (target.windowId !== undefined) this.stream.bump(target.windowId);
+        watch?.();
+        if (windowId !== undefined) this.stream.bump(windowId);
       }
-      next = end;
-      if (delayMs > 0 && next < steps.length) await pause(delayMs, run.signal);
     }
     return { foreground };
+  }
+
+  /**
+   * Keeps the cursor true while a step runs: along with text that fills one cell or field after another, and otherwise
+   * "Still working…" after a while. Returns what ends it.
+   */
+  private accompany({ pid, windowId }: WindowTarget, message: CursorMessage, step: Step) {
+    if (windowId === undefined || pid === undefined) return undefined;
+    if (!/[\t\n]./s.test(String(step.args?.text ?? ""))) return this.pointer.stillWorking(windowId);
+    let { at } = message;
+    let ended = false;
+    const follow = async () => {
+      for (let quiet = 1; ; quiet++) {
+        await pause(FOLLOW_MS);
+        const focus = (await this.focus({ pid, windowId })).at ?? at;
+        if (ended || !focus) return;
+        // Said again now and then, or the cursor would go back to rest.
+        if (focus.x === at?.x && focus.y === at.y && quiet * FOLLOW_MS < 400) continue;
+        this.pointer.follow(windowId, { ...message, at: (at = focus) });
+        quiet = 0;
+      }
+    };
+    void follow();
+    return () => {
+      ended = true;
+    };
   }
 
   private async send(
     run: Run,
     target: WindowTarget,
-    steps: ReadonlyArray<Step>,
-    options: { delayMs: number; inForeground: boolean; settle: boolean },
+    step: Step,
+    { settle = false, inForeground = false },
   ): Promise<Failure | undefined> {
     const window = windowArgs(target);
-    const [first] = steps;
-    if (first?.tool === "invoke_menu") {
-      const delivery_mode = options.inForeground ? "foreground" : "background";
-      const path = first.args?.path;
+    if (step.tool === "invoke_menu") {
+      const delivery_mode = inForeground ? "foreground" : "background";
+      const path = step.args?.path;
       return failureOf(await this.drive(run, "invoke_menu", { ...window, path, delivery_mode }));
     }
     return failureOf(
       await this.drive(run, "run_steps", {
         ...window,
-        steps: steps.map((step, i) => ({
-          tool: step.tool,
-          args: this.driverArgs(step, options.settle && i === steps.length - 1),
-        })),
-        ...(options.delayMs > 0 ? { delay_ms: options.delayMs } : {}),
-        ...(options.inForeground ? { foreground_fallback: true } : {}),
+        steps: [{ tool: step.tool, args: this.driverArgs(step, settle) }],
+        ...(inForeground ? { foreground_fallback: true } : {}),
       }),
     );
   }
 
+  /**
+   * Whether a step would type, or paste, into a password field. Asked as the step is about to run: a click, a Tab or the page
+   * itself may have moved the keyboard since the agent last looked.
+   */
+  private async typesPassword(run: Run, target: WindowTarget, step: Step): Promise<boolean> {
+    const { pid, windowId } = target;
+    if (!usesKeyboard(step) || pid === undefined || windowId === undefined) return false;
+    const { element_token: token, role, name } = step.args ?? {};
+    if (!spansFields(step)) {
+      const known =
+        (token ?? role ?? name)
+          ? this.memory(run).isPassword(windowId, step.args ?? {})
+          : (await this.focus({ pid, windowId })).password;
+      if (known !== undefined) return known;
+      // Nobody knows what has the keyboard, and a menu command that pastes is rare.
+      if (step.tool === "invoke_menu") return false;
+    }
+    // Then a password field anywhere in the window is one too many. Vixi's own session: a read ends the agent's tokens.
+    const look = await this.system("get_window_state", {
+      ...windowArgs(target),
+      include_screenshot: false,
+      tree_format: "both",
+      max_elements: 2000,
+    });
+    if (look.isError) throw new Error(look.text);
+    return ((look.data.elements ?? []) as RawElement[]).some(isPasswordField);
+  }
+
   private driverArgs(step: Step, settle: boolean): Args {
-    const args = Object.fromEntries(
-      Object.entries(step.args ?? {}).filter(([key]) => !NOT_FOR_AGENTS.has(key)),
-    );
+    const args: Record<string, unknown> = { ...step.args };
     if (step.tool === "drag") args.duration_ms ??= DRAG_MS;
     // The driver waits about 300 ms after a step for the window to settle. Between steps the next one looks for itself.
     if (this.platform === "darwin" && !settle && step.tool !== "move_cursor") {
@@ -599,14 +723,11 @@ export class ComputerEngine {
     if (run.gated) return burst();
     return this.gate.run(
       async () => {
-        // Real clicks are coming: none may land on the bar.
-        this.overlay.interactive(false);
         run.gated = true;
         try {
           return await burst();
         } finally {
           run.gated = false;
-          this.overlay.interactive(true);
         }
       },
       run.signal,
@@ -625,15 +746,26 @@ export class ComputerEngine {
     return here ? this.inForeground(run, target, work) : work();
   }
 
-  private stepMessage(run: Run, target: WindowTarget, step: Step): CursorMessage {
-    const { windowId, bounds } = target;
-    const args = step.args ?? {};
-    if (windowId === undefined) return describeStep(step.tool, args, undefined, this.words);
+  /**
+   * What the cursor shows for a step, and where: at what the step names, or else at what has the keyboard. In a text area it
+   * is the insertion point. When the app does not say what has the keyboard, it is probably where the last click went.
+   */
+  private async stepMessage(run: Run, target: WindowTarget, step: Step): Promise<CursorMessage> {
+    const { pid, windowId, bounds } = target;
+    const { tool, args = {} } = step;
+    if (windowId === undefined) return describeStep(tool, args, undefined, this.words);
     const memory = this.memory(run);
+    const element = memory.element(windowId, args);
+    const { at: named, to, last } = memory.target(windowId, tool, args, bounds);
+    const area = tool === "type_text" ? element?.area : undefined;
+    const asks = ["type_text", "press_key", "hotkey"].includes(tool) && (!named || area);
+    const focus = asks && pid !== undefined ? (await this.focus({ pid, windowId })).at : undefined;
+    const at = named && !(area && focus && contains(area, focus)) ? named : (focus ?? last);
     return {
-      ...describeStep(step.tool, args, memory.element(windowId, args), this.words),
-      ...memory.target(windowId, step.tool, args, bounds),
-      ...(step.tool === "drag" ? { ms: num(args.duration_ms) ?? DRAG_MS } : {}),
+      ...describeStep(tool, args, element, this.words),
+      ...(at ? { at } : {}),
+      ...(to ? { to } : {}),
+      ...(tool === "drag" ? { ms: num(args.duration_ms) ?? DRAG_MS } : {}),
     };
   }
 
@@ -682,10 +814,9 @@ export class ComputerEngine {
       };
     }
     if (windowId !== undefined) {
-      this.memory(run).record(windowId, result.data, image ? imageSize(image.data) : undefined);
+      const shot = image ? imageSize(image.data) : undefined;
+      this.memory(run).record(windowId, result.data, target.bounds, shot);
     }
-    const partial = query !== undefined || since !== undefined;
-    this.observations.record(run.caller.threadId, target.appId, windowId, result.text, partial);
     return {
       status: "ok",
       result: {
@@ -731,28 +862,21 @@ export class ComputerEngine {
       : fail("lease_busy", "another agent is using this window: pick another one, or try later");
   }
 
-  /**
-   * Nothing is typed into a password field, and pixels need the screenshot they were read from. When the last look is too
-   * old to tell, there is another one right before typing.
-   */
-  private async refuseSteps(
+  /** What is wrong with some steps before any of them runs. Pixels and tokens are good only for the read they came from. */
+  private refuseSteps(
     run: Run,
-    target: WindowTarget,
+    { windowId }: WindowTarget,
     steps: ReadonlyArray<Step>,
-  ): Promise<ToolOutcome | undefined> {
-    const byPixel = steps.some(({ args }) => args?.x !== undefined || args?.from_x !== undefined);
-    const shot = target.windowId !== undefined && this.memory(run).shot(target.windowId);
-    if (byPixel && !shot) return NO_SCREENSHOT;
-    if (!steps.some(isTextInputStep)) return undefined;
-    const last = () => this.observations.fresh(run.caller.threadId, target.appId, target.windowId);
-    let seen = last();
-    if (!seen) {
-      if (steps.some(({ args }) => args?.element_token !== undefined)) return OLD_TOKENS;
-      const look = await this.read(run, target, { screenshot: false });
-      if (look.status !== "ok") return look;
-      seen = last();
-    }
-    return seen && !targetsSecureField(steps, seen) ? undefined : SECURE_FIELD;
+  ): ToolOutcome | undefined {
+    if (windowId === undefined) return undefined;
+    const memory = this.memory(run);
+    const all = steps.map((step) => ({ ...step, args: step.args ?? {} }));
+    const byPixel = all.some(({ args }) => args.x !== undefined || args.from_x !== undefined);
+    if (byPixel && !memory.shot(windowId)) return NO_SCREENSHOT;
+    if (all.some(({ args }) => memory.isOutdated(windowId, args))) return OLD_TOKENS;
+    return all.some((step) => usesKeyboard(step) && memory.isPassword(windowId, step.args))
+      ? { status: "handoff", message: PASSWORD_ADVICE }
+      : undefined;
   }
 
   private ask(
@@ -781,11 +905,11 @@ export class ComputerEngine {
   // The window while a call uses it
 
   /** Runs work on a window with Vixi's outline and controls on it, unless the user holds the window. */
-  private async using(
+  private async using<T>(
     run: Run,
     target: WindowTarget,
-    work: () => Promise<ToolOutcome>,
-  ): Promise<ToolOutcome> {
+    work: () => Promise<ToolOutcome<T>>,
+  ): Promise<ToolOutcome<T>> {
     const { windowId } = target;
     if (windowId === undefined) return work();
     const refusal = this.control.refusal(windowId);
@@ -795,7 +919,7 @@ export class ComputerEngine {
     try {
       return await work();
     } finally {
-      this.control.leave(windowId);
+      this.control.leave(windowId, run.caller.threadId);
     }
   }
 
@@ -803,6 +927,7 @@ export class ComputerEngine {
     if (event.event === "disconnected") return this.control.redraw();
     const { windowId } = event;
     if (event.event === "window_closed") {
+      this.handoffs.get(windowId)?.("window_closed");
       this.control.release(windowId);
       this.pointer.forget(windowId);
       for (const memory of this.memories.values()) memory.forget(windowId);
@@ -812,7 +937,9 @@ export class ComputerEngine {
       case "stop":
       case "takeover":
         this.control.take(windowId, event.action === "stop" ? "stopped" : "takeover");
-        for (const run of this.runs) if (run.windowId === windowId) run.abort();
+        for (const run of this.runs) {
+          if (run.windowId === windowId) run.abort(event.action === "takeover" && TAKEN_OVER);
+        }
         if (event.action === "takeover") this.bringForward(windowId);
         return;
       case "handback":
@@ -820,7 +947,7 @@ export class ComputerEngine {
       case "dismiss":
         return this.control.release(windowId);
       case "handoff_continue":
-        return this.handoffs.get(windowId)?.();
+        return this.handoffs.get(windowId)?.("continued");
     }
   }
 
@@ -832,10 +959,6 @@ export class ComputerEngine {
   // Driver
 
   private async drive(run: Run, tool: string, args: Args): Promise<DriverResult> {
-    const fullScreen = tool === "get_desktop_state";
-    if (!isDriverToolAllowed(tool, { fullScreenConsented: fullScreen })) {
-      throw new Error(`${tool} is not available to agents`);
-    }
     const { threadId } = run.caller;
     const driver = await this.drivers.get(threadId);
     const session = threadId.slice(0, 64);
@@ -852,7 +975,7 @@ export class ComputerEngine {
   private foregroundHooks(): ForegroundHooks {
     return {
       idleMs: macIdleMs,
-      wait: (ms) => pause(ms),
+      wait: pause,
       frontmost: async () => {
         await this.windows.list();
         return this.windows.front;
@@ -905,14 +1028,12 @@ const NO_SCREENSHOT = fail(
 
 const OLD_TOKENS = fail(
   "stale_observation",
-  "these element tokens are from an old read of the window: call computer_observe first",
+  "these element tokens are not from the latest read of this window: call computer_observe first",
 );
 
-const SECURE_FIELD: ToolOutcome = {
-  status: "handoff",
-  message:
-    "This is a password or secure field: hand over with computer_handoff and let the user type it.",
-};
+const PASSWORD_FIELD = "password_field";
+const PASSWORD_ADVICE =
+  "This goes to a password field, or the window has one and does not say what has the keyboard. Passwords are for the user to type: call computer_handoff. If you mean another field, name it with element_token.";
 
 const windowArgs = ({ pid, windowId }: Front): Args => ({
   ...(pid === undefined ? {} : { pid }),
@@ -924,12 +1045,6 @@ function screenshotArgs(args: Args): Args {
   return args.high_res === true
     ? { screenshot_format: "png", max_image_dimension: cap ?? 0 }
     : { screenshot_format: "jpeg", screenshot_quality: 75, max_image_dimension: cap ?? 1280 };
-}
-
-/** The steps from `from` that can go to the driver in one batch: menu items are their own driver call. */
-function batchEnd(steps: ReadonlyArray<Step>, from: number): number {
-  const menu = steps.findIndex((step, i) => i > from && step.tool === "invoke_menu");
-  return menu < 0 ? steps.length : menu;
 }
 
 function pause(ms: number, signal?: AbortSignal): Promise<undefined> {

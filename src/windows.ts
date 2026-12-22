@@ -1,7 +1,7 @@
 // The apps and windows an agent may work with, and which of them a tool call means.
 import type { DriverResult } from "./driver/mcpStdio.ts";
 import type { Front } from "./leases.ts";
-import { isBlockedApp } from "./policy.ts";
+import { isBlockedApp, plainName } from "./policy.ts";
 import type { ComputerApp, ToolOutcome } from "./protocol.ts";
 import { redactSecrets } from "./redact.ts";
 import { parseRect, type Rect } from "./windowMemory.ts";
@@ -13,6 +13,9 @@ export interface WindowTarget {
   readonly name: string;
   readonly pid?: number;
   readonly windowId?: number;
+  readonly title?: string;
+  /** Menus, tooltips and floating palettes sit above normal windows, which are on layer 0. */
+  readonly layer?: number;
   readonly bounds?: Rect;
 }
 
@@ -22,6 +25,7 @@ interface RawApp {
   readonly pid?: number;
   readonly running?: boolean;
   readonly active?: boolean;
+  readonly launch_path?: string;
 }
 
 interface RawWindow {
@@ -34,6 +38,8 @@ interface RawWindow {
   readonly bounds?: unknown;
   /** Higher is nearer to the user. */
   readonly z_index?: number | null;
+  readonly is_on_screen?: boolean;
+  readonly space_ids?: readonly number[] | null;
 }
 
 const area = (w: RawWindow) => {
@@ -41,13 +47,22 @@ const area = (w: RawWindow) => {
   return box ? box.width * box.height : 0;
 };
 
-/** An app's main window first: normal windows before panels, titled before untitled, then the largest. */
+/**
+ * An app's main window first: normal windows before panels, visible before hidden, titled before untitled, then the
+ * largest. Apps also keep windows nobody sees, such as a closed splash screen: those have no title, no Space or no size.
+ */
 export function mainFirst(raw: unknown): RawWindow[] {
-  return ((Array.isArray(raw) ? raw : []) as RawWindow[])
-    .filter((w) => w.kind !== "window_sharing_indicator")
+  const windows = (Array.isArray(raw) ? raw : []) as RawWindow[];
+  const spacesKnown = windows.some((w) => w.space_ids?.length);
+  const neverShown = (w: RawWindow) =>
+    w.is_on_screen === false &&
+    (!w.title?.trim() || (spacesKnown && !w.space_ids?.length) || area(w) === 0);
+  return windows
+    .filter((w) => w.kind !== "window_sharing_indicator" && !neverShown(w))
     .toSorted(
       (a, b) =>
         (a.layer ?? 0) - (b.layer ?? 0) ||
+        Number(a.is_on_screen === false) - Number(b.is_on_screen === false) ||
         Number(!a.title?.trim()) - Number(!b.title?.trim()) ||
         area(b) - area(a),
     );
@@ -66,6 +81,11 @@ export class WindowDirectory {
 
   known(windowId: number): WindowTarget | undefined {
     return this.targets.get(windowId);
+  }
+
+  /** The windows of an app in the last listing. */
+  ofApp(pid: number | undefined): WindowTarget[] {
+    return [...this.targets.values()].filter((w) => pid !== undefined && w.pid === pid);
   }
 
   async list(): Promise<ComputerApp[]> {
@@ -95,13 +115,16 @@ export class WindowDirectory {
       const name = w.app_name ?? `pid ${w.pid}`;
       const app = apps.get(w.pid) ?? { appId: name, name, pid: w.pid, windows: [] };
       apps.set(w.pid, app);
-      app.windows.push({ windowId: w.window_id, title: redactSecrets(w.title ?? "") });
+      const title = redactSecrets(w.title ?? "");
+      app.windows.push({ windowId: w.window_id, title });
       const bounds = parseRect(w.bounds);
       targets.set(w.window_id, {
         appId: app.appId,
         name: app.name,
         pid: w.pid,
         windowId: w.window_id,
+        title,
+        layer: w.layer ?? 0,
         ...(bounds ? { bounds } : {}),
       });
     }
@@ -109,10 +132,25 @@ export class WindowDirectory {
     return [...apps.values()].filter((app) => !isBlockedApp(app));
   }
 
+  /** What the system knows an app as, running or not, by its id, name or path. */
+  async installed(wanted: string): Promise<{ appId: string; name: string } | ToolOutcome> {
+    const name = plainName(wanted);
+    const apps = ((await this.read("list_apps")).data.apps ?? []) as RawApp[];
+    const same = (known: string | undefined) => known?.toLowerCase() === name.toLowerCase();
+    const app =
+      apps.find((a) => same(a.bundle_id)) ??
+      apps.find((a) => same(a.name) || a.launch_path === wanted);
+    if (app) return { appId: app.bundle_id ?? app.name ?? name, name: app.name ?? name };
+    // Not every place an app can be in is searched, so a plain name may still start one.
+    return /[\\/]/.test(name)
+      ? { status: "not_found", message: `${wanted} is not an installed app: give its name or id` }
+      : { appId: name, name };
+  }
+
   /** The window a call names, or its app's main window. An explicit window_id has to exist and belong to the named app. */
   async resolve(args: Args): Promise<WindowTarget | ToolOutcome> {
     const named = typeof args.app === "string" ? args.app : undefined;
-    const app = named?.toLowerCase();
+    const app = named && plainName(named).toLowerCase();
     const windowId = typeof args.window_id === "number" ? args.window_id : undefined;
     if (app && isBlockedApp({ appId: app })) return blocked(named!);
     const match = (await this.list()).find(

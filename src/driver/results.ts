@@ -2,7 +2,6 @@
 import type { DriverResult } from "./mcpStdio.ts";
 
 interface StepReport {
-  readonly index?: number;
   readonly ok?: boolean;
   readonly code?: string;
   readonly message?: string;
@@ -10,8 +9,6 @@ interface StepReport {
 }
 
 export interface Failure {
-  /** The step that failed, counted within the batch that was sent. */
-  readonly index: number;
   readonly code: string;
   readonly message: string;
 }
@@ -19,15 +16,13 @@ export interface Failure {
 const steps = (result: DriverResult) =>
   Array.isArray(result.data.steps) ? (result.data.steps as ReadonlyArray<StepReport>) : [];
 
-/** What went wrong, or undefined when every step ran. */
+/** What went wrong, or undefined when the step ran. */
 export function failureOf(result: DriverResult): Failure | undefined {
   const report = steps(result).find((step) => step.ok === false);
-  const failed = result.data.failed_step;
-  if (!result.isError && !report && typeof failed !== "number") return undefined;
+  if (!result.isError && !report && typeof result.data.failed_step !== "number") return undefined;
   const refusal = result.data.refusal as { code?: string } | undefined;
   const code = report?.code ?? refusal?.code ?? result.data.code;
   return {
-    index: typeof failed === "number" ? failed : (report?.index ?? 0),
     code: typeof code === "string" ? code : "",
     message: report?.message ?? report?.error ?? (result.text || "the action failed"),
   };
@@ -41,4 +36,19 @@ export function needsForeground(failure: Failure): boolean {
   return (
     failure.code === "background_unavailable" || /\bbackground_unavailable\b/.test(failure.message)
   );
+}
+
+/** The driver's words without its advice about options agents do not have here, and without a sentence it cut short. */
+export function tidy(message: string): string {
+  const text = message.replace(/ To run it, send the batch again[\s\S]*$/, "").trim();
+  return (/\.\.\.$/.test(text) ? text.replace(/(?<=[.:]) [^.:]*\.\.\.$/, "") : text).replace(
+    /\.+$/,
+    "",
+  );
+}
+
+/** The window that has the app's keyboard, when that is why the driver sent nothing. */
+export function busyWindow(message: string): number | undefined {
+  const id = /focused window is Some\((\d+)\)/.exec(message)?.[1];
+  return id === undefined ? undefined : Number(id);
 }

@@ -8,6 +8,7 @@ type Args = Readonly<Record<string, unknown>>;
 export interface Named {
   readonly label: string;
   readonly role: string;
+  readonly password?: boolean;
 }
 
 const ACTIONS: Readonly<Record<string, CursorAction>> = {
@@ -55,8 +56,7 @@ export function describeStep(
       return { action, label: on(words.rightclick, words.rightclickAny) };
     case "type_text":
     case "set_value": {
-      const secret = target?.role === "AXSecureTextField";
-      return { action, label: secret ? words.typePw : on(words.type, words.typeAny) };
+      return { action, label: target?.password ? words.typePw : on(words.type, words.typeAny) };
     }
     case "scroll": {
       const direction = String(args.direction ?? "").toLowerCase();

@@ -2,7 +2,6 @@ export * from "./client.ts";
 export * from "./consent.ts";
 export * from "./control.ts";
 export * from "./daemon.ts";
-export * from "./driver/allowlist.ts";
 export * from "./driver/fetch.ts";
 export * from "./driver/macApp.ts";
 export * from "./driver/mcpStdio.ts";

@@ -20,6 +20,9 @@ guard let flag = arguments.firstIndex(of: "--sockets"), arguments.count > flag +
 }
 let sockets = URL(fileURLWithPath: arguments[flag + 1], isDirectory: true)
 
+// Whatever the driver and the pen create, their sockets included, is the user's alone.
+umask(0o077)
+
 let driver = Process()
 driver.executableURL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/cua-driver")
 driver.arguments = [

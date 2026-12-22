@@ -39,7 +39,6 @@ export interface Drivers {
 
 /** What the engine needs of one session. The stdio client implements it; tests use a fake. */
 export interface Driver {
-  readonly tools: ReadonlySet<string>;
   call(
     name: string,
     args: Record<string, unknown>,
@@ -58,6 +57,8 @@ export class DriverTransportError extends Error {
 
 const PROTOCOL = "2025-06-18";
 const MAX_LINE_BYTES = 32 * 1024 * 1024; // 32 MiB (accommodates high-res PNG screenshots)
+/** A cancelled call may never be answered. After this long the next one goes ahead. */
+const CANCEL_MS = 2000;
 
 const defaultSpawn: SpawnLike = (command, args, options) =>
   NodeChildProcess.spawn(command, [...args], {
@@ -106,7 +107,6 @@ interface Pending {
 }
 
 export class McpStdioDriver implements Driver {
-  tools: ReadonlySet<string> = new Set();
   private child: ChildLike | undefined;
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
@@ -139,10 +139,6 @@ export class McpStdioDriver implements Driver {
         timeoutMs,
       );
       driver.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-      const list = (await driver.request("tools/list", {}, timeoutMs)) as {
-        tools?: ReadonlyArray<{ name: string }>;
-      };
-      driver.tools = new Set((list.tools ?? []).map((t) => t.name));
     } catch (error) {
       await driver.close();
       throw error;
@@ -158,8 +154,12 @@ export class McpStdioDriver implements Driver {
     this.child = child;
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => this.onData(chunk));
-    child.once("exit", () => this.failAll());
-    child.once("error", () => this.failAll());
+    const gone = () => {
+      this.child = undefined;
+      this.failAll();
+    };
+    child.once("exit", gone);
+    child.once("error", gone);
     child.stdin?.on("error", () => this.failAll());
   }
 
@@ -254,6 +254,10 @@ export class McpStdioDriver implements Driver {
             method: "notifications/cancelled",
             params: { requestId: id },
           });
+          setTimeout(() => {
+            this.pending.get(id)?.reject(aborted());
+            this.pending.delete(id);
+          }, CANCEL_MS).unref();
         }
         reject(aborted());
       };

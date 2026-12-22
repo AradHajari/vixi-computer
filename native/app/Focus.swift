@@ -1,0 +1,85 @@
+// What has the keyboard in a window. The daemon asks right before anything is typed: a click, a Tab or the page itself may
+// have moved the focus since the agent last read the window. It keeps text out of password fields, and puts the cursor where
+// the typing goes.
+import AppKit
+
+struct Focus: Encodable {
+  /// Whether it is a password field. Nil when the app does not say which control it is.
+  var password: Bool?
+  /// Where typed text goes, as x, y, width and height in the window's own points: that control, or the insertion point in
+  /// a text area.
+  var frame: [CGFloat]?
+
+  /// Roles an app reports when it does not say which control inside has the focus.
+  private static let vague = [
+    kAXApplicationRole, kAXWindowRole, kAXGroupRole, kAXScrollAreaRole, kAXUnknownRole, "AXWebArea",
+  ]
+  /// AXUIElement has no public way to its window's number.
+  private static let windowNumber = dlsym(
+    UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow"
+  ).map {
+    unsafeBitCast(
+      $0, to: (@convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError).self)
+  }
+
+  /// Of an app, if the keyboard is in that window of it.
+  init(pid: pid_t, window: CGWindowID) {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    guard let focused = app.element(kAXFocusedUIElementAttribute) else { return }
+    // Wherever it is: no password field of the app gets any text.
+    if focused.value(kAXSubroleAttribute) == kAXSecureTextFieldSubrole { password = true }
+    guard let home = focused.element(kAXWindowAttribute), let windowNumber = Self.windowNumber,
+      let role: String = focused.value(kAXRoleAttribute), !Self.vague.contains(role)
+    else { return }
+    var number: CGWindowID = 0
+    guard windowNumber(home, &number) == .success, number == window else { return }
+    password = password ?? false
+    if let box = focused.insertionPoint ?? focused.frame, let origin = home.frame?.origin {
+      frame = [box.minX - origin.x, box.minY - origin.y, box.width, box.height]
+    }
+  }
+}
+
+extension AXUIElement {
+  func value<T>(_ attribute: String) -> T? {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(self, attribute as CFString, &value)
+    return value as? T
+  }
+
+  func element(_ attribute: String) -> AXUIElement? {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(self, attribute as CFString, &value)
+    guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+  }
+
+  var frame: CGRect? {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(self, "AXFrame" as CFString, &value)
+    return CGRect(value)
+  }
+
+  /// Of a text area, unless it is scrolled out of view. In a field of one line the field itself is close enough.
+  var insertionPoint: CGRect? {
+    guard let role: String = value(kAXRoleAttribute), role == kAXTextAreaRole else { return nil }
+    var (range, bounds): (CFTypeRef?, CFTypeRef?)
+    AXUIElementCopyAttributeValue(self, kAXSelectedTextRangeAttribute as CFString, &range)
+    guard let range else { return nil }
+    AXUIElementCopyParameterizedAttributeValue(
+      self, kAXBoundsForRangeParameterizedAttribute as CFString, range, &bounds)
+    guard let line = CGRect(bounds), line.height > 1, let frame,
+      frame.contains(CGPoint(x: line.midX, y: line.midY))
+    else { return nil }
+    return line
+  }
+}
+
+extension CGRect {
+  fileprivate init?(_ value: CFTypeRef?) {
+    guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+    self = .zero
+    guard AXValueGetValue((value as! AXValue), .cgRect, &self) else { return nil }
+  }
+}

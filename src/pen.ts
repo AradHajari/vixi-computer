@@ -1,5 +1,5 @@
-// computer_draw's pen: the path of a stroke, and the client of the pen in "Vixi Computer Use.app" (native/app), which draws
-// a whole stroke as one press, a move for every point and one release, in the target window only.
+// computer_draw's pen: the path of a stroke, and the client of "Vixi Computer Use.app" (native/app), whose pen draws a whole
+// stroke as one press, a move for every point and one release, in the target window only.
 import * as NodeNet from "node:net";
 
 import type { WindowPoint } from "./overlay.ts";
@@ -12,6 +12,8 @@ const MOVE_MS = 1000 / 120;
 const MAX_LINE = 64 * 1024;
 /** Longer than any stroke, or the wait for another agent's: a pen this quiet is not going to answer. */
 const SILENCE_MS = 30_000;
+/** The app asks another one, which may be busy. */
+const ANSWER_MS = 1500;
 
 export interface PenJob {
   readonly windowId: number;
@@ -24,6 +26,13 @@ export interface PenJob {
 export interface Pen {
   /** Rejects with a PenError; an abort lifts the pen where it is. */
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void>;
+}
+
+/** What has the keyboard in a window, as far as its app says. */
+export interface Focus {
+  readonly password?: boolean;
+  /** Where typed text goes, in the window's own points: its centre, or the insertion point in a text area. */
+  readonly at?: WindowPoint;
 }
 
 export class PenError extends Error {
@@ -69,7 +78,16 @@ export function drawPath(
   return out;
 }
 
-/** One connection per job: closing it is what stops the pen. */
+type Answer = {
+  readonly at?: readonly [number, number];
+  readonly ok?: boolean;
+  readonly password?: boolean;
+  readonly frame?: readonly [x: number, y: number, width: number, height: number];
+  readonly code?: string;
+  readonly error?: string;
+};
+
+/** The client of the app's own socket. One connection per request: closing it is what stops the pen. */
 export class AppPen implements Pen {
   private readonly socketPath: string;
 
@@ -78,42 +96,57 @@ export class AppPen implements Pen {
   }
 
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void> {
+    const strokes = job.strokes.map((stroke) => stroke.flatMap((p) => [p.x, p.y]));
+    const request = { windowId: job.windowId, strokes, ms: job.ms };
+    return this.ask(request, { signal, silenceMs: SILENCE_MS }, (answer) => {
+      if (answer.at) return void moved({ x: answer.at[0], y: answer.at[1] });
+      if (answer.ok) return { value: undefined };
+      throw new PenError(answer.code ?? "failed", answer.error ?? "the stroke failed");
+    });
+  }
+
+  focus(window: { pid: number; windowId: number }): Promise<Focus> {
+    return this.ask({ focus: window }, { silenceMs: ANSWER_MS }, ({ password, frame }) => {
+      const [x, y, width, height] = frame ?? [];
+      const at = frame && { x: x! + width! / 2, y: y! + height! / 2 };
+      return { value: { ...(password === undefined ? {} : { password }), ...(at ? { at } : {}) } };
+    }).catch(() => ({}));
+  }
+
+  /** Sends one request and hands on each line of the answer until one of them settles it. */
+  private ask<T>(
+    request: unknown,
+    { signal, silenceMs }: { signal?: AbortSignal; silenceMs: number },
+    read: (answer: Answer) => { value: T } | void,
+  ): Promise<T> {
     return new Promise((resolve, reject) => {
       const socket = NodeNet.createConnection(this.socketPath);
-      const settle = (error?: PenError) => {
-        signal.removeEventListener("abort", stop);
+      const end = () => {
+        signal?.removeEventListener("abort", stop);
         socket.destroy();
-        if (error) reject(error);
-        else resolve();
       };
-      const stop = () => settle(new PenError("stopped", "stopped"));
-      if (signal.aborted) return stop();
-      signal.addEventListener("abort", stop, { once: true });
+      const fail = (error: unknown) => (end(), reject(error));
+      const lost = (message: string) => () => fail(new PenError("unavailable", message));
+      const stop = () => fail(new PenError("stopped", "stopped"));
+      if (signal?.aborted) return stop();
+      signal?.addEventListener("abort", stop, { once: true });
       socket.setEncoding("utf8");
-      socket.setTimeout(SILENCE_MS, () =>
-        settle(new PenError("unavailable", "the pen went quiet")),
-      );
-      socket.on("error", () => settle(new PenError("unavailable", "the pen did not answer")));
-      socket.on("close", () => settle(new PenError("unavailable", "the pen went away")));
-      socket.on("connect", () => {
-        const strokes = job.strokes.map((stroke) => stroke.flatMap((p) => [p.x, p.y]));
-        socket.write(`${JSON.stringify({ windowId: job.windowId, strokes, ms: job.ms })}\n`);
-      });
+      socket.setTimeout(silenceMs, lost("the pen went quiet"));
+      socket.on("error", lost("the pen did not answer"));
+      socket.on("close", lost("the pen went away"));
+      socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`));
       let buffer = "";
       socket.on("data", (chunk: string) => {
         const lines = (buffer + chunk).split("\n");
         buffer = lines.pop() ?? "";
-        if (buffer.length > MAX_LINE) return settle(new PenError("unavailable", "bad answer"));
-        for (const line of lines) {
-          const answer = JSON.parse(line) as {
-            at?: [number, number];
-            ok?: boolean;
-            code?: string;
-            error?: string;
-          };
-          if (answer.at) moved({ x: answer.at[0], y: answer.at[1] });
-          else if (answer.ok) settle();
-          else settle(new PenError(answer.code ?? "failed", answer.error ?? "the stroke failed"));
+        try {
+          if (buffer.length > MAX_LINE) throw new PenError("unavailable", "bad answer");
+          for (const line of lines) {
+            const settled = read(JSON.parse(line) as Answer);
+            if (settled) return (end(), resolve(settled.value));
+          }
+        } catch (error) {
+          fail(error);
         }
       });
     });

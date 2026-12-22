@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { answer, png, result, world } from "./helpers.ts";
+import { ELEMENTS, answer, png, result, world } from "./helpers.ts";
 
 const click = (args: Record<string, unknown>) => ({ tool: "click", args });
 
@@ -13,6 +13,23 @@ describe("finding windows", () => {
     expect(apps.map((app) => app.name)).toEqual(["Notes", "Calculator", "Terminal", "Safari"]);
     expect(apps[0]!.windows.map((w) => w.windowId)).toEqual([11, 12]);
     expect(apps[1]!.windows.map((w) => w.windowId)).toEqual([21]);
+  });
+
+  it("works in the window that is on screen, not in helper windows the app never shows", async () => {
+    const bounds = { x: 0, y: 0, width: 1152, height: 676 };
+    const seen = { pid: 100, layer: 0, bounds, space_ids: [1] };
+    const windows = [
+      { ...seen, window_id: 13, title: "Default window", is_on_screen: false, space_ids: null },
+      { ...seen, window_id: 14, title: "Minimized", is_on_screen: false },
+      { ...seen, window_id: 15, title: "", is_on_screen: false },
+      { ...seen, window_id: 11, title: "", is_on_screen: true },
+    ];
+    const { call } = world({ tools: { list_windows: () => answer({ windows }) } });
+    expect(result(await call("computer_observe", { app: "Notes" }))).toMatchObject({
+      window_id: 11,
+    });
+    const { apps } = result(await call("computer_list")) as { apps: Array<{ windows: unknown[] }> };
+    expect(apps[0]!.windows).toHaveLength(2);
   });
 
   it("refuses a window that does not exist or belongs to another app", async () => {
@@ -40,6 +57,95 @@ describe("finding windows", () => {
   });
 });
 
+describe("dialogs", () => {
+  const dialog = { pid: 100, window_id: 19, title: "Save as", layer: 8 };
+  const tooltip = { pid: 100, window_id: 18, title: "", layer: 101 };
+  const hint = {
+    pid: 100,
+    window_id: 17,
+    title: "",
+    bounds: { x: 0, y: 0, width: 248, height: 38 },
+  };
+  const main = { pid: 100, window_id: 11, title: "Groceries", layer: 0 };
+
+  it("names the dialog that steps opened, and reads that one afterwards", async () => {
+    let open = false;
+    const { call, of } = world({
+      tools: {
+        list_windows: () => answer({ windows: open ? [main, tooltip, hint, dialog] : [main] }),
+        run_steps: () => ((open = true), answer({ steps: [] })),
+      },
+    });
+    const save = { app: "Notes", steps: [click({ name: "Save" })], look_after: true };
+    expect(result(await call("computer_act", save))).toMatchObject({
+      opened: [{ window_id: 19, title: "Save as" }],
+      window_id: 19,
+    });
+    expect(of("get_window_state").at(-1)).toMatchObject({ window_id: 19 });
+    const again = result(await call("computer_act", { ...save, window_id: 11 }));
+    expect(again).toMatchObject({ window_id: 11 });
+    expect(again).not.toHaveProperty("opened");
+  });
+
+  it("reads the app's main window when the steps closed the dialog they were in", async () => {
+    let open = true;
+    const { call } = world({
+      tools: {
+        list_windows: () => answer({ windows: open ? [main, dialog] : [main] }),
+        run_steps: () => ((open = false), answer({ steps: [] })),
+        get_window_state: ({ window_id }) =>
+          window_id === 19 && !open
+            ? answer({}, "not a live window", { isError: true })
+            : answer({}),
+      },
+    });
+    const ok = { window_id: 19, steps: [click({ name: "OK" })], look_after: true };
+    expect(result(await call("computer_act", ok))).toMatchObject({ steps: 1, window_id: 11 });
+  });
+
+  it("acts in the window an element was read from when the agent names only the app", async () => {
+    const { call, of } = world({
+      tools: { list_windows: () => answer({ windows: [main, dialog] }) },
+    });
+    await call("computer_observe", { app: "Notes", window_id: 19 });
+    await call("computer_act", { app: "Notes", steps: [click({ element_token: "s1:1" })] });
+    expect(of("run_steps")).toMatchObject([{ window_id: 19 }]);
+  });
+
+  it.each([
+    { tool: "invoke_menu", args: { path: ["File", "Save As…"] } },
+    { tool: "hotkey", args: { keys: ["cmd", "s"] } },
+  ])("waits a moment for the dialog that $tool usually opens", async (step) => {
+    let looks = 0;
+    const { call } = world({
+      tools: {
+        list_windows: () => answer({ windows: ++looks > 3 ? [main, dialog] : [main] }),
+      },
+    });
+    expect(result(await call("computer_act", { app: "Notes", steps: [step] }))).toMatchObject({
+      opened: [{ window_id: 19 }],
+    });
+  });
+
+  it("says which window holds the app's keyboard when a step cannot be delivered", async () => {
+    const refused =
+      'Background input refused (window_not_key): the app\'s focused window is Some(19), so no keys were sent. Close it, or use deliv... To run it, send the batch again from step 1 with "delivery_mode"';
+    const { call } = world({
+      tools: {
+        list_windows: () => answer({ windows: [main, dialog] }),
+        run_steps: () => answer({ failed_step: 0, steps: [{ ok: false, message: refused }] }),
+      },
+    });
+    const { message } = (await call("computer_act", {
+      app: "Notes",
+      window_id: 11,
+      steps: [click({ name: "Save" })],
+    })) as { message: string };
+    expect(message).toContain('window 19 "Save as" of the app has its keyboard');
+    expect(message).not.toMatch(/delivery_mode|deliv/);
+  });
+});
+
 describe("permission", () => {
   it("never operates a password manager, by name, id or window", async () => {
     const { call } = world();
@@ -50,6 +156,21 @@ describe("permission", () => {
     expect(await call("computer_app", { app: "Bitwarden", action: "launch" })).toMatchObject({
       status: "blocked",
     });
+  });
+
+  it("goes by what the system knows an app as, not by what the agent calls it", async () => {
+    const apps = [
+      { name: "Schlüsselbundverwaltung", bundle_id: "com.apple.keychainaccess", pid: 0 },
+      { name: "Terminal", bundle_id: "com.apple.Terminal", launch_path: "/System/Terminal.app" },
+    ];
+    const { call, of } = world({ tools: { list_apps: () => answer({ apps }) } });
+    const launch = (app: string) => call("computer_app", { app, action: "launch" });
+    expect((await launch("Schlüsselbundverwaltung.app")).status).toBe("blocked");
+    for (const app of ["Terminal.app", "/System/Terminal.app", "iTerm"]) {
+      expect(await launch(app)).toMatchObject({ reason: "protected_app" });
+    }
+    expect((await launch("/tmp/Anything.app")).status).toBe("not_found");
+    expect(of("launch_app")).toEqual([]);
   });
 
   it("asks before terminals, the clipboard, the whole screen and killing an app, even in auto mode", async () => {
@@ -88,7 +209,7 @@ describe("permission", () => {
   it("lets one agent at a time write to a window", async () => {
     const { call } = world();
     const act = (threadId: string) =>
-      call("computer_act", { app: "Notes", action: click({ name: "Save" }) }, { threadId });
+      call("computer_act", { app: "Notes", steps: [click({ name: "Save" })] }, { threadId });
     expect((await act("a")).status).toBe("ok");
     expect(await act("b")).toMatchObject({ status: "error", code: "lease_busy" });
     await call("computer_session", { action: "release" }, { threadId: "a" });
@@ -103,7 +224,7 @@ describe("permission", () => {
       },
     });
     expect(
-      await call("computer_act", { app: "Notes", action: click({ name: "x" }) }),
+      await call("computer_act", { app: "Notes", steps: [click({ name: "x" })] }),
     ).toMatchObject({ status: "setup_required", missing: ["accessibility"] });
     expect(of("run_steps")).toEqual([]);
   });
@@ -118,68 +239,81 @@ describe("typing", () => {
   it("hands a password field to the user, however it is reached", async () => {
     const { call, of } = world();
     await call("computer_observe", { app: "Notes" });
-    for (const steps of [
-      [type({ element_token: "s1:3" })],
-      [click({ element_token: "s1:3" }), type({})],
-      [click({ x: 5, y: 5 }), type({})],
-      [click({ element_token: "s1:3" }), { tool: "press_key", args: { key: "a" } }],
-    ]) {
-      expect((await call("computer_act", { app: "Notes", steps })).status).toBe("handoff");
-    }
+    const act = (step: object) => call("computer_act", { app: "Notes", steps: [step] });
+    expect((await act(type({ element_token: "s1:3" }))).status).toBe("handoff");
+    // The window has a password field, and the tab may lead to it.
+    expect((await act(type({ element_token: "s1:2", text: "me\thunter2" }))).status).toBe(
+      "handoff",
+    );
     expect(of("run_steps")).toEqual([]);
-    const field = [type({ element_token: "s1:2" })];
-    expect((await call("computer_act", { app: "Notes", steps: field })).status).toBe("ok");
+    expect((await act(type({ element_token: "s1:2" }))).status).toBe("ok");
   });
 
-  it("does not forget a password field because a filtered read left it out", async () => {
-    let reads = 0;
+  it.each([
+    type({}),
+    { tool: "press_key", args: { key: "a" } },
+    { tool: "hotkey", args: { keys: ["command", "v"] } },
+    { tool: "invoke_menu", args: { path: ["Edit", "Paste"] } },
+  ])("asks macOS what has the keyboard right before $tool", async (step) => {
+    let password = false;
+    const { call, of } = world({
+      engine: { focus: async () => ({ password }) },
+      tools: { run_steps: () => ((password = true), answer({})) },
+    });
+    // The click is what moves the keyboard to the password field.
+    const steps = [click({ name: "Next" }), step];
+    expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({
+      status: "handoff",
+      message: expect.stringContaining(`step 1 (${step.tool}) did not run, 1 before it did`),
+    });
+    expect([...of("run_steps"), ...of("invoke_menu")]).toHaveLength(1);
+    const tab = { tool: "press_key", args: { key: "tab" } };
+    expect((await call("computer_act", { app: "Notes", steps: [tab] })).status).toBe("ok");
+  });
+
+  it("types only into fields the agent names when the app does not say what has the keyboard", async () => {
+    let elements: unknown[] = ELEMENTS;
     const { call } = world({
-      tools: {
-        get_window_state: () =>
-          reads++ === 0
-            ? answer({ snapshot_id: "s1" }, '- [3] AXSecureTextField "Password" [focused]')
-            : answer({ snapshot_id: "s2" }, '- [1] AXButton "Submit"'),
-      },
+      engine: { focus: async () => ({}) },
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements }) },
     });
-    await call("computer_observe", { app: "Notes" });
-    await call("computer_observe", { app: "Notes", query: "Submit" });
-    const outcome = await call("computer_act", { app: "Notes", action: type({}) });
-    expect(outcome.status).toBe("handoff");
-  });
-
-  it("looks again before typing when the last look is old, but not with old tokens", async () => {
-    let now = 1_000_000;
-    const { call, log } = world({ engine: { now: () => now } });
-    await call("computer_observe", { app: "Notes" });
-    now += 31_000;
-    log.length = 0;
-    const old = await call("computer_act", {
-      app: "Notes",
-      action: type({ element_token: "s1:2" }),
-    });
-    expect(old).toMatchObject({ status: "error", code: "stale_observation" });
-    expect((await call("computer_act", { app: "Notes", action: type({}) })).status).toBe("ok");
-    expect(log.indexOf("get_window_state")).toBeLessThan(log.indexOf("run_steps"));
+    await call("computer_observe", { app: "Notes", screenshot: false });
+    const act = (step: object) => call("computer_act", { app: "Notes", steps: [step] });
+    expect((await act(type({}))).status).toBe("handoff");
+    expect((await act(type({ element_token: "s1:2" }))).status).toBe("ok");
+    // One that was not there when the agent looked.
+    expect((await act(type({ name: "New" }))).status).toBe("handoff");
+    elements = [];
+    expect((await act(type({}))).status).toBe("ok");
   });
 });
 
 describe("steps", () => {
-  it("drops arguments that would aim a step elsewhere or past the foreground gate", async () => {
+  it("take no argument that would aim them elsewhere, past the foreground gate or at a file", async () => {
     const { call, of } = world();
     await call("computer_observe", { app: "Notes" });
-    const args = { x: 10, y: 20, pid: 400, window_id: 41, app: "Terminal", scope: "desktop" };
-    const sneaky = { ...args, delivery_mode: "foreground", foreground_fallback: true };
-    await call("computer_act", { app: "Notes", action: click(sneaky) });
-    expect(of("run_steps")[0]).toMatchObject({
-      pid: 100,
-      window_id: 11,
-      steps: [{ tool: "click", args: { x: 10, y: 20 } }],
-    });
+    for (const [key, value] of Object.entries({
+      pid: 400,
+      window_id: 41,
+      scope: "desktop",
+      delivery_mode: "foreground",
+      debug_image_out: "/tmp/x.png",
+    })) {
+      const steps = [click({ x: 10, y: 20, [key]: value })];
+      expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({
+        code: "invalid",
+        message: expect.stringContaining(`not ${key}`),
+      });
+    }
+    expect(of("run_steps")).toEqual([]);
+    await call("computer_act", { app: "Notes", steps: [click({ x: 10, y: 20 })] });
+    expect(of("run_steps")[0]).toMatchObject({ pid: 100, window_id: 11 });
+    expect(of("run_steps")[0]!.steps).toEqual([{ tool: "click", args: { x: 10, y: 20 } }]);
   });
 
   it("needs the screenshot that pixels were read from", async () => {
     const { call } = world();
-    const byPixel = { app: "Notes", action: click({ x: 10, y: 20 }) };
+    const byPixel = { app: "Notes", steps: [click({ x: 10, y: 20 })] };
     await call("computer_observe", { app: "Notes", screenshot: false });
     expect(await call("computer_act", byPixel)).toMatchObject({ code: "stale_observation" });
     await call("computer_observe", { app: "Notes" });
@@ -187,14 +321,13 @@ describe("steps", () => {
   });
 
   it("says which step failed and how many ran", async () => {
+    let ran = 0;
     const { call } = world({
-      visible: false,
       tools: {
         run_steps: () =>
-          answer({
-            failed_step: 1,
-            steps: [{ ok: true }, { ok: false, message: "no such field" }],
-          }),
+          ran++ === 0
+            ? answer({ steps: [{ ok: true }] })
+            : answer({ failed_step: 0, steps: [{ ok: false, message: "no such field" }] }),
       },
     });
     const steps = [click({ name: "Save" }), click({ name: "Gone" }), click({ name: "Search" })];
@@ -205,29 +338,12 @@ describe("steps", () => {
     });
   });
 
-  it("runs menu items through the menu, between the other steps", async () => {
-    const { call, log } = world({ visible: false });
-    const menu = { tool: "invoke_menu", args: { path: ["View", "Zoom In"] } };
-    const steps = [
-      click({ name: "Save" }),
-      click({ name: "Search" }),
-      menu,
-      click({ name: "Save" }),
-    ];
-    await call("computer_act", { app: "Notes", steps });
-    expect(log.filter((entry) => /run_steps|invoke_menu/.test(entry))).toEqual([
-      "run_steps",
-      "invoke_menu",
-      "run_steps",
-    ]);
-  });
-
   it("reads the window after the steps when asked to", async () => {
     const { call, log } = world();
     const outcome = result(
       await call("computer_act", {
         app: "Notes",
-        action: click({ name: "Save" }),
+        steps: [click({ name: "Save" })],
         look_after: true,
       }),
     );

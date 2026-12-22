@@ -108,7 +108,8 @@ function wrap(socket: NodeNet.Socket): DaemonClient {
       return () => listeners.delete(listener);
     },
     onClose: (listener) => {
-      closeListeners.add(listener);
+      if (closed) listener();
+      else closeListeners.add(listener);
       return () => closeListeners.delete(listener);
     },
     close: () => socket.end(),

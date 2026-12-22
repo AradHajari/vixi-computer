@@ -93,6 +93,22 @@ describe("the pen's client", () => {
     });
   });
 
+  it("says what has the keyboard, as far as anybody knows", async () => {
+    const answers = [
+      '{"password":true}',
+      '{"password":false,"frame":[10,20,30,40]}',
+      "{}",
+      "what?",
+    ];
+    const said = await Promise.all(
+      answers.map(async (line) => {
+        const client = await pen((socket) => socket.write(`${line}\n`));
+        return client.focus({ pid: 1, windowId: 7 });
+      }),
+    );
+    expect(said).toEqual([{ password: true }, { password: false, at: { x: 25, y: 40 } }, {}, {}]);
+  });
+
   it("hangs up when stopped, which lifts the pen", async () => {
     const stop = new AbortController();
     let hungUp = () => {};

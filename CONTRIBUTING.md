@@ -1,48 +1,48 @@
 # Contributing
 
-Small, focused pull requests with a clear problem statement are the easiest to review.
+Small pull requests with a clear problem statement are the easiest to review.
 
 ## Setup
 
 ```sh
 npm ci
-npm run build:all
+npm run build:all       # needs the Xcode Command Line Tools on macOS
+node dist/cli.mjs setup # once: the driver and the macOS permissions
 ```
 
-To run the real macOS end-to-end tests (`npm run test:e2e`), install the pinned driver once with
-`node dist/cli.mjs fetch-driver` and enable **Vixi Computer Use** in System Settings → Privacy &
-Security → Accessibility and Screen & System Audio Recording.
-
-## Before opening a pull request
+## Before you open a pull request
 
 ```sh
 npm run format:check
 npm run typecheck
-npm run build:all
 npm test
-npm run test:e2e          # on macOS with driver permissions granted
+npm run build:all
+npm run test:e2e        # macOS: real apps, through the built server and the driver
 ```
 
-- Every bug fix comes with a test that fails without it.
-- Model-facing text (tool descriptions, schemas, `SERVER_INSTRUCTIONS`) is part of the product:
-  keep it tight and check its token cost with `npm run bench:schema`.
-- Changes touching policy, consent, redaction, daemon IPC, overlay, or driver downloads are
-  security-sensitive: explain the threat in the PR and read [SECURITY.md](SECURITY.md) first.
-- Wire changes must update [docs/PROTOCOL.md](docs/PROTOCOL.md).
+`test:e2e` works in Calculator and in a small test app on your desktop, while it checks that your front window and pointer stay
+where they are.
 
-## Layout
+- A bug fix comes with a test that fails without it.
+- Tool descriptions, schemas and server instructions are read by a model on every request. Keep them short, and look at
+  `npm run bench:schema` before and after.
+- Changes to policy, approvals, redaction, the sockets or the driver download are security changes. Read
+  [SECURITY.md](SECURITY.md) and say in the pull request what could go wrong.
+- A change to a message between the parts also changes [docs/PROTOCOL.md](docs/PROTOCOL.md).
+- The overlay follows Vixi for Chrome's
+  [`overlay.ts`](https://github.com/AradHajari/vixi-chrome/blob/main/src/page/overlay.ts). If you change its look or timing in
+  one, change the other.
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the components fit together.
+## Where things are
 
-| Path                       | What                                                                                       |
-| -------------------------- | ------------------------------------------------------------------------------------------ |
-| `src/`                     | MCP server, daemon, engine, policy, consent, leases, redaction, streaming, driver bridge   |
-| `native/VixiOverlay.swift` | Native macOS Space-bound, z-ordered overlay (red border, cursor, Take control / Stop pill) |
-| `test/`                    | Unit and security tests (Vitest)                                                           |
-| `e2e/`                     | End-to-end tests driving real macOS apps through the built CLI and `cua-driver`            |
-| `bench/`                   | Schema token, observation payload, and batched workflow benchmarks                         |
-| `scripts/`                 | Build scripts and the uncut demo recorder (`scripts/demo.mjs`)                             |
+| Path             | What                                                                    |
+| ---------------- | ----------------------------------------------------------------------- |
+| `src/`           | MCP server, daemon, engine, policy, approvals, redaction, driver client |
+| `native/overlay` | what is drawn on the agent's windows                                    |
+| `native/app`     | the app that holds the macOS permissions, and its pen                   |
+| `test/`          | unit tests                                                              |
+| `e2e/`           | tests with real macOS apps                                              |
+| `bench/`         | the comparison with other computer-use servers, which runs in macOS VMs |
+| `scripts/`       | builds, and the recorder of the demo videos                             |
 
-## Reporting security issues
-
-Privately, as described in [SECURITY.md](SECURITY.md).
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it all fits together.

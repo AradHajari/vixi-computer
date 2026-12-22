@@ -34,32 +34,11 @@ describe("Security & hardening", () => {
 
   it("hardens the consent page against DNS rebinding, bad/non-ASCII tokens, XSS, cross-site POSTs, replay, and huge bodies", async () => {
     const responded: unknown[] = [];
-    const fakeDaemon = {
-      request: async (call: { method: string; params?: unknown }) => {
-        if (call.method === "consent.list") {
-          return [
-            {
-              requestId: "req-1",
-              device: "mac",
-              threadId: "t1",
-              appId: "clipboard",
-              operation: "clipboard:read",
-              reason: "clipboard",
-              createdAt: Date.now(),
-            },
-          ];
-        }
-        if (call.method === "consent.respond") {
-          responded.push(call.params);
-          return { ok: true };
-        }
-        return {};
-      },
-      onEvent: () => () => {},
-      onClose: () => () => {},
-      close: () => {},
-    };
-    const page = await startConsentPage(fakeDaemon);
+    const page = await startConsentPage(async (call) => {
+      if (call.method === "consent.list") return [{ requestId: "req-1", reason: "clipboard" }];
+      if (call.method === "consent.respond") responded.push(call.params);
+      return { ok: responded.length === 1 };
+    });
     try {
       // XSS attempt in setup action must be escaped
       const setupUrl = page.issueUrl({
@@ -119,13 +98,22 @@ describe("Security & hardening", () => {
       const replay = await fetch(consentUrl);
       expect(replay.status).toBe(403);
 
+      // A request that is gone is not reported as decided
+      const late = new URL(page.issueUrl({ requestId: "req-1" }));
+      const gone = await fetch(`${late.origin}/respond${late.search}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "requestId=req-1&scope=once",
+      });
+      expect(gone.status).toBe(410);
+
       // Oversized body -> 413
       const url2 = new URL(page.issueUrl({ requestId: "req-1" }));
       const huge = await fetch(`${url2.origin}/respond${url2.search}`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: "x=".repeat(12_000),
-      }).catch(() => ({ status: 413 }));
+      });
       expect(huge.status).toBe(413);
     } finally {
       page.close();
@@ -155,8 +143,8 @@ describe("Security & hardening", () => {
   it("validates every tool schema and ships MCP annotations on 8/8 tools", () => {
     expect(COMPUTER_TOOLS).toHaveLength(8);
     expect(COMPUTER_TOOLS.every((t) => Boolean(t.annotations))).toBe(true);
-    expect(validateToolArgs("computer_act", { app: "Calc", steps: [] })).toMatch(/action or steps/);
-    expect(validateToolArgs("computer_act", { app: "Calc", action: { tool: "rm_rf" } })).toMatch(
+    expect(validateToolArgs("computer_act", { app: "Calc", steps: [] })).toMatch(/must be a list/);
+    expect(validateToolArgs("computer_act", { app: "Calc", steps: [{ tool: "rm_rf" }] })).toMatch(
       /tool must be one of/,
     );
     expect(

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IDLE_MS, RELEASE_MS, STOP_MS, TAKEOVER_MS } from "../src/control.ts";
-import { result, settle, world } from "./helpers.ts";
+import { noOverlay } from "../src/overlay.ts";
+import { answer, result, settle, world } from "./helpers.ts";
 
-const save = { app: "Notes", action: { tool: "click", args: { name: "Save" } } };
-const two = { app: "Notes", steps: [save.action, save.action] };
+const save = { app: "Notes", steps: [{ tool: "click", args: { name: "Save" } }] };
+const two = { app: "Notes", steps: [...save.steps, ...save.steps] };
 const button = (action: "stop" | "takeover" | "handback" | "dismiss" | "handoff_continue") =>
   ({ event: "button", windowId: 11, action }) as const;
 
@@ -62,6 +63,18 @@ describe("the bar's buttons", () => {
     expect((await call("computer_act", save)).status).toBe("ok");
   });
 
+  it("Stop also keeps the agent from quitting or killing the app", async () => {
+    const { call, press, of } = world();
+    await call("computer_act", save);
+    press(button("stop"));
+    for (const action of ["focus", "quit", "kill"]) {
+      expect(await call("computer_app", { app: "Notes", action })).toMatchObject({
+        code: "user_stopped",
+      });
+    }
+    expect(of("hotkey")).toEqual([]);
+  });
+
   it("Stop outlasts the agent letting go of its session", async () => {
     const { call, press } = world();
     await call("computer_act", save);
@@ -85,6 +98,28 @@ describe("the outline", () => {
     expect(states().slice(2)).toEqual(["set 11 active", "set 11 idle", "remove 11"]);
   });
 
+  it("stays while another agent works in the window", async () => {
+    let finish = () => {};
+    const slow = new Promise<void>((resolve) => (finish = resolve));
+    const { call, log } = world({
+      tools: {
+        get_window_state: async ({ session }) => {
+          if (session === "a") await slow;
+          return answer({ snapshot_id: "s1" });
+        },
+      },
+    });
+    const reading = call("computer_observe", { app: "Notes" }, { threadId: "a" });
+    await settle();
+    await call("computer_observe", { app: "Notes" }, { threadId: "b" });
+    await call("computer_session", { action: "release" }, { threadId: "b" });
+    expect(log).not.toContain("remove 11");
+    finish();
+    await reading;
+    await call("computer_session", { action: "release" }, { threadId: "a" });
+    expect(log.at(-1)).toBe("remove 11");
+  });
+
   it("comes back in the state it had when the overlay dies", async () => {
     const { call, log, press } = world();
     await call("computer_act", save);
@@ -98,7 +133,7 @@ describe("the outline", () => {
     await call("computer_observe", { app: "Notes" });
     press(button("stop"));
     press({ event: "window_closed", windowId: 11 });
-    const byPixel = { app: "Notes", action: { tool: "click", args: { x: 1, y: 1 } } };
+    const byPixel = { app: "Notes", steps: [{ tool: "click", args: { x: 1, y: 1 } }] };
     expect(await call("computer_act", byPixel)).toMatchObject({ code: "stale_observation" });
   });
 });
@@ -138,8 +173,25 @@ describe("handoff", () => {
     }
   });
 
-  it("tells the agent to ask in the chat when there is no window to show it on", async () => {
+  it("ends when the window closes", async () => {
+    const { call, press } = world();
+    const waiting = call("computer_handoff", { app: "Notes", message });
+    await settle();
+    press({ event: "window_closed", windowId: 11 });
+    expect(result(await waiting)).toEqual({ continued: false, window_closed: true });
+  });
+
+  it("tells the agent to ask in the chat when there is no window or overlay to show it on", async () => {
+    const asked = { status: "handoff", message };
+    expect(await world().call("computer_handoff", { message })).toEqual(asked);
+    const { call } = world({ engine: { overlay: noOverlay } });
+    expect(await call("computer_handoff", { app: "Notes", message })).toEqual(asked);
+  });
+
+  it("needs the same permission as any other use of a window", async () => {
     const { call } = world();
-    expect(await call("computer_handoff", { message })).toEqual({ status: "handoff", message });
+    expect(await call("computer_handoff", { app: "Terminal", message })).toMatchObject({
+      reason: "protected_app",
+    });
   });
 });

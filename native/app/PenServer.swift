@@ -1,6 +1,15 @@
-// The pen's socket: owner-only, one job per connection. The client sends one JSON line, {"windowId","strokes":[[x,y,x,y…],…],
-// "ms"}, and gets {"at":[x,y]} as the pen moves, then {"ok":true} or {"code","error"}. Closing the connection lifts the pen.
+// The app's own socket: owner-only, one request per connection, one line of JSON each. A pen job, {"windowId","strokes":
+// [[x,y,x,y…],…],"ms"}, gets {"at":[x,y]} as the pen moves, then {"ok":true} or {"code","error"}; closing the connection lifts
+// the pen. {"focus":{"pid","windowId"}} gets {"password":true|false,"frame":[x,y,w,h]} without what the app does not say.
 import Foundation
+
+private struct Question: Decodable {
+  struct Window: Decodable {
+    let pid: pid_t
+    let windowId: UInt32
+  }
+  let focus: Window
+}
 
 private let maxRequest = 4 << 20
 private let maxPoints = 100_000
@@ -50,7 +59,11 @@ final class PenServer {
     Thread.detachNewThread { [self] in
       while true {
         let peer = accept(listener, nil, nil)
-        guard peer >= 0 else { continue }
+        guard peer >= 0 else {
+          // Out of file descriptors, for one: no reason to spin.
+          Thread.sleep(forTimeInterval: 0.05)
+          continue
+        }
         var user: uid_t = 0
         var group: gid_t = 0
         guard getpeereid(peer, &user, &group) == 0, user == getuid() else {
@@ -78,6 +91,11 @@ final class PenServer {
       answer.append(0x0A)
       do { try client.write(contentsOf: answer) } catch { gone.raise() }
     }
+    if let window = try? JSONDecoder().decode(Question.self, from: line).focus {
+      let focus = Focus(pid: window.pid, window: window.windowId)
+      try? client.write(contentsOf: JSONEncoder().encode(focus) + [0x0A])
+      return
+    }
     pen.async {
       do {
         guard let request = try? JSONDecoder().decode(Request.self, from: line) else {
@@ -91,9 +109,12 @@ final class PenServer {
         send(["code": "failed", "error": "\(error)"])
       }
     }
-    // Nothing more is expected: whatever ends this read, the client is gone.
-    _ = read(peer, &chunk, 1)
-    gone.raise()
+    // Nothing more is expected: whatever ends this read, the client is gone. The handle closes the socket when it goes, so it
+    // has to outlast the read: a new connection could be given the same number.
+    withExtendedLifetime(client) {
+      _ = read(peer, &chunk, 1)
+      gone.raise()
+    }
   }
 }
 

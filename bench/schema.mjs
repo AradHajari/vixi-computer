@@ -1,70 +1,43 @@
-// Fixed per-session cost: tokens every request pays for a computer-use MCP server's tool list (+ instructions).
-//   node bench/schema.mjs [--json]
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+// What each server's tool list costs: tokens that every request to the model carries, whether or not a tool is used.
+//
+//   node bench/schema.mjs <vm>     in a running VM that was set up with bench/vm/install.sh
+//
+// Counted with one public tokenizer (o200k_base) for all, so the numbers compare sizes and are not one model's bill.
+import { writeFileSync } from "node:fs";
+import { getEncoding } from "js-tiktoken";
 
-import { connect } from "./mcp-client.mjs";
-import { toolListTokens } from "./tokens.mjs";
+import { connect } from "./lib/mcp.mjs";
+import { inside } from "./lib/vm.mjs";
+import { SYSTEMS } from "./systems.mjs";
 
-const cli = fileURLToPath(new URL("../dist/cli.mjs", import.meta.url));
-const home = mkdtempSync(join(tmpdir(), "vixi-computer-bench-"));
-const cuaDriverBin =
-  process.env.VIXI_CUA_DRIVER ??
-  join(homedir(), ".vixi-computer/driver/0.77.1/Vixi Computer Use.app/Contents/MacOS/cua-driver");
-
-export const SERVERS = [
-  {
-    name: "vixi-computer (this repo)",
-    command: process.execPath,
-    args: [cli, "mcp"],
-    env: { VIXI_COMPUTER_HOME: home },
-  },
-  ...(existsSync(cuaDriverBin)
-    ? [
-        {
-          name: "cua-driver 0.77.1 (mcp)",
-          command: cuaDriverBin,
-          args: ["mcp"],
-        },
-        {
-          name: "cua-driver 0.77.1 (mcp --legacy-mcp)",
-          command: cuaDriverBin,
-          args: ["mcp", "--legacy-mcp"],
-        },
-      ]
-    : []),
-  {
-    name: "mac-use-mcp@1.1.1",
-    command: "npx",
-    args: ["-y", "mac-use-mcp@1.1.1"],
-  },
-  {
-    name: "computer-use-mcp@2.0.0",
-    command: "npx",
-    args: ["-y", "computer-use-mcp@2.0.0"],
-  },
-];
-
-const rows = [];
-for (const s of SERVERS) {
-  try {
-    const c = await connect(s.command, s.args, { env: s.env ?? {}, timeoutMs: 30_000 });
-    const tools = await c.listTools();
-    rows.push({
-      server: s.name,
-      tools: tools.length,
-      tokens: toolListTokens(tools, c.init.instructions ?? ""),
-      annotated: tools.filter((t) => Boolean(t.annotations)).length,
-    });
-    c.close();
-  } catch (e) {
-    rows.push({ server: s.name, error: e.message });
-  }
+const [vm] = process.argv.slice(2);
+if (!vm) {
+  console.error("usage: node bench/schema.mjs <vm>");
+  process.exit(2);
 }
+const tokens = (value) => getEncoding("o200k_base").encode(JSON.stringify(value)).length;
 
-rmSync(home, { recursive: true, force: true });
-if (process.argv.includes("--json")) console.log(JSON.stringify(rows, null, 2));
-else console.table(rows);
+const rows = await Promise.all(
+  Object.values(SYSTEMS).map(async ({ name, command }) => {
+    const server = await connect(...inside(vm, command));
+    const tools = await server.tools();
+    server.close();
+    const shown = tools.map(({ name, description, inputSchema }) => ({
+      name,
+      description,
+      inputSchema,
+    }));
+    return {
+      name,
+      tools: tools.length,
+      tokens: tokens(shown) + tokens(server.instructions),
+      annotated: tools.filter((tool) => tool.annotations).length,
+    };
+  }),
+);
+console.table(rows);
+writeFileSync(
+  new URL("results/schema.json", import.meta.url),
+  `${JSON.stringify(rows, null, 2)}\n`,
+);
 process.exit(0);

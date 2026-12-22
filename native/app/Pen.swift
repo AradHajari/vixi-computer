@@ -80,9 +80,14 @@ final class Pen {
       throw PenError(code: "unsupported", message: "this macOS version has no background pen input")
     }
     var target = try find()
-    let userIsHere = NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid
+    let pid = target.pid
     SkyLight.activate(window: job.window, true)
-    defer { if !userIsHere { SkyLight.activate(window: job.window, false) } }
+    defer {
+      // Not if the user is in the app by now: they may have taken over in the middle of a stroke.
+      if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+        SkyLight.activate(window: job.window, false)
+      }
+    }
     Thread.sleep(forTimeInterval: 0.05)
 
     if Self.isChromium(target.pid) {

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describeStep, safeName } from "../src/labels.ts";
 import { ENGLISH, languageOf, pickLanguage } from "../src/words.ts";
 import table from "../src/words.json" with { type: "json" };
-import { settle, world } from "./helpers.ts";
+import { answer, settle, world } from "./helpers.ts";
 
 const click = (args: Record<string, unknown>) => ({ tool: "click", args });
 
@@ -33,18 +33,18 @@ describe("the cursor and the action are one motion", () => {
     expect(steps().at(-1)).toBe("run_steps");
   });
 
-  it("does not wait, and sends all steps at once, when nobody can see the window", async () => {
+  it("does not wait when nobody can see the window", async () => {
     const { call, of } = world({ visible: false, glideMs: 400 });
     const steps = [click({ name: "Save" }), click({ name: "Search" }), click({ name: "Save" })];
     const acting = call("computer_act", { app: "Notes", steps });
     await settle();
     expect((await acting).status).toBe("ok");
-    expect(of("run_steps").map((args) => (args.steps as unknown[]).length)).toEqual([3]);
+    expect(of("run_steps")).toHaveLength(3);
   });
 
   it("never waits longer than 0.8 s, whatever the overlay says", async () => {
     const { call, of } = world({ glideMs: 60_000 });
-    void call("computer_act", { app: "Notes", action: click({ name: "Save" }) });
+    void call("computer_act", { app: "Notes", steps: [click({ name: "Save" })] });
     await vi.advanceTimersByTimeAsync(800);
     expect(of("run_steps")).toHaveLength(1);
   });
@@ -79,22 +79,82 @@ describe("the cursor and the action are one motion", () => {
     ]);
   });
 
+  it("finds an element also when the agent read the window without a screenshot", async () => {
+    const { call, cursors } = world();
+    await call("computer_observe", { app: "Notes", screenshot: false });
+    await call("computer_act", { app: "Notes", steps: [click({ element_token: "s1:1" })] });
+    expect(cursors.at(-1)).toMatchObject({ label: "Clicking Save", at: { x: 30, y: 20 } });
+  });
+
   it("stays where the last click was while typing there", async () => {
+    const { call, cursors } = world();
+    await call("computer_observe", { app: "Notes" });
+    cursors.length = 0;
+    const type = { tool: "type_text", args: { text: "a" } };
+    const tab = { tool: "press_key", args: { key: "tab" } };
+    const steps = [click({ element_token: "s1:1" }), type, tab, type];
+    await call("computer_act", { app: "Notes", steps });
+    const save = { x: 30, y: 20 };
+    expect(cursors.map((c) => c.at)).toEqual([save, save, undefined, undefined]);
+  });
+
+  it("goes to what has the keyboard for typing, wherever the last click was", async () => {
+    const at = { x: 70, y: 80 };
+    const { call, cursors } = world({ engine: { focus: async () => ({ password: false, at }) } });
+    await call("computer_observe", { app: "Notes" });
+    cursors.length = 0;
+    const steps = [
+      click({ element_token: "s1:1" }),
+      { tool: "type_text", args: { text: "a" } },
+      { tool: "press_key", args: { key: "tab" } },
+      { tool: "invoke_menu", args: { path: ["File", "Save"] } },
+    ];
+    await call("computer_act", { app: "Notes", steps });
+    expect(cursors.map((c) => c.at)).toEqual([{ x: 30, y: 20 }, at, at, undefined]);
+  });
+
+  it("types into a text area at its insertion point, once that is where the keyboard is", async () => {
+    let at = { x: 40, y: 60 };
+    const area = {
+      element_index: 2,
+      role: "AXTextArea",
+      label: "Dear diary",
+      value: "Dear diary",
+      frame: { x: 100, y: 70, w: 300, h: 180 },
+    };
     const { call, cursors } = world({
-      tools: {
-        get_window_state: () => ({ isError: false, data: { snapshot_id: "s1" }, text: "" }),
-      },
+      engine: { focus: async () => ({ password: false, at }) },
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements: [area] }) },
     });
     await call("computer_observe", { app: "Notes" });
-    const { call: again, cursors: seen } = world();
-    await again("computer_observe", { app: "Calculator" });
-    seen.length = 0;
-    await again("computer_act", {
-      app: "Calculator",
-      steps: [click({ element_token: "s1:1" }), { tool: "press_key", args: { key: "tab" } }],
+    cursors.length = 0;
+    const steps = [{ tool: "type_text", args: { element_token: "s1:2", text: "a" } }];
+    await call("computer_act", { app: "Notes", steps });
+    at = { x: 40, y: 400 };
+    await call("computer_act", { app: "Notes", steps });
+    expect(cursors).toMatchObject([
+      { label: "Typing", at: { x: 40, y: 60 } },
+      { label: "Typing", at: { x: 150, y: 110 } },
+    ]);
+  });
+
+  it("goes along with text that fills a table", async () => {
+    let cell = 0;
+    const { call, cursors } = world({
+      engine: { focus: async () => ({ password: false, at: { x: 100 + 60 * cell, y: 80 } }) },
+      tools: {
+        get_window_state: () => answer({ elements: [] }),
+        run_steps: async () => {
+          for (; cell < 3; cell++) await new Promise((resolve) => setTimeout(resolve, 100));
+          return answer({});
+        },
+      },
     });
-    expect(seen.map((c) => c.at)).toEqual([{ x: 30, y: 20 }, undefined]);
-    expect(cursors.every((c) => c.at === undefined)).toBe(true);
+    const steps = [{ tool: "type_text", args: { text: "a\tb\tc\td" } }];
+    const acting = call("computer_act", { app: "Notes", steps });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await acting).status).toBe("ok");
+    expect(cursors.map((c) => c.at?.x)).toEqual([100, 160, 220]);
   });
 
   it("keeps its status up during a long read, and says so when an action takes long", async () => {
@@ -108,7 +168,7 @@ describe("the cursor and the action are one motion", () => {
         },
       },
     });
-    const acting = call("computer_act", { app: "Notes", action: click({ name: "Save" }) });
+    const acting = call("computer_act", { app: "Notes", steps: [click({ name: "Save" })] });
     await vi.advanceTimersByTimeAsync(4000);
     expect(cursors.at(-1)!.label).toBe("Still working…");
     finish();
@@ -125,7 +185,7 @@ describe("labels", () => {
     const field = { label: "Name", role: "AXTextField" };
     expect(describeStep("type_text", { text: "hunter2" }, field).label).toBe("Typing in Name");
     expect(describeStep("type_text", { text: "hunter2" }).label).toBe("Typing");
-    const secret = { label: "anything", role: "AXSecureTextField" };
+    const secret = { label: "anything", role: "AXTextField", password: true };
     expect(describeStep("type_text", { text: "hunter2" }, secret).label).toBe("Typing in Password");
     expect(describeStep("press_key", { key: "a" }).label).toBe("Pressing a key");
     expect(describeStep("hotkey", { keys: ["cmd", "s"] }).label).toBe("Pressing cmd+s");

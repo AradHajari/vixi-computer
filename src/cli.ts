@@ -45,20 +45,22 @@ async function setup(): Promise<void> {
     say('If it asks to "bypass the system private window picker", choose Allow.');
     await askForPermissions(app);
   }
-  const daemon = await connectOrStartDaemon();
-  const health = (await daemon.request({ method: "health" })) as HealthReport;
-  daemon.close();
+  const health = (await ask({ method: "health" })) as HealthReport;
   if (health.ok) return say("Ready.");
   for (const action of health.actions ?? []) say(`Still missing: ${action.label}`);
   process.exitCode = 1;
 }
 
-/** Asks the daemon one thing and prints the answer. */
-async function show(call: DaemonCall): Promise<void> {
+async function ask(call: DaemonCall): Promise<unknown> {
   const daemon = await connectOrStartDaemon();
-  say(JSON.stringify(await daemon.request(call), null, 2));
-  daemon.close();
+  try {
+    return await daemon.request(call);
+  } finally {
+    daemon.close();
+  }
 }
+
+const show = async (call: DaemonCall) => say(JSON.stringify(await ask(call), null, 2));
 
 async function main(command: string | undefined, args: ReadonlyArray<string>): Promise<void> {
   switch (command) {

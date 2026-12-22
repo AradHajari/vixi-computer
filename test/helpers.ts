@@ -61,14 +61,14 @@ const WINDOWS = [
   { window_id: 52, pid: 500, title: "Downloads", bounds: BOUNDS, z_index: 5 },
 ];
 
-/** Rows of the window every app shows. The screenshot is twice the size of the window, as on a Retina display. */
-export const TREE = [
+/** The window every app shows. The screenshot is twice the size of the window, as on a Retina display. */
+const TREE = [
   '- [1] AXButton "Save"',
   '- [2] AXTextField "Search"',
-  '- [3] AXSecureTextField "Password"',
+  '- [3] AXTextField "Code"',
 ].join("\n");
 
-const ELEMENTS = [
+export const ELEMENTS = [
   { element_index: 1, role: "AXButton", label: "Save", frame: { x: 110, y: 60, w: 40, h: 20 } },
   {
     element_index: 2,
@@ -76,7 +76,13 @@ const ELEMENTS = [
     label: "Search",
     frame: { x: 300, y: 60, w: 200, h: 20 },
   },
-  { element_index: 3, role: "AXSecureTextField", label: "Password", frame: null },
+  {
+    element_index: 3,
+    role: "AXTextField",
+    subrole: "AXSecureTextField",
+    label: "Code",
+    frame: null,
+  },
 ];
 
 export interface World {
@@ -121,19 +127,20 @@ export function world(options: WorldOptions = {}): World {
           ...w,
         })),
       }),
-    get_window_state: (args) =>
-      answer(
-        { snapshot_id: `s${++snapshot}`, window_bounds: BOUNDS, elements: ELEMENTS },
-        TREE,
-        args.include_screenshot === false
-          ? {}
-          : { image: { mime: "image/png", data: png(1200, 800, picture++) } },
-      ),
+    // Like the driver, it says where the window is only along with a screenshot.
+    get_window_state: ({ include_screenshot, session }) => {
+      if (session !== "vixi") snapshot++;
+      const state = { snapshot_id: `s${snapshot}`, elements: ELEMENTS };
+      return include_screenshot === false
+        ? answer(state, TREE)
+        : answer({ ...state, window_bounds: BOUNDS }, TREE, {
+            image: { mime: "image/png", data: png(1200, 800, picture++) },
+          });
+    },
     run_steps: () => answer({ steps: [] }),
     ...options.tools,
   };
   const driver: Driver = {
-    tools: new Set(),
     async call(name, args, callOptions) {
       calls.push({ name, args });
       log.push(name);
@@ -155,7 +162,10 @@ export function world(options: WorldOptions = {}): World {
       return { ms: options.glideMs ?? 0, visible: options.visible ?? true };
     },
     follow: show,
-    handoff: (_, message) => log.push(message === undefined ? "banner off" : `banner ${message}`),
+    handoff: (_, message) => {
+      log.push(message === undefined ? "banner off" : `banner ${message}`);
+      return true;
+    },
     interactive: (on) => log.push(`interactive ${on}`),
     remove: (windowId) => log.push(`remove ${windowId}`),
     onEvent: (listener) => {
@@ -176,6 +186,7 @@ export function world(options: WorldOptions = {}): World {
     consent,
     overlay,
     pen,
+    focus: async () => ({ password: false }),
     platform: "darwin",
     ...options.engine,
     // The user was here a moment ago, unless a test says otherwise.

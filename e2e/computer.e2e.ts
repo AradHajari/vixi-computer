@@ -1,6 +1,6 @@
 // The real thing, on a Mac where Vixi Computer Use has its permissions: `vixi-computer mcp` works in a small app of its own
 // (fixtures/canvas.swift) and in Calculator, while the user's front app and pointer must not notice.
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -8,6 +8,8 @@ import * as NodeReadline from "node:readline";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "..");
+const CLI = NodePath.join(ROOT, "dist/cli.mjs");
+const HOME = process.env.VIXI_COMPUTER_HOME ?? NodePath.join(NodeOS.homedir(), ".vixi-computer");
 const APP = "Vixi Canvas Test";
 
 type Content = Array<{ type: string; text?: string; data?: string }>;
@@ -24,8 +26,7 @@ class Agent {
   private id = 0;
 
   constructor() {
-    const cli = NodePath.join(ROOT, "dist/cli.mjs");
-    this.child = spawn(process.execPath, [cli, "mcp"], { stdio: ["pipe", "pipe", "inherit"] });
+    this.child = spawn(process.execPath, [CLI, "mcp"], { stdio: ["pipe", "pipe", "inherit"] });
     NodeReadline.createInterface({ input: this.child.stdout! }).on("line", (line) => {
       const message = JSON.parse(line) as { id?: number; result?: never };
       this.waiting.get(message.id ?? 0)?.(message.result!);
@@ -91,6 +92,11 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     NodeFS.writeFileSync(logFile, "");
     canvas = spawn(binary, [logFile], { stdio: "ignore" });
     await vi.waitFor(() => expect(events().at(-1)).toBe("ready"), 10_000);
+    // This build, started from what a power cut leaves behind: a socket file that nobody answers.
+    run(process.execPath, CLI, "stop");
+    const socket = JSON.stringify(NodePath.join(HOME, "driver.sock"));
+    const listenAndDie = `net.createServer().listen(${socket}, () => process.kill(process.pid, 9))`;
+    spawnSync(process.execPath, ["-e", listenAndDie]);
     await agent.request("initialize", {
       protocolVersion: "2025-06-18",
       capabilities: {},
@@ -133,12 +139,33 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     expect(front()).toBe(before);
   });
 
+  it("types nothing into a password field, however the keyboard got there", async () => {
+    const { image } = await agent.call("computer_observe", { app: APP });
+    const scale = jpegWidth(Buffer.from(image!, "base64")) / 500;
+    // The field has no name, so only macOS can tell what it is. Its centre is 23 points above the canvas.
+    const click = { tool: "click", args: { x: 255 * scale, y: 51 * scale } };
+    const tab = { tool: "press_key", args: { key: "tab" } };
+    const title = { tool: "click", args: { name: "Title" } };
+    const type = { tool: "type_text", args: { text: "hunter2" } };
+    const paste = { tool: "hotkey", args: { keys: ["command", "v"] } };
+    for (const steps of [
+      [click, type],
+      [title, tab, type],
+      [title, tab, paste],
+    ]) {
+      const got = await during(async () => {
+        const outcome = await agent.call("computer_act", { app: APP, steps });
+        expect(outcome).toMatchObject({ status: "handoff" });
+      });
+      expect(got).toEqual([]);
+    }
+  });
+
   it("draws a curve as one press, many moves and one release, where it was asked to", async () => {
     const before = front();
     // The screenshot is no larger than 1280 px, and the window is 500 points wide.
     const { image } = await agent.call("computer_observe", { app: APP });
-    const width = Buffer.from(image!, "base64");
-    const scale = jpegWidth(width) / 500;
+    const scale = jpegWidth(Buffer.from(image!, "base64")) / 500;
     const at = (x: number, y: number) => ({ x: Math.round(x * scale), y: Math.round(y * scale) });
     const got = await during(async () => {
       const outcome = await agent.call("computer_draw", {

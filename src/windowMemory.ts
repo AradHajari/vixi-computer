@@ -2,6 +2,7 @@
 // each element was. It turns a step's arguments into a point in the window, which is where the cursor goes.
 import type { Named } from "./labels.ts";
 import type { WindowPoint } from "./overlay.ts";
+import { isPasswordField, type RawElement } from "./passwords.ts";
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -18,17 +19,19 @@ export interface Size {
 }
 
 interface Element extends Named {
-  /** Centre, in the window's own points. */
-  readonly at: WindowPoint;
+  /** Centre, in the window's own points. Not every element has a place. */
+  readonly at?: WindowPoint;
+  /** All of it, if it is a text area: what is typed appears at the insertion point and not in the middle. */
+  readonly area?: Rect;
 }
 
 interface Memory {
   shot?: Size;
   /** By row: `[N]` in the tree, `<snapshot>:N` in a token. */
   elements: Map<number, Element>;
-  /** The snapshots whose rows these are: a read of what changed keeps the numbering of the one before. */
-  snapshots: Set<string>;
-  /** Where the last click or typing went: text typed next goes to the same place. */
+  /** The last read. The driver no longer knows the tokens of any read before it. */
+  snapshot?: string;
+  /** Where the last click or typing went: text typed next probably goes to the same place. */
   focus?: WindowPoint | undefined;
 }
 
@@ -44,41 +47,51 @@ export function parseRect(raw: unknown): Rect | undefined {
   return width > 1 && height > 1 ? { x: r.x, y: r.y, width, height } : undefined;
 }
 
+export const contains = ({ x, y, width, height }: Rect, at: WindowPoint) =>
+  at.x >= x && at.y >= y && at.x <= x + width && at.y <= y + height;
+
 /** "AXTextField" and "text field" are the same role to an agent. */
 const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-]/g, "");
 
 export class WindowMemory {
   private readonly windows = new Map<number, Memory>();
 
-  /** Remembers a `get_window_state` result: its elements, and its screenshot if it has one. */
-  record(windowId: number, state: Json, shot?: Size): void {
-    const memory: Memory = this.windows.get(windowId) ?? {
-      elements: new Map(),
-      snapshots: new Set(),
-    };
+  /** Remembers a `get_window_state` result. Only a read with a screenshot says where the window is, so `bounds` does too. */
+  record(windowId: number, state: Json, bounds?: Rect, shot?: Size): void {
+    const memory: Memory = this.windows.get(windowId) ?? { elements: new Map() };
     this.windows.set(windowId, memory);
-    if (shot && shot.width > 0) memory.shot = shot;
+    if (shot && shot.width > 0 && shot.height > 0) memory.shot = shot;
+    if (typeof state.snapshot_id === "string") memory.snapshot = state.snapshot_id;
+    // A read of what changed lists only those rows; the others are as they were.
     if (state.since_status !== "diff" && state.since_status !== "no_change") {
       memory.elements = new Map();
-      memory.snapshots = new Set();
     }
-    memory.snapshots.add(String(state.snapshot_id));
-    const frame = parseRect(state.window_bounds);
-    if (!frame || !Array.isArray(state.elements)) return;
-    for (const raw of state.elements as Json[]) {
-      const box = parseRect(raw.frame);
-      if (!box || !finite(raw.element_index)) continue;
+    const frame = parseRect(state.window_bounds) ?? bounds;
+    for (const raw of (Array.isArray(state.elements) ? state.elements : []) as RawElement[]) {
+      if (!finite(raw.element_index)) continue;
+      const box = frame && parseRect(raw.frame);
       const inside = (v: number, size: number) => Math.min(Math.max(v, 0), size);
+      const role = String(raw.role ?? "");
+      // Without a name, a field that holds text is listed by that text, which is no name to show.
+      const content = /^text(area|field)$/.test(plainRole(role)) ? raw.value : undefined;
       const label = [raw.label, raw.title, raw.description].find(
-        (text) => typeof text === "string" && text.trim() !== "",
+        (text) => typeof text === "string" && text.trim() !== "" && text !== content,
       );
       memory.elements.set(raw.element_index, {
-        at: {
-          x: inside(box.x + box.width / 2 - frame.x, frame.width),
-          y: inside(box.y + box.height / 2 - frame.y, frame.height),
-        },
+        ...(box
+          ? {
+              at: {
+                x: inside(box.x + box.width / 2 - frame.x, frame.width),
+                y: inside(box.y + box.height / 2 - frame.y, frame.height),
+              },
+              ...(plainRole(role) === "textarea"
+                ? { area: { ...box, x: box.x - frame.x, y: box.y - frame.y } }
+                : {}),
+            }
+          : {}),
         label: typeof label === "string" ? label : "",
-        role: String(raw.role ?? ""),
+        role,
+        password: isPasswordField(raw),
       });
     }
   }
@@ -90,22 +103,49 @@ export class WindowMemory {
 
   /** The element a step names, by token or by role and name. */
   element(windowId: number, args: Json): Element | undefined {
+    const row = this.rows(windowId, args)[0];
+    return row === undefined ? undefined : this.windows.get(windowId)?.elements.get(row);
+  }
+
+  /**
+   * Whether the element a step names is a password field. Undefined when it is not among those last read. Of elements with
+   * the same name one password field is enough: the driver may choose another than the first.
+   */
+  isPassword(windowId: number, args: Json): boolean | undefined {
+    const elements = this.windows.get(windowId)?.elements;
+    const named = this.rows(windowId, args).flatMap((row) => elements?.get(row) ?? []);
+    return named.length > 0 ? named.some(({ password }) => password === true) : undefined;
+  }
+
+  /** Whether a step names an element of an earlier read, or of another window. */
+  isOutdated(windowId: number, { element_token: token }: Json): boolean {
+    const snapshot = this.windows.get(windowId)?.snapshot;
+    return typeof token === "string" && token.split(":")[0] !== snapshot;
+  }
+
+  /** The window that the first element token among some steps was read from. */
+  windowOf(steps: ReadonlyArray<{ readonly args?: Json }>): number | undefined {
+    const token = steps.map((step) => step.args?.element_token).find((t) => typeof t === "string");
+    if (typeof token !== "string") return undefined;
+    const [snapshot] = token.split(":");
+    return [...this.windows].find(([, memory]) => memory.snapshot === snapshot)?.[0];
+  }
+
+  /** The rows a step may mean, best first. */
+  private rows(windowId: number, args: Json): number[] {
     const memory = this.windows.get(windowId);
-    if (!memory) return undefined;
+    if (!memory) return [];
     if (typeof args.element_token === "string") {
-      const [snapshot = "", row = ""] = args.element_token.split(":");
-      return memory.snapshots.has(snapshot) ? memory.elements.get(Number(row)) : undefined;
+      return this.isOutdated(windowId, args) ? [] : [Number(args.element_token.split(":")[1])];
     }
-    const name = typeof args.name === "string" ? args.name.toLowerCase() : undefined;
-    const role = typeof args.role === "string" ? plainRole(args.role) : undefined;
-    if (!name && !role) return undefined;
-    const fits = (label: (text: string) => boolean) =>
-      [...memory.elements.values()].find(
-        (e) => (!role || plainRole(e.role) === role) && label(e.label.toLowerCase()),
-      );
-    return name
-      ? (fits((text) => text === name) ?? fits((text) => text.includes(name)))
-      : fits(() => true);
+    const name = typeof args.name === "string" ? args.name.toLowerCase() : "";
+    const role = typeof args.role === "string" ? plainRole(args.role) : "";
+    if (!name && !role) return [];
+    const fits = [...memory.elements].filter(
+      ([, e]) => (!role || plainRole(e.role) === role) && e.label.toLowerCase().includes(name),
+    );
+    const exact = ([, e]: [number, Element]) => Number(e.label.toLowerCase() === name);
+    return fits.toSorted((a, b) => exact(b) - exact(a)).map(([row]) => row);
   }
 
   /** A pixel of the last screenshot as a point in the window. */
@@ -118,13 +158,16 @@ export class WindowMemory {
     };
   }
 
-  /** Where a step acts, and where it ends if it is a drag. */
+  /**
+   * Where a step acts, and where it ends if it is a drag. For typing that names no place, `last` is where the last click or
+   * typing went.
+   */
   target(
     windowId: number,
     tool: string,
     args: Json,
     bounds: Rect | undefined,
-  ): { at?: WindowPoint; to?: WindowPoint } {
+  ): { at?: WindowPoint; to?: WindowPoint; last?: WindowPoint } {
     const pixel = (x: unknown, y: unknown) =>
       finite(x) && finite(y) ? this.toPoint(windowId, { x, y }, bounds) : undefined;
     const at =
@@ -132,10 +175,11 @@ export class WindowMemory {
     const to = pixel(args.to_x, args.to_y);
     const memory = this.windows.get(windowId);
     const typing = tool === "type_text" || tool === "set_value";
-    const here = at ?? (typing ? memory?.focus : undefined);
-    // Keys, menus and scrolling may move the focus: after them nobody knows where typing goes.
-    if (memory) memory.focus = typing || tool.includes("click") ? here : undefined;
-    return { ...(here ? { at: here } : {}), ...(to ? { to } : {}) };
+    const last = at || !typing ? undefined : memory?.focus;
+    // Keys, menus and scrolling may move the focus, and so does a tab or line break in some text.
+    const stays = typing ? !/[\t\n]/.test(String(args.text)) : tool.includes("click");
+    if (memory) memory.focus = stays ? (at ?? last) : undefined;
+    return { ...(at ? { at } : {}), ...(to ? { to } : {}), ...(last ? { last } : {}) };
   }
 
   forget(windowId?: number): void {

@@ -1,168 +1,157 @@
 # Vixi Computer Use
 
-Let coding agents operate **native desktop apps** through MCP, **in the background**, without
-stealing your mouse or keyboard focus.
+Let coding agents work in **the apps on your Mac**, in windows you are not using, while you keep typing in yours.
 
-It is a lightweight local MCP server, a single-user background daemon, and a z-ordered native macOS
-overlay built on [cua-driver](https://github.com/trycua/cua) (MIT). Any MCP client (Claude Code,
-Codex, Cursor, VS Code, Gemini CLI, T3 Code, ...) gets 8 focused `computer_*` tools that inspect
-and drive native apps per-window while you keep working in yours. It is part of
-[Vixi](https://tavix.dev), and works on its own.
+Vixi Computer Use is a local [MCP](https://modelcontextprotocol.io) server with a native overlay. Any MCP client (Claude
+Code, Codex, Cursor, VS Code, Gemini CLI and others) gets 8 `computer_*` tools to read windows, click, type, use menus and
+draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input. It is the desktop counterpart of
+[Vixi for Chrome](https://github.com/AradHajari/vixi-chrome), part of [Vixi](https://tavix.dev), and works on its own.
 
-[![Gemini Helium paints a Starry Night landscape in native macOS Freeform with Vixi Computer Use](docs/media/paint-starry-night.gif)](https://tavix.dev/computer)
+[![An agent builds a spreadsheet with formulas and a chart from a PDF and a photo, while someone types in TextEdit](docs/media/sheet-demo.gif)](https://tavix.dev/computer)
 
-- **Zero initial focus stealing.** Launching apps, reading accessibility trees, clicking, typing,
-  invoking menus, drawing, and attaching the overlay all stay in the background. Your active window
-  and keyboard focus stay untouched (`0` focus steals across every benchmark and demo).
-- **You stay in control — exact visual parity with Vixi for Chrome.** On macOS, a Space-bound,
-  z-ordered `#ef4036` red border, lockstep-synced gradient cursor (`#00b8aa → #5b4ff5 → #9d90ff`)
-  with action label pills and click ripples, and an auto-compacting **Take control / Stop** dock
-  pill attach directly to each target window — never floating above your active window.
-- **6 / 6 on our real macOS task suite.** Tested head-to-head with Gemini Helium across Excel
-  (`.xlsx` live formulas in LibreOffice Calc), native canvas painting (Freeform), Scientific
-  Calculator, TextEdit file saves, 3D Chess, and a native `NSSecureTextField` password-guard check
-  ([full head-to-head results & caveats](docs/COMPARISON.md)).
-- **Built for token efficiency.** 8 annotated tools cost **1,590 tokens** per request (vs. 33,778
-  for raw `cua-driver --legacy-mcp`). Default 1280 px JPEG screenshots are **9.2× smaller** than
-  raw PNGs (up to **14.5×** on 3D windows), `query` and `since: "latest"` diff reads cut AX text up
-  to **8.3×**, and `computer_act` batches up to 25 steps + `look_after` into one round trip.
-- **Hardened for a real desktop.** Password managers, OS auth prompts, and host apps are
-  permanently blocked; password fields trigger a human handoff (even on click-then-type inside a
-  batch); terminals, System Settings, clipboard, kill, and full-screen always ask; secrets are
-  redacted from screen text and clipboard reads; the daemon runs with a sanitized environment on a
-  `0600` Unix socket ([SECURITY.md](SECURITY.md)).
+- **Works in the background.** Clicks, keys and strokes go to the agent's window only. Your pointer, your keyboard and the
+  window you are in stay yours.
+- **Shows what it does, as it does it.** The window in use has a red outline and a cursor that says what it is doing. The
+  click happens when the cursor arrives, not before. It is the same cursor as in Vixi for Chrome.
+- **Stops when told.** **Take over** and **Stop** are on the window itself. For a password or a payment the agent hands you
+  the window and waits.
+- **Draws like a hand.** One press, the whole curve, one release, so a painting app gets a stroke and not a row of dashes.
+- **Costs few tokens.** The tool list is 1,570 tokens. A window is read as a short outline with a handle for each control and a
+  compact picture, and up to 25 steps fit in one call.
+- **Careful by default.** Password managers are off limits, password fields can't be typed into, and terminals, System
+  Settings, mail and the clipboard always ask ([SECURITY.md](SECURITY.md)).
 
 ## See it work
 
-Full uncut videos: **[tavix.dev/computer](https://tavix.dev/computer)**. Every demo was driven live
-by **Gemini Helium** completely in the background and recorded with
-[`scripts/demo.mjs`](scripts/demo.mjs), which subscribes to the local daemon's per-window stream
-and live cursor telemetry without ever capturing the rest of your desktop.
+Both videos are at **[tavix.dev/computer](https://tavix.dev/computer)**, uncut and at their original speed, so the time the
+model spends thinking is in them. The agent is Gemini Helium, and somebody is typing in TextEdit all the while. The recorder is
+[`scripts/demo.mjs`](scripts/demo.mjs), in a macOS virtual machine.
 
-**Paint a Starry Night landscape in native macOS Freeform** (424 s real time; preview above at 6×).
-Gemini Helium paints 20 strokes (crescent moon + halos, swirling sky currents, stars, cypress tree,
-rolling hills, church steeple, and cottages) completely in the background (`foreground: false` on
-every call), visually inspects its own canvas, switches to the Eraser to clean up a stray line, and
-switches back to Pen.
+**A report and a whiteboard, one spreadsheet** (5 min 42 s; the preview above plays at 8×). The agent reads sales from a PDF
+and costs from a photo of a whiteboard, types them into LibreOffice Calc, adds formulas for revenue, profit and margin, sorts
+and formats the table, inserts a titled chart and saves the file.
 
-**Build an Excel `.xlsx` budget with live formulas in LibreOffice Calc** (157 s real time; preview
-below at 4×). Gemini Helium fills all 30 cells (`A1:E6`) with 12 live Excel formulas (`=B2+C2`,
-`=C2-B2`, `=SUM(...)`), handles LibreOffice's hidden `"Use Excel 2007 Format"` confirmation dialog,
-and saves the verified `.xlsx` workbook to disk — `foreground: false` on every call.
-
-![Gemini Helium builds an Excel .xlsx budget with live formulas in LibreOffice Calc](docs/media/excel-budget.gif)
-
-Additional uncut demos (`chess-demo.gif`, `calc-report-demo.gif`) are also in
-[`docs/media/`](docs/media/) and on **[tavix.dev/computer](https://tavix.dev/computer)**.
+@@PAINT@@
 
 ## Quick start
 
-Requirements: macOS 13+ (or Linux / Windows), Node.js 22+. On macOS, Xcode Command Line Tools
-(`swiftc`) are optional and build the native window overlay.
+You need macOS 14 or newer, Node.js 22 or newer, and Apple's command line tools (`xcode-select --install`). On Linux and
+Windows it runs without the overlay and the pen, and is not tested as thoroughly.
 
 ```sh
 git clone https://github.com/AradHajari/vixi-computer.git
 cd vixi-computer
 npm ci
-npm run build:all                  # dist/cli.mjs + dist/vixi-overlay (macOS)
-node dist/cli.mjs fetch-driver     # downloads pinned cua-driver 0.77.1 (SHA-256 verified)
+npm run build:all
 ```
 
-1. **Grant OS permissions (macOS):** open System Settings → Privacy & Security and enable **Vixi
-   Computer Use** under **Accessibility** and **Screen & System Audio Recording**. Check readiness
-   with `node dist/cli.mjs status`.
-2. **Register the MCP server** with your client (or run `node dist/cli.mjs install`):
+1. **Give it its permissions, once.** `setup` downloads the pinned cua-driver, builds **Vixi Computer Use.app** in
+   `~/.vixi-computer`, and lets macOS ask for Accessibility and Screen Recording. After that no system prompt interrupts your
+   work.
+
+   ```sh
+   node dist/cli.mjs setup
+   ```
+
+2. **Add the server to your agent.** It is one command that speaks MCP over stdio:
 
    ```sh
    # Claude Code
    claude mcp add --scope user vixi-computer -- node /absolute/path/to/vixi-computer/dist/cli.mjs mcp
+
    # Codex
    codex mcp add vixi-computer -- node /absolute/path/to/vixi-computer/dist/cli.mjs mcp
    ```
 
-   Any other MCP client:
+   Other clients take the same command and arguments in their own format.
 
-   ```json
-   {
-     "mcpServers": {
-       "vixi-computer": {
-         "command": "node",
-         "args": ["/absolute/path/to/vixi-computer/dist/cli.mjs", "mcp"]
-       }
-     }
-   }
-   ```
+3. **Try it.** _"Open Calculator in the background and work out 128 × 64."_
 
-3. **Run an agent:** ask your agent to inspect or operate a native app (e.g. _"open Calculator in
-   the background and compute 128 × 64"_).
+**Update:** `git pull && npm ci && npm run build:all`. The running server is replaced the next time an agent connects.
+**Remove:** `node dist/cli.mjs stop`, then delete the server entry in your client, `~/.vixi-computer`, and Vixi Computer Use in
+System Settings → Privacy & Security.
 
-### If something is wrong
+## Staying in control
 
-| You see                                                 | Do this                                                                                              |
-| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `setup_required` (`driver`)                             | Run `node dist/cli.mjs fetch-driver`.                                                                |
-| `setup_required` (`accessibility` / `screen_recording`) | Enable **Vixi Computer Use** in macOS Privacy & Security → Accessibility and Screen Recording.       |
-| `lease_busy`                                            | Another agent holds that window. Wait or ask it to call `computer_session { action: "release" }`.    |
-| `user_active`                                           | An app needed a foreground fallback while you were typing or moving the mouse; pause 1.5 s or retry. |
-| `stale_observation`                                     | Call `computer_observe` on the window right before typing (`<= 30 s`).                               |
+| To                                   | Use                                                                               |
+| ------------------------------------ | --------------------------------------------------------------------------------- |
+| Stop the agent in one window         | **Stop** in the bar at the bottom of that window. **Let Vixi continue** undoes it |
+| Use a window the agent is working in | **Take over**, and **Hand back to Vixi** when you are done                        |
+| Do the step only you can do          | The agent asks in a banner on the window. Press **Continue** when you are ready   |
+| Stop everything                      | `node dist/cli.mjs stop`                                                          |
+
+The bar shrinks to a dot after a moment and opens when you point at it. After 15 seconds without work the outline fades, and
+after 90 seconds everything is gone. If you put a window of your own on top, it covers the agent's cursor too. The labels
+follow your Mac's language, in 23 languages.
 
 ## Tools
 
-| Tool                 | What it does                                                                                                                                                                                                         |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `computer_list`      | List apps and windows the agent is allowed to work with                                                                                                                                                              |
-| `computer_observe`   | Inspect one window in the background: compact AX outline + optional 1280 px JPEG (`query`, `since: "latest"`, `screenshot: false`, `high_res: true`, or `full_screen: true`)                                         |
-| `computer_act`       | Run 1–25 batched steps (`click`, `double_click`, `right_click`, `type_text`, `set_value`, `press_key`, `hotkey`, `scroll`, `drag`, `move_cursor`, `invoke_menu`) in the background, with optional `look_after: true` |
-| `computer_draw`      | One continuous pen-down stroke from a polyline or Bézier `control_points`; fails with `no_visible_change` if pixels did not change                                                                                   |
-| `computer_app`       | Launch (background), focus, quit, or force-kill an app (`kill` always asks)                                                                                                                                          |
-| `computer_clipboard` | Read or write the system clipboard (always asks; reads are redacted)                                                                                                                                                 |
-| `computer_handoff`   | Hand control to the user for passwords, 2FA, payments, CAPTCHAs, or OS prompts                                                                                                                                       |
-| `computer_session`   | `status` (leases & pending consent), `release` (free windows & overlays), `stop` (cancel in-flight work)                                                                                                             |
+| Tool                 | What it does                                                                                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `computer_list`      | List the running apps and their windows                                                                                                                                                         |
+| `computer_observe`   | Read one window: an outline with a handle for each control, and a picture. The whole window, matching rows, or only what changed                                                                |
+| `computer_act`       | Run up to 25 steps in one call: click, double-click, right-click, type, set a value, press keys, scroll, drag, use a menu. It can read the result, or the dialog that opened, before it answers |
+| `computer_draw`      | Draw up to 50 strokes along points or smooth curves                                                                                                                                             |
+| `computer_app`       | Open an app in the background, bring one to the front, quit it                                                                                                                                  |
+| `computer_clipboard` | Read or write the clipboard, with your approval                                                                                                                                                 |
+| `computer_handoff`   | Give the window to you for a password, a code or a payment, and wait until you are done                                                                                                         |
+| `computer_session`   | Show what the agent holds, let go of it, or stop                                                                                                                                                |
 
-All 8 tools ship full MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
-`openWorldHint`).
+Every tool has a strict JSON schema and MCP annotations, so clients can tell reading from acting.
 
 ## How it works
 
 ```
-MCP client ──stdio──▶ cli.mjs mcp ──0600 Unix socket──▶ daemon (serve)
-                                                          ├─ cua-driver (pinned SHA-256): AX, ScreenCaptureKit, background input
-                                                          └─ vixi-overlay (macOS Swift): z-ordered border, cursor, Stop / Take control
+ agent ──stdio──▶ cli.mjs ──socket──▶ daemon ─┬─▶ Vixi Computer Use.app ──▶ the agent's window
+        MCP       one per             one per  │   cua-driver: reads, clicks, keys; pen: strokes
+                  session             user     └─▶ overlay: outline, cursor, bar
 ```
 
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**: one batched action followed end to end, why the
-  overlay never steals focus, and how leases and foreground fallback work.
-- **[docs/PROTOCOL.md](docs/PROTOCOL.md)**: MCP stdio, daemon Unix socket, and overlay NDJSON wire
-  contracts.
-- **[docs/COMPARISON.md](docs/COMPARISON.md)**: MacBook Pro benchmarks against raw `cua-driver`,
-  `mac-use-mcp`, and `computer-use-mcp`.
-- **[SECURITY.md](SECURITY.md)**: threat model, protections, and explicit limits.
+The agent names a control by its handle. The overlay glides the cursor to it and says how long that takes, and the step is
+delivered to that one window as the cursor lands.
+
+- **[Architecture](docs/ARCHITECTURE.md)**: the design and its reasons. One call from start to end, how cursor and action stay
+  together, why your focus stays put.
+- **[Security](SECURITY.md)**: what is protected, how, and what is not.
+- **[Protocol](docs/PROTOCOL.md)**: the messages between the parts.
+- **[Comparison](docs/COMPARISON.md)**: the same tasks with cua-driver and Peekaboo, graded from the files they leave, and where
+  the others do better.
 
 ## Configuration
 
-| Variable                      | Default             | Meaning                                                                                                                |
-| ----------------------------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `VIXI_COMPUTER_HOME`          | `~/.vixi-computer`  | State directory (`0700`): socket, lock, `grants.json`, `audit.jsonl`, driver                                           |
-| `VIXI_COMPUTER_APPROVAL_MODE` | `auto`              | `auto` (routine apps allowed; protected apps, clipboard, kill, full-screen always ask) or `ask` (ask before every app) |
-| `VIXI_CUA_DRIVER`             | bundled pin         | Override path to a `cua-driver` binary                                                                                 |
-| `VIXI_OVERLAY_BIN`            | `dist/vixi-overlay` | Override path to the macOS overlay binary                                                                              |
+| Variable                      | Default            | Meaning                                                                                      |
+| ----------------------------- | ------------------ | -------------------------------------------------------------------------------------------- |
+| `VIXI_COMPUTER_APPROVAL_MODE` | `auto`             | `ask` makes every app ask before its first use. In `auto` only protected apps and actions do |
+| `VIXI_COMPUTER_HOME`          | `~/.vixi-computer` | Sockets, approvals, log, driver and app (mode `0700`)                                        |
+| `VIXI_SIGN_IDENTITY`          | ad-hoc             | A code-signing identity for the app, so that permissions survive updates                     |
+| `VIXI_CUA_DRIVER`             | the pinned release | Another cua-driver binary                                                                    |
 
-Admin commands: `node dist/cli.mjs status`, `grants`, `revoke <appId...>`, `stop`.
+`node dist/cli.mjs status` shows what works and what is missing; `grants`, `revoke <app..>` and `stop` do what they say.
+
+### If something is wrong
+
+| You see                                                                  | Do this                                                                                                                              |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `setup_required`                                                         | Run `node dist/cli.mjs setup`. It asks for whatever is missing                                                                       |
+| macOS asks for permission again after an update                          | The app changed, and macOS treats it as a new one. Run `setup` once. Signing with your own identity (`VIXI_SIGN_IDENTITY`) avoids it |
+| macOS asks about the "private window picker" while you record the screen | macOS keeps a separate answer for that situation. Choose Allow                                                                       |
+| `user_active`                                                            | The step needs the window in front, and you were typing. The agent can try again when you pause                                      |
+| `lease_busy`                                                             | Another agent is working in that window                                                                                              |
+| `no_visible_change` in a painting app                                    | Some apps don't repaint a canvas that is fully covered. Leave part of the window visible                                             |
 
 ## Development
 
 ```sh
-npm run format:check
-npm run typecheck
-npm run build:all
-npm test                 # unit & security tests (vitest)
-npm run test:e2e         # real macOS end-to-end tests against cua-driver
-npm run bench:schema     # tool-list token cost vs. other computer-use MCP servers
-npm run bench:windows    # real macOS window payload, latency & zero-focus-steal benchmark
+npm run typecheck && npm run format:check
+npm test                   # unit tests
+npm run build:all          # dist/: server, overlay and app launcher
+npm run test:e2e           # macOS: the built server in real apps
+npm run bench              # the comparison, in macOS virtual machines
+npm run bench:schema       # tokens the tool list costs, next to other servers
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and what a pull request needs.
 
 ## License
 
-[MIT](LICENSE). Uses [cua-driver](https://github.com/trycua/cua) (MIT); see [NOTICE](NOTICE).
+[MIT](LICENSE). cua-driver is MIT too; see [NOTICE](NOTICE).
