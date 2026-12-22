@@ -11,16 +11,23 @@ const refused = (args: Record<string, unknown>) =>
 
 /** A user in front of `front`, last seen `idle` ms ago. */
 function user(front: Front, idle: number, more: WorldOptions = {}) {
-  const at = { front, idle, waited: 0, brought: [] as Front[] };
+  const at = { front, idle, waited: 0, restored: [] as Front[] };
   const made = world({
     ...more,
+    tools: {
+      bring_to_front: ({ pid, window_id }) => {
+        at.front = { pid: Number(pid), windowId: Number(window_id) };
+        return answer({});
+      },
+      ...more.tools,
+    },
     engine: {
       ...more.engine,
       foreground: {
         idleMs: async () => at.idle,
         frontmost: async () => at.front,
-        bringForward: async (to) => {
-          at.brought.push(to);
+        restore: async (to) => {
+          at.restored.push(to);
           at.front = to;
         },
         wait: async (ms) => {
@@ -34,7 +41,6 @@ function user(front: Front, idle: number, more: WorldOptions = {}) {
 }
 
 const safari = { pid: 500, windowId: 51 };
-const notes = { pid: 100, windowId: 11 };
 
 describe("an app that only takes input in front", () => {
   it("gets it once, in a pause, and the user's window comes back", async () => {
@@ -49,7 +55,7 @@ describe("an app that only takes input in front", () => {
     const outcome = await call("computer_act", { app: "Notes", steps: [click("Save")] });
     expect(outcome).toMatchObject({ status: "ok", result: { foreground: true } });
     expect(of("run_steps")).toHaveLength(2);
-    expect(at.brought).toEqual([notes, safari]);
+    expect(at.restored).toEqual([safari]);
     expect(log.filter((entry) => entry.startsWith("interactive"))).toEqual([
       "interactive false",
       "interactive true",
@@ -57,13 +63,8 @@ describe("an app that only takes input in front", () => {
   });
 
   it("does not get it while another app's window stays where the click would go", async () => {
-    const { call, of, at } = user(safari, 5000, {
-      tools: { run_steps: (args) => refused(args) },
-      engine: {
-        foreground: {
-          bringForward: async (to) => void at.brought.push(to),
-        },
-      },
+    const { call, of } = user(safari, 5000, {
+      tools: { run_steps: refused, bring_to_front: () => answer({}) },
     });
     const outcome = await call("computer_act", { app: "Notes", steps: [click("Save")] });
     expect(outcome).toMatchObject({
@@ -135,13 +136,13 @@ describe("an app that only takes input in front", () => {
     expect(await call("computer_act", { app: "Notes", steps: [click("Save")] })).toMatchObject({
       code: "user_took_over",
     });
-    expect(at.brought).toEqual([notes]);
+    expect(at.restored).toEqual([]);
   });
 
   it("raises the user's window also when their app is in front again by itself", async () => {
     const { call, at } = user(safari, 5000, { tools: { run_steps: (args) => refused(args) } });
     await call("computer_act", { app: "Notes", steps: [click("Save")] });
-    expect(at.brought).toEqual([notes, safari]);
+    expect(at.restored).toEqual([safari]);
   });
 
   it("is left alone while the user is typing", async () => {
@@ -163,7 +164,7 @@ describe("an app that only takes input in front", () => {
       },
     });
     await call("computer_act", { app: "Notes", steps: [click("Save")] });
-    expect(at.brought).toEqual([notes]);
+    expect(at.restored).toEqual([]);
   });
 });
 
@@ -224,9 +225,9 @@ describe("an app that an agent works in", () => {
       },
       engine: {
         foreground: {
-          bringForward: async (front) => {
+          restore: async (front) => {
             at.front = front;
-            if (front.pid === safari.pid) log.push("keys for the user's window are still held");
+            log.push("keys for the user's window are still held");
           },
         },
       },
@@ -281,7 +282,7 @@ describe("another window of the app the user is in", () => {
     expect(typing.at.front).toEqual(safari);
     const away = await act(false);
     expect(away.outcome.status).toBe("ok");
-    expect(away.at.brought).toEqual([notes, safari]);
+    expect(away.at.restored).toEqual([safari]);
   });
 
   const downloads = { app: "Safari", window_id: 52, steps: [click("Save")] };
@@ -303,7 +304,7 @@ describe("another window of the app the user is in", () => {
       },
     });
     expect((await call("computer_act", downloads)).status).toBe("ok");
-    expect(at.brought).toEqual([safari]);
+    expect(at.restored).toEqual([safari]);
   });
 
   it("is left as soon as the user is back, and the rest waits for their next pause", async () => {
@@ -332,7 +333,7 @@ describe("another window of the app the user is in", () => {
     const paused = await act(false);
     expect(paused.outcome.status).toBe("ok");
     // Before the wait, when the user is back, and at the end.
-    expect(paused.at.brought).toEqual([safari, safari, safari]);
+    expect(paused.at.restored).toEqual([safari, safari, safari]);
     expect(paused.log).toContain("wait with 51 in front");
     expect(paused.log).not.toContain("wait with 52 in front");
     // One who goes on typing keeps the front, and the agent hears how far it got.

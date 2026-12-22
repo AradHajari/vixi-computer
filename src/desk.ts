@@ -164,8 +164,7 @@ export class Desk {
         await this.windows.list();
         return this.windows.front;
       },
-      bringForward: async (window) =>
-        void (await this.system("bring_to_front", windowArgs(window))),
+      restore: async (front) => void (await this.system("bring_to_front", windowArgs(front))),
       letForward: async (holdsKeys) => options.holds?.letForward(holdsKeys),
       ...options.foreground,
     };
@@ -352,7 +351,8 @@ export class Desk {
    * whether it came: it must not be clicked if it did not, as another app's window may be there.
    */
   async raise(run: Run, { pid, windowId }: AppWindow): Promise<boolean> {
-    await this.hooks.bringForward({ pid, windowId });
+    // By the driver: for a while after a step in the background it sends the app back if anyone else does this.
+    await this.drive(run, "bring_to_front", windowArgs({ pid, windowId }));
     for (const until = this.now() + RAISE_MS; ;) {
       const front = await this.hooks.frontmost();
       if (!front) return this.platform !== "darwin";
