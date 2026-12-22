@@ -3,3 +3,4 @@ dist/
 demo-out/
 *.tsbuildinfo
 .DS_Store
+bench/results/raw/

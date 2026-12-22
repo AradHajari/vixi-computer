@@ -72,6 +72,9 @@ An agent can be wrong, or be talked into something by text it reads on the scree
 - **The agent acts as you** in the apps you allow. What you can do there, it can do. Marking screen text as untrusted helps a
   model to ignore instructions in it, and guarantees nothing. For anything that can't be undone, keep your MCP client's own
   confirmations on.
+- **An open menu takes your keyboard.** While an agent has a menu open in a window behind yours, macOS sends what you type to that
+  menu until it closes. It happens rarely: menu commands need no open menu, and most steps that would open one wait for a pause
+  of yours. In the [comparison](docs/COMPARISON.md) it cost 10 of 3,805 keys.
 - **Pictures are not redacted.** A secret that is visible in a window is visible in its screenshot.
 - **Programs that run as you** are inside the fence. They can read your files, and they can talk to the sockets above, which
   means that they can use the Accessibility and Screen Recording permissions you gave to Vixi Computer Use, just as they could

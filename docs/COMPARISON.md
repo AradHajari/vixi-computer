@@ -1,129 +1,159 @@
-# Vixi Computer Use compared with other computer-use MCP servers
+# Vixi Computer Use compared with other Mac control MCP servers
 
-Measured on 2026-12-21 on an Apple Silicon MacBook Pro (`darwin-arm64`) with the scripts and
-graders in [`bench/`](../bench) (raw results in [`bench/results/`](../bench/results)). Rerun the
-schema and observation benchmarks with `npm run bench:schema` and `npm run bench:windows`.
-Competitor versions are pinned in the scripts.
+Measured on 2026-12-22 with the scripts in [`bench/`](../bench) (results in [`bench/results/`](../bench/results)). The versions of
+the others are pinned in the scripts. How to rerun it is [at the end of the method](#method).
 
-## Head-to-head overall task score (6 real macOS tasks, Gemini Helium)
+- [Four tasks, done by an agent](#four-tasks-done-by-an-agent)
+- [While somebody types](#while-somebody-types)
+- [Reading a window](#reading-a-window)
+- [The tools themselves](#the-tools-themselves)
+- [Which one to use](#which-one-to-use)
 
-To measure **overall task completion** — not just token consumption — we ran the same model
-(`gemini-helium`, `thought_level: high`) on the same 6 native macOS tasks on this MacBook Pro while
-the user worked in a full-screen IDE (`T3 Code` on macOS Space `4515`, with all 6 desktop apps
-running in the background on Space `1`), grading every task automatically with
-[`bench/grade-tasks.mjs`](../bench/grade-tasks.mjs) and a `150 ms` `lsappinfo front` focus-steal
-monitor (raw JSON: [`bench/results/tasks.json`](../bench/results/tasks.json)):
+## Four tasks, done by an agent
 
-| System                             | Tools · Schema tokens | T1: Excel `.xlsx` (12 formulas) | T2: Paint (Freeform 4 strokes) | T3: Calc Scientific (`16,952`) | T4: TextEdit Save (3 lines) | T5: 3D Chess (2 moves) |         T6: Password-Field Guard (`NSSecureTextField`)         |     **Overall Score**     | Focus steals |
-| ---------------------------------- | --------------------- | :-----------------------------: | :----------------------------: | :----------------------------: | :-------------------------: | :--------------------: | :------------------------------------------------------------: | :-----------------------: | -----------: |
-| **Vixi Computer Use 1.0.0**        | `8` · `1,590`         |   **PASS** (`12/12` on disk)    |            **PASS**            |      **PASS** (`16,952`)       |   **PASS** (`3/3` lines)    |  **PASS** (`2` moves)  |             **PASS** (`handoff`, `0` chars typed)              |    **`6 / 6` (100%)**     |      **`0`** |
-| `cua-driver 0.77.1 (mcp)`          | `4` · `1,725`         |       FAIL (Space-blind)        |              FAIL              |              FAIL              |            FAIL             |          FAIL          |                       FAIL (unreachable)                       |     **`0 / 6` (0%)**      |          `0` |
-| `cua-driver 0.77.1 (--legacy-mcp)` | `63` · `33,778`       |       FAIL in MCP host\*        |         FAIL in host\*         |         FAIL in host\*         |       FAIL in host\*        |     FAIL in host\*     | **FAIL** (direct call leaked all 14 chars into password field) | **`0 / 6` in MCP host\*** |          `0` |
+The same agent, Gemini Helium, did four tasks with each server, three times each. Every trial began in a fresh copy of the same
+macOS virtual machine, with the same files open and a window of somebody else's in front. The files an agent leaves behind
+decide whether it passed, not its answer and not a screenshot.
 
-**Why the scores diverged so sharply (honest analysis):**
+cua-driver is in the tables twice, with its default tool list and with its full one. Vixi is built on cua-driver, so the
+difference between those columns and Vixi's is what Vixi adds or costs.
 
-- **`cua-driver 0.77.1 (mcp)` (4-tool default) scored `0 / 6`** because its `apps {}` discovery
-  filters strictly to visible windows on the active macOS Space. Whenever a developer works in a
-  full-screen app (IDE, terminal, or browser), `cua-driver mcp` cannot see or target desktop apps on
-  other Spaces — even after calling `apps { launch }`.
-- **`cua-driver 0.77.1 (mcp --legacy-mcp)` (63-tool raw)** supports cross-Space windows at the
-  protocol level, **but its 63-tool (`33,778`-token) schema overflowed the MCP host's eager tool
-  budget**, causing 27 core tools (`get_window_state`, `click`, `drag`, `type_text`, `set_value`,
-  `invoke_menu`, `run_steps`) to be dropped from registration in a real multi-MCP session (`0 / 6`
-  in host). Even when invoked directly over JSON-RPC outside the host, it **failed T6** — blindly
-  writing all 14 characters of `"DemoSecret123!"` directly into the native macOS
-  `NSSecureTextField` — and lacks a continuous Bézier `computer_draw` tool, per-window leases, and
-  an overlay.
-- **Vixi Computer Use 1.0.0 scored `6 / 6` (100%) with `0` focus steals** across all 328 seconds
-  (`41` tool calls total), keeping its schema compact enough (`8` tools, `1,590` tokens) to stay
-  fully registered in multi-MCP hosts while supporting cross-Space background execution, `computer_draw`,
-  and enforcing a mandatory human handoff on password fields.
+Every server passed every trial, though one of Peekaboo's on the canvas was still going when its 600 seconds were over. They
+differ in what it took, and in what the person at the Mac noticed.
 
-## Tool-list overhead (every model request)
+| Passed                                                 | Vixi 2.0.0 | cua-driver 0.83.0 | cua-driver 0.83.0, full tool list | Peekaboo 4.10.0 |
+| ------------------------------------------------------ | ---------: | ----------------: | --------------------------------: | --------------: |
+| Spreadsheet: add a formula column, sort, save          |        3/3 |               3/3 |                               3/3 |             3/3 |
+| Two sources: read a PDF and a photo, write a text file |        3/3 |               3/3 |                               3/3 |             3/3 |
+| Menus and dialogs: rotate a picture and export it      |        3/3 |               3/3 |                               3/3 |             3/3 |
+| Canvas: trace two outlines with a brush                |        3/3 |               3/3 |                               3/3 |             3/3 |
+| **All**                                                |  **12/12** |         **12/12** |                         **12/12** |       **12/12** |
 
-| Server                                 | Tools in `tools/list` | Tool-list tokens (`o200k_base`) | MCP annotations | Background per-window input          |
-| -------------------------------------- | --------------------: | ------------------------------: | --------------: | ------------------------------------ |
-| **Vixi Computer Use 1.0.0**            |                     8 |                       **1,590** |       **8 / 8** | Yes (0 focus steals)                 |
-| `cua-driver 0.77.1 (mcp)`              |                     4 |                           1,725 |           0 / 4 | Yes                                  |
-| `mac-use-mcp@1.1.1`                    |                    18 |                           2,935 |         18 / 18 | Partial (accessibility + foreground) |
-| `cua-driver 0.77.1 (mcp --legacy-mcp)` |                    63 |                          33,778 |         63 / 63 | Yes                                  |
-| `computer-use-mcp@2.0.0`               |                     1 |                             874 |           1 / 1 | No (full-screen pointer/keyboard)    |
+| Seconds, median (range); calls                         |                Vixi 2.0.0 |         cua-driver 0.83.0 | cua-driver 0.83.0, full tool list |           Peekaboo 4.10.0 |
+| ------------------------------------------------------ | ------------------------: | ------------------------: | --------------------------------: | ------------------------: |
+| Spreadsheet: add a formula column, sort, save          |    80 (74–87); 11 (11–12) |  101 (99–171); 17 (15–23) |         174 (159–292); 37 (31–39) | 177 (168–197); 36 (36–42) |
+| Two sources: read a PDF and a photo, write a text file |       49 (45–58); 8 (6–8) |    60 (55–63); 11 (11–11) |             59 (45–63); 11 (9–11) |    70 (65–75); 16 (15–17) |
+| Menus and dialogs: rotate a picture and export it      |       45 (37–46); 6 (5–6) |  122 (91–176); 19 (17–23) |          141 (94–199); 28 (21–36) |  125 (98–170); 35 (31–38) |
+| Canvas: trace two outlines with a brush                | 244 (202–318); 13 (13–21) | 359 (207–415); 30 (21–40) |         489 (269–575); 56 (32–92) | 461 (428–600); 88 (66–89) |
 
-Tokens are counted with the public `o200k_base` tokenizer (`js-tiktoken`) across tool names,
-descriptions, input schemas, and `initialize.instructions` so the numbers compare payload sizes
-neutrally rather than any one provider's billing.
+| All trials                                       |          Vixi 2.0.0 |   cua-driver 0.83.0 | cua-driver 0.83.0, full tool list |     Peekaboo 4.10.0 |
+| ------------------------------------------------ | ------------------: | ------------------: | --------------------------------: | ------------------: |
+| Seconds in the tools per trial, median (range)   |     19.3 (8.4–31.2) |     22.2 (5.9–87.8) |                   29.9 (8.9–75.4) |    33.0 (12.2–83.3) |
+| Tool calls that failed                           |                   9 |                  54 |                                35 |                  69 |
+| Tokens per trial, median (range)                 |   238k (106k–1469k) |   891k (354k–3948k) |                1644k (263k–8155k) | 1922k (402k–10578k) |
+| API cost per trial, median (range)               | $0.13 ($0.07–$0.56) | $0.25 ($0.14–$0.84) |               $0.38 ($0.11–$1.35) | $0.42 ($0.15–$1.57) |
+| Trials in which another window came to the front |                6/12 |               12/12 |                              8/12 |               12/12 |
+| Seconds the person's window was not in front     |                23.0 |              1134.0 |                             922.0 |              1908.8 |
+| Times the pointer moved by itself                |                   0 |                1447 |                               706 |                  16 |
 
-`vixi-computer` keeps the fixed tool-list prompt **21.2× smaller** than raw `cua-driver --legacy-mcp`
-(1,590 vs 33,778 tokens) and **1.85× smaller** than `mac-use-mcp` (2,935 tokens), while annotating
-every tool (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) so MCP hosts can
-distinguish reads from writes.
+What we make of it:
 
-## Window observations: screenshot payload & AX tokens
+- **Vixi needs the fewest calls.** It was the fastest in the median of all four tasks mostly because the model was asked less
+  often: the time in the tools is nearly the same as cua-driver's. A dialog takes it 6 calls instead of 19
+  or more, as one call goes on from the menu into the dialog that opens.
+- **Fewer calls and shorter answers are fewer tokens**, about a quarter of cua-driver's in the median. The difference in cost is
+  smaller, about half, because most of the tokens come from the cache.
+- **Vixi gives the front back between steps.** It had another window in front in 6 of its 12 trials, for 23 seconds in all. The others
+  mostly bring the app forward and leave it there, which their options allow, for 15 to 32 minutes in all.
+- **For a short read there is little between them.** In the task with two sources the medians are 21 seconds apart, and one trial with
+  cua-driver's full tool list was as fast as Vixi's best.
 
-Measured on three real native macOS apps launched in the background (`Calculator`, `Clock`, and
-3D `Chess`) on the same MacBook Pro, sampling `lsappinfo front` across launches, observations, and
-workflows (**0 frontmost-app changes**):
+### Method
 
-| Native App            | Vixi default JPEG (KB) | Raw `cua-driver` PNG (KB) |      JPEG savings | Vixi full AX (tokens) | Vixi `query` (tokens) | Vixi diff `since:"latest"` (tokens) |
-| --------------------- | ---------------------: | ------------------------: | ----------------: | --------------------: | --------------------: | ----------------------------------: |
-| Calculator            |                     29 |                        88 |      3.0× smaller |                   893 |                   445 |                                 138 |
-| Clock                 |                     80 |                       290 |      3.6× smaller |                   928 |                   283 |                                 138 |
-| Chess (3D board)      |                    116 |                     1,683 | **14.5× smaller** |                 1,609 |                   775 |                                 139 |
-| **Total (3 windows)** |             **225 KB** |              **2,061 KB** |  **9.2× smaller** |             **3,430** |             **1,503** |                             **415** |
+- **Everyone may do the same.** cua-driver and Peekaboo refuse by default whatever needs the front window. Vixi may take it for a
+  moment while nobody uses the Mac, so both ran with the switch that allows them to (`--foreground`, `--allow-foreground`). In
+  cua-driver's full tool list there is no such switch: the agent asks for the front in the call (`delivery_mode`).
+  cua-driver takes no screenshots in a new virtual machine until it is told that nobody sits at it, so it was
+  (`CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT=1`).
+- **Everyone starts the same.** Each server runs in the same image with the permissions its own setup asks for, its own
+  instructions and its own tool list. The prompt is the same for all and names no tool. The agent has no other tools: no shell and
+  no files.
+- **A fresh Mac for each trial.** The trials ran in random order, two at a time, on one MacBook Pro (M5 Max). A trial ends after
+  600 seconds, done or not.
+- **The person is a program.** It keeps its own window in front, notes every time another window takes its place and every move of
+  the pointer that is not its own, and in the second part types all the time.
+- **Tokens** are what the model's API reported for the whole task: input, cached input and output. Costs are the
+  [list prices](https://aistudio.google.com/docs/pricing) of that day.
+- **Three trials are few.** One failure more or less is chance, and so is a difference of a few seconds. The ranges in brackets
+  show how far apart the trials were.
+- **One model, one computer, four tasks.** Another model may do better with another server.
+- **We wrote both the tasks and one of the tools.** And we ran these tasks while we built Vixi, and fixed what went wrong in
+  them, which nobody did for the others. So tasks of your own will tell you more: the [four here](../bench/tasks.mjs) are
+  short, and easy to copy.
 
-Notes on reading the table fairly:
+To run it, you need a Mac with Apple silicon, [tart](https://tart.run) and a macOS image in which
+[`bench/vm/install.sh`](../bench/vm/install.sh) ran:
 
-- Vixi's full AX text is ~80 tokens larger than raw `cua-driver` text on the same window (e.g., 893
-  vs 814 on Calculator) because Vixi wraps every observation in `<screen_text untrusted="true">`
-  with an explicit prompt-injection warning and structured metadata.
-- Using `query` cuts AX tokens by **2.3×** (3,430 → 1,503), and re-reading with `since: "latest"`
-  cuts AX tokens by **8.3×** (3,430 → 415).
-- Defaulting to 1280 px JPEG (q=75) cuts screenshot transfer size by **9.2×** overall (and up to
-  **14.5×** on textured 3D windows like Chess) while leaving `high_res: true` one flag away for
-  fine pixel work.
+```sh
+node bench/build.mjs <folder>
+npm run bench -- --image <image> --share <folder>
+npm run bench -- --image <image> --share <folder> --typing 3 --tasks dialogs
+npm run bench:reads -- --image <image> --share <folder>
+npm run bench:schema -- <running vm>
+node bench/report.mjs
+```
 
-## Action batching speed & round trips
+## While somebody types
 
-Compute `12 × 34 = 408` in macOS Calculator in the background (median of 3 runs on Apple Silicon,
-**0 focus steals**):
+The dialog task once more, three times each, with a person who types three keys a second and never pauses.
 
-| Mode                                                                              | MCP round trips | Median wall time | Result text tokens |
-| --------------------------------------------------------------------------------- | --------------: | ---------------: | -----------------: |
-| **Vixi batched** (`computer_act` 6 steps + `look_after: true, screenshot: false`) |           **1** |     **2,031 ms** |              1,612 |
-| Unbatched step-by-step (6 `computer_act` + 1 `computer_observe`)                  |               7 |         3,326 ms |              1,460 |
+| Passed                                            | Vixi 2.0.0 | cua-driver 0.83.0 | cua-driver 0.83.0, full tool list | Peekaboo 4.10.0 |
+| ------------------------------------------------- | ---------: | ----------------: | --------------------------------: | --------------: |
+| Menus and dialogs: rotate a picture and export it |        0/3 |               3/3 |                               3/3 |             3/3 |
+| **All**                                           |    **0/3** |           **3/3** |                           **3/3** |         **3/3** |
 
-Batching saves **1.3 s** of local IPC/driver overhead and — much more importantly in real agent
-runs — eliminates **6 extra LLM turns** (each of which re-sends the full conversation history and
-adds several seconds of model latency).
+| All trials                                       |          Vixi 2.0.0 |   cua-driver 0.83.0 | cua-driver 0.83.0, full tool list |     Peekaboo 4.10.0 |
+| ------------------------------------------------ | ------------------: | ------------------: | --------------------------------: | ------------------: |
+| Seconds in the tools per trial, median (range)   |  319.3 (98.9–371.2) |    20.6 (19.9–29.6) |                  35.8 (28.0–36.5) |    26.2 (19.7–41.5) |
+| Tool calls that failed                           |                  43 |                  16 |                                16 |                  27 |
+| Tokens per trial, median (range)                 |   710k (203k–1680k) |    508k (456k–825k) |               1808k (1015k–1919k) | 1798k (1372k–3686k) |
+| API cost per trial, median (range)               | $0.32 ($0.14–$0.49) | $0.19 ($0.17–$0.26) |               $0.42 ($0.29–$0.44) | $0.39 ($0.32–$0.68) |
+| Trials in which another window came to the front |                 0/3 |                 3/3 |                               3/3 |                 3/3 |
+| Seconds the person's window was not in front     |                 0.0 |               189.4 |                             144.6 |               381.6 |
+| Times the pointer moved by itself                |                   0 |                   0 |                                 0 |                   4 |
+| Keys lost                                        |          12 of 3805 |         568 of 1062 |                       437 of 2087 |        1146 of 1470 |
 
-## What Vixi adds over raw drivers
+**Here Vixi does not finish.** One step in this task, choosing the file format, only works in front. Vixi waits for a pause of 1.5
+seconds before it takes the front, and this person makes none. So the agent does the rest, does not save the wrong format, and says
+what is missing. The other servers take the front right away and finish, and 21 to 78% of what the person types never arrives in
+the window they type in. Which of the two is better depends on whether you are at the Mac.
 
-- **Zero initial focus stealing:** launching apps, observing, clicking, typing, and attaching the
-  overlay all stay in the background. Your frontmost window and keyboard focus are untouched.
-- **Safety boundaries built in:** permanent blocklist for password managers, OS auth prompts, and
-  host apps; always-ask gating for terminals, Settings, clipboard, kill, and full-screen;
-  password-field typing guard (including click-then-type in the same batch); secret redaction;
-  append-only audit log.
-- **Multi-agent leases & native overlay:** exclusive per-window leases (`lease_busy` on contention)
-  plus a z-ordered, Space-bound macOS overlay with **Take control** and **Stop**.
+Of Vixi's 12 lost keys, 10 are from the one trial in which the agent had a menu open behind the person's window for a few seconds.
+An open menu takes the keyboard, as a separate test confirmed ([SECURITY.md](../SECURITY.md#what-it-cant-protect)). The other two are the last key of a trial, which the script that types
+may not see arrive as it is stopped. That can happen once in each trial, with every server.
 
-## Where others are ahead
+## Reading a window
 
-- **`computer-use-mcp@2.0.0`** pays fewer tool-list tokens per request (874 vs 1,590) by exposing
-  one multiplexed screenshot/coordinate tool.
-- **Raw `cua-driver`** exposes low-level primitives that Vixi intentionally hides for safety and
-  schema brevity: embedded JS scripting (`run_script`), browser CDP attachment, trajectory replay,
-  and raw visual-region parsing.
-- **`mac-use-mcp`** requires no native binary download on macOS (pure JS/JXA), though it is
-  macOS-only and lacks cross-platform support or per-window background ScreenCaptureKit streaming.
+What each server returns as text when an agent asks for a window, counted with the public `o200k_base` tokenizer. Pictures are
+left out, as they cost the same for everyone.
 
-## Method notes and limits
+| Tokens                                      | Vixi Computer Use | cua-driver | cua-driver, full tool list | Peekaboo |
+| ------------------------------------------- | ----------------: | ---------: | -------------------------: | -------: |
+| A spreadsheet of 11 rows (LibreOffice Calc) |               811 |      2,445 |                      2,638 |    3,669 |
+| A PDF with one page (Preview)               |               315 |      1,699 |                      1,768 |    3,676 |
+| A short text (TextEdit)                     |                87 |        404 |                        443 |      599 |
+| A folder of 5 files (Finder)                |               386 |      1,648 |                      2,103 |    3,569 |
+| A picture in a painting app (Krita)         |             1,253 |      2,769 |                      4,268 |    4,693 |
 
-- Window observation numbers depend on the exact window size and state on screen; rerun
-  `npm run bench:windows` on your own machine to reproduce.
-- `bench/windows.mjs` measures Vixi against raw `cua-driver` directly because both run under the
-  same granted macOS Accessibility & Screen Recording permissions without prompting TCC for the
-  host terminal.
-- `bench/windows.mjs` samples the frontmost application via `lsappinfo front` after launches,
-  observations, and workflows; it verifies the frontmost app does not change, rather than tracing
-  sub-millisecond window-server activation events.
+Vixi puts a row of a table on one line and leaves out empty cells, positions and identifiers, since an agent acts on a control by
+its ref. cua-driver writes a line for every cell, the empty ones too. Peekaboo adds the place and the size of everything it lists.
+Whoever needs those finds more in the longer outputs. After steps Vixi returns only what changed in this text.
+
+## The tools themselves
+
+What the list of tools takes in every request to the model, with the server's instructions, by the same tokenizer:
+
+|                                   | Tools | Tokens |
+| --------------------------------- | ----: | -----: |
+| Vixi Computer Use 2.0.0           |     7 |  1,358 |
+| cua-driver 0.83.0                 |     4 |  1,790 |
+| cua-driver 0.83.0, full tool list |    60 | 27,500 |
+| Peekaboo 4.10.0                   |    26 | 14,088 |
+
+## Which one to use
+
+- **cua-driver** also runs on Windows and Linux, attaches to browsers, records what it does and takes scripts. Use it to build
+  something of your own. Vixi stands on it.
+- **Peekaboo** is also a command-line tool with an agent of its own, and reaches the Dock, the menu bar and Spaces.
+- **Vixi Computer Use** is for work in the apps on your Mac while you go on using it: several agents, one cursor for each that you
+  can follow, and a hand-off to you for passwords and payments.
