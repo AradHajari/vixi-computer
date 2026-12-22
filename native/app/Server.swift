@@ -9,13 +9,14 @@ private struct Request: Decodable {
     let again: Bool?
     let at: [Double]?
   }
+  struct Forward: Decodable { let holdsKeys: Bool }
   let user: Bool?
   let focus: Window?
   let cell: Window?
   let makeKey: Window?
   let bringForward: Window?
   let keepBack: FrontGuard.App?
-  let letForward: Bool?
+  let letForward: Forward?
   let reopen: pid_t?
   let quit: pid_t?
 
@@ -81,12 +82,13 @@ final class Server {
     }
     if request.user != nil {
       let front = KeyWindow.users
-      peer.send(["idleMs": KeyHold.pause * 1000, "pid": front?.pid, "windowId": front?.window])
+      let pause = onMain { KeyHold.pause }
+      peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window])
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
       peer.send([
-        "password": focus.password, "here": focus.isHere, "fileDialog": focus.isInFileDialog,
-        "frame": focus.frame,
+        "password": focus.password, "here": focus.isHere, "nowhere": focus.isNowhere,
+        "cell": focus.isInCell, "fileDialog": focus.isInFileDialog, "frame": focus.frame,
       ])
     } else if let window = request.cell, let at = window.at, at.count == 2 {
       let point = CGPoint(x: at[0], y: at[1])
@@ -100,18 +102,23 @@ final class Server {
       peer.waitForEnd()
       // Not on the main thread: an app that hangs must not keep the guard from its other work.
       onMain { FrontGuard.shared.release(app) }.forEach(KeyWindow.release)
-    } else if request.letForward != nil {
+    } else if let forward = request.letForward {
+      let users = KeyWindow.place
       let hold = onMain {
         FrontGuard.shared.lift()
-        return KeyHold()
+        return forward.holdsKeys ? KeyHold() : nil
       }
       peer.send(["ok": true])
       peer.waitForEnd()
-      KeyWindow.waitForUsers()
+      let isBack = hold == nil || KeyWindow.isBack(users)
+      // Whoever wants the front next waits for these keys too.
+      let handedOver = DispatchSemaphore(value: 0)
       onMain {
-        hold.end()
-        FrontGuard.shared.endLift()
+        FrontGuard.shared.endLift(staying: !forward.holdsKeys)
+        guard let hold else { return _ = handedOver.signal() }
+        hold.end(isBack: isBack) { handedOver.signal() }
       }
+      handedOver.wait()
     } else if let app = request.reopen {
       answer(peer) { try Dock.reopen(app) }
     } else if let app = request.quit {
@@ -153,10 +160,10 @@ final class Server {
       try Pen(job, stopped: { peer.isGone }) { peer.send(["at": [$0.x, $0.y]]) }.draw()
     }
   }
+}
 
-  private func onMain<T: Sendable>(_ work: @MainActor () -> T) -> T {
-    DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
-  }
+func onMain<T: Sendable>(_ work: @MainActor () -> T) -> T {
+  DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
 }
 
 /// The other end of a connection. Nothing more is expected of it after its line: whatever comes next, it is gone.

@@ -42,6 +42,8 @@ const SETTLE_MS = 300;
 /** What an app may take to say that a click or a key has moved its keyboard. */
 const FOCUS_MS = 100;
 const CLOSE_MS = 500;
+/** What a sheet may take to close a chart. */
+const LEAVE_MS = 1000;
 const WAIT_MS = 10_000;
 
 export const PASSWORD_FIELD = "password_field";
@@ -52,6 +54,12 @@ const NO_SCREENSHOT: Failure = {
   message:
     "x and y are pixels of the last screenshot you got of this window, and there is none or the window has another size now: call computer_observe with screenshot first",
 };
+
+/** That the user is busy stops the steps where they are, and the agent hears how many ran. */
+function asFailure(error: unknown): Failure {
+  if (!(error instanceof UserActiveError)) throw error;
+  return { code: "user_active", message: error.message };
+}
 
 const GONE: Failure = { code: NOT_THERE, message: "the window is gone" };
 /** Another window is in front of the one a step was meant for. */
@@ -370,7 +378,7 @@ export class StepRunner {
       const done = await this.perform(run, window, aimed, { ...circumstances, latest }).catch(
         (error: unknown) => {
           if (error instanceof WindowGone) return { failure: GONE, foreground: false };
-          throw error;
+          return { failure: asFailure(error), foreground: false };
         },
       );
       foreground ||= done.foreground;
@@ -378,13 +386,17 @@ export class StepRunner {
       return done.failure;
     };
 
-    const parts = partsOf(await this.byAddress(run, start, steps), (step) => {
-      const { ref } = step.args;
-      if (ADDRESS.test(rangeOf(ref)?.first ?? String(ref))) return true;
-      const windowId = this.windowOf(run, step) ?? start.windowId;
-      return this.desk.memory(run).find(windowId, step.args)[0]?.cell === true;
-    });
-    const todo: Task[] = parts.map((part) => ({ ...part, ways: 0 }));
+    /** What is to be done from one of the agent's steps on, with that one put another way if need be. */
+    const tasksFrom = (first: number, step = steps[first]!): Task[] => {
+      const rest = [step, ...steps.slice(first + 1)].map((one) => this.rangeInBox(run, start, one));
+      return partsOf(rest, (one) => {
+        const { ref } = one.args;
+        if (ADDRESS.test(rangeOf(ref)?.first ?? String(ref))) return true;
+        const windowId = this.windowOf(run, one) ?? start.windowId;
+        return this.desk.memory(run).find(windowId, one.args)[0]?.cell === true;
+      }).map((part) => ({ ...part, index: first + part.index, ways: 0 }));
+    };
+    const todo = tasksFrom(0);
     for (let at = 0; at < todo.length; at++) {
       const task = todo[at]!;
       const { index, step, ways } = task;
@@ -398,13 +410,27 @@ export class StepRunner {
       if (wanted !== undefined) trail.goTo(wanted);
       // The keyboard stays with a dialog that has opened since.
       else if (moves) await trail.update();
-      await this.giveKeyboard(run, trail.top(step), step);
-      const clicked = isOpen && (await this.clicked(run, trail.top(step), step, field));
+      const target = trail.top(step);
+      if (step.tool === "wait") await this.desk.endTurn(run);
+      else if (target) {
+        const refused = await this.desk.takeIfBeside(run, target).catch(asFailure);
+        if (refused) return outcome({ ...refused, index });
+      }
+      // With a dialog on top of the picture's window it means no cell.
+      const isOnTop = target !== undefined && target.windowId === trail.top()?.windowId;
+      const cell = isOnTop && (await this.cellUnder(run, target, step));
+      if (cell) {
+        const args = { ref: cell, window_id: target.windowId };
+        todo.splice(at--, todo.length, ...tasksFrom(index, { tool: "click", args }));
+        continue;
+      }
+      await this.giveKeyboard(run, target, step);
+      const clicked = isOpen && (await this.clicked(run, target, step, field));
       if (clicked) {
         insert(clicked);
         continue;
       }
-      if (await this.isKeptFromSheet(run, trail.top(step), step)) {
+      if (await this.isKeptFromSheet(run, target, step)) {
         return outcome({ code: "", message: KEPT, index });
       }
       // What a click, a key or a menu opens has had the time of the cursor's way here to appear.
@@ -454,35 +480,30 @@ export class StepRunner {
   }
 
   /**
-   * Clicks on cells, by their addresses. A sheet takes a click on x and y only in front. And a range in the box for addresses
-   * takes the driver several steps with the box, and keys in the sheet none.
+   * The cell that a click on the picture is meant for: a sheet takes a click on x and y only in front, and one on an address
+   * also behind. Not while text is being edited, where a click writes a cell's address into a formula or moves the caret.
    */
-  private async byAddress(run: Run, start: AppWindow, steps: ReadonlyArray<Step>) {
+  private async cellUnder(run: Run, window: AppWindow, { tool, args }: Step) {
+    const { x, y, window_id: _, ...more } = args;
     const memory = this.desk.memory(run);
-    let window: AppWindow | undefined = start;
-    const all: Step[] = [];
-    for (const step of steps) {
-      const { tool, args } = step;
-      const id = this.windowOf(run, step);
-      if (id !== undefined) window = this.desk.windows.known(id);
-      const box = window && memory.nameBox(window.windowId);
-      const addressed = async () => {
-        if (!window || !box) return undefined;
-        const { windowId, bounds } = window;
-        if (tool === "set_value") {
-          const cells = rangeOf(args.value);
-          const isForBox = memory.find(windowId, args)[0] === box;
-          return isForBox && cells && isWithinReach(cells) ? args.value : undefined;
-        }
-        const { x, y, window_id, ...more } = args;
-        const at = memory.toPoint(windowId, x, y, bounds);
-        if (tool !== "click" || !at || Object.keys(more).length > 0) return undefined;
-        return this.desk.cellAt(window, at);
-      };
-      const ref = await addressed();
-      all.push(ref && window ? { tool: "click", args: { ref, window_id: window.windowId } } : step);
-    }
-    return all;
+    if (tool !== "click" || Object.keys(more).length > 0) return undefined;
+    const { windowId, bounds } = window;
+    const at = memory.nameBox(windowId) && memory.toPoint(windowId, x, y, bounds);
+    if (!at) return undefined;
+    const { here, cell } = await this.desk.focus(window);
+    return here && !cell ? undefined : this.desk.cellAt(window, at);
+  }
+
+  /** A range for the box that takes addresses, as a click on it: the driver takes several steps with the box, and keys none. */
+  private rangeInBox(run: Run, start: AppWindow, step: Step): Step {
+    const { tool, args } = step;
+    const cells = tool === "set_value" ? rangeOf(args.value) : undefined;
+    if (!cells || !isWithinReach(cells)) return step;
+    const windowId = this.windowOf(run, step) ?? start.windowId;
+    const memory = this.desk.memory(run);
+    const [box] = memory.find(windowId, args);
+    if (!box || box !== memory.nameBox(windowId)) return step;
+    return { tool: "click", args: { ref: args.value, window_id: windowId } };
   }
 
   private fieldAfter(
@@ -542,24 +563,27 @@ export class StepRunner {
     const box = memory.nameBox(window.windowId);
     if (!box) return false;
     const [node] = memory.find(window.windowId, step.args);
+    // Keys that name no cell may well be for the chart.
     const isKeys = /^(type|press)$/.test(step.tool) && !named(step);
     const isForCell =
       step.tool === "click" ? node?.cell : step.tool === "set_value" && node === box;
-    if (!(isKeys || isForCell) || (await this.saysKeyboard(window))) return false;
-    // Keys that name no cell may well be for the chart.
-    if (isKeys) return false;
-    return !((await this.leaveObject(run, window, box)) && (await this.saysKeyboard(window)));
+    if (!(isKeys || isForCell)) return false;
+    const { password, nowhere } = await this.desk.focus(window);
+    if (password !== undefined || (isKeys && !nowhere)) return false;
+    // In a new sheet nothing has the keyboard, and keys are lost, until its window is told once more that it is the key one.
+    // Nor does a new chart let go of the keyboard before.
+    const { pid, windowId } = window;
+    await this.desk.makeKey({ pid, windowId, again: true });
+    const isFree = async () => (await this.desk.focus(window)).password !== undefined;
+    if ((await this.soon(run, isFree)) || isKeys) return false;
+    return !(
+      (await this.leaveObject(run, window, box)) && (await this.soon(run, isFree, LEAVE_MS))
+    );
   }
 
-  /**
-   * Whether a sheet's app says what has the keyboard. In a new document nothing has, and keys are lost, until its window is told
-   * once more that it is the key one.
-   */
-  private async saysKeyboard({ pid, windowId }: AppWindow): Promise<boolean> {
-    const isSaid = async () => (await this.desk.focus({ pid, windowId })).password !== undefined;
-    if (await isSaid()) return true;
-    await this.desk.makeKey({ pid, windowId, again: true });
-    for (const until = this.desk.now() + SETTLE_MS; !(await isSaid()); await pause(50)) {
+  /** Whether an app gets there in the time it may take to say so. */
+  private async soon(run: Run, isSo: () => Promise<boolean>, ms = SETTLE_MS): Promise<boolean> {
+    for (const until = this.desk.now() + ms; !(await isSo()); await pause(50, run.signal)) {
       if (this.desk.now() >= until) return false;
     }
     return true;
@@ -1010,12 +1034,6 @@ export class StepRunner {
 
   // Passwords
 
-  private async isInCell(run: Run, window: AppWindow): Promise<boolean> {
-    if (!this.desk.memory(run).nameBox(window.windowId)) return false;
-    const { at } = await this.desk.focus(window);
-    return at !== undefined && (await this.desk.cellAt(window, at)) !== undefined;
-  }
-
   /**
    * Whether a step would type, or paste, into a password field. Asked as the step is about to run: a click, a Tab or the page
    * itself may have moved the keyboard since the agent last looked.
@@ -1028,7 +1046,7 @@ export class StepRunner {
     if (step.tool === "set_value") return false;
     if (spansFields(step)) {
       // From a cell a Tab goes to the next one.
-      if (await this.isInCell(run, window)) return false;
+      if (!named(step) && (await this.desk.focus({ pid, windowId })).cell) return false;
     } else {
       // The driver moves the keyboard to a field that is named, and to nothing else.
       if (node && TAKES_TEXT.test(node.role)) return false;

@@ -735,9 +735,10 @@ describe("typing", () => {
     const elements = [...ELEMENTS, box];
     const image = { mime: "image/png", data: png(1200, 800) };
     const asked: unknown[] = [];
+    let focus: Focus = { password: false, here: true, cell: true, at: { x: 75, y: 70 } };
     const { call, of } = world({
       engine: {
-        focus: async () => ({ password: false, at: { x: 75, y: 70 } }),
+        focus: async () => focus,
         cellAt: async ({ windowId }, at) => {
           asked.push([windowId, at]);
           return at.y > 50 ? "B4" : undefined;
@@ -755,16 +756,24 @@ describe("typing", () => {
     ]);
     // The app says that the keyboard is in a cell, so a Tab does not lead to a password field, and nobody has to look for one.
     expect(of("get_window_state").filter(({ session }) => session === "vixi")).toEqual([]);
+    // Unless the agent names the field it starts from.
+    await call("computer_act", { app: "Notes", steps: [type({ ref: "e2", text: "x\ty" })] });
+    expect(of("get_window_state").some(({ session }) => session === "vixi")).toBe(true);
     // What is no cell gets a click, and so does a cell with a key held.
     const before = of("run_steps").length;
     const held = click({ x: 150, y: 140, modifiers: ["shift"] });
     await call("computer_act", { app: "Notes", steps: [click({ x: 150, y: 20 }), held] });
-    expect(sent(of("run_steps").slice(before)).map(([tool]) => tool)).toEqual(["click", "click"]);
+    const clicks = () => sent(of("run_steps").slice(before)).map(([tool]) => tool);
+    expect(clicks()).toEqual(["click", "click"]);
+    // While a formula is open, a click writes the cell's address into it.
+    focus = { password: false, here: true };
+    await call("computer_act", { app: "Notes", steps: [click({ x: 150, y: 140 })] });
+    expect(clicks()).toEqual(["click", "click", "click"]);
   });
 
   it("gives a new sheet the keyboard before keys that name no cell", async () => {
     const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
-    let focus: Focus = {};
+    let focus: Focus = { nowhere: true };
     const { call, log } = world({
       engine: {
         focus: async () => focus,
@@ -776,13 +785,15 @@ describe("typing", () => {
       tools: { get_window_state: () => answer({ snapshot_id: "s1", elements: [box] }) },
     });
     await call("computer_observe", { app: "Notes" });
-    log.length = 0;
-    await call("computer_act", { app: "Notes", steps: [type({})] });
-    expect(log.filter((entry) => /^(make|run)/.test(entry))).toEqual([
-      "make key",
-      "make key again",
-      "run_steps",
-    ]);
+    const typing = async () => {
+      log.length = 0;
+      await call("computer_act", { app: "Notes", steps: [type({})] });
+      return log.filter((entry) => /^(make|run)/.test(entry));
+    };
+    expect(await typing()).toEqual(["make key", "make key again", "run_steps"]);
+    // A chart that is being edited has it, and keys that name no cell are for that.
+    focus = {};
+    expect(await typing()).toEqual(["make key", "run_steps"]);
   });
 
   it("types a file's name itself, as the driver does not reach into a file dialog", async () => {

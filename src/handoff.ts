@@ -1,10 +1,12 @@
 // computer_handoff: the user does their part in a window and presses Continue on it.
-import { AWAY_MS, fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
+import { fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import { UserActiveError } from "./leases.ts";
 import { orStopped } from "./presence.ts";
 import type { ToolOutcome } from "./protocol.ts";
 
 const HANDOFF_MS = 300_000;
+/** Nobody at the keyboard for this long: the window the user has to act on may come to the front by itself. */
+const AWAY_MS = 3000;
 
 type End = "continued" | "window_closed" | "timed_out";
 

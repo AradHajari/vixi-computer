@@ -176,8 +176,8 @@ describe("the client of the native app", () => {
     expect(hold.isOver).toBe(false);
     await hold.end();
     await closed;
-    const other = await client.letForward();
-    expect(got).toEqual({ letForward: true });
+    const other = await client.letForward(true);
+    expect(got).toEqual({ letForward: { holdsKeys: true } });
     leave();
     await other.end();
     expect(other.isOver).toBe(true);

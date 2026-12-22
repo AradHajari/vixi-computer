@@ -16,7 +16,7 @@ import AppKit
     }
   }
 
-  /// How long after a click or a key the app it asked for may take to come.
+  /// How long an app that was asked for may take to come, after the click or the key that did so.
   private static let choiceTime = 1.0
   /// Whose panel Spotlight is, by version of macOS.
   private static let spotlight = ["com.apple.Spotlight", "com.apple.campo"]
@@ -45,11 +45,19 @@ import AppKit
     }.map(\.processIdentifier)
   }
 
+  /// Whether an agent works in an app.
+  nonisolated static func keeps(_ pid: pid_t) -> Bool {
+    guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+    return onMain { shared.kept.contains { $0.isSame(as: app) } }
+  }
+
   /// For a step that needs the front: until it is over, any app may have it.
   func lift() { lifts += 1 }
 
-  func endLift() {
+  /// With `staying` the app that came is meant to stay. macOS may say only later that it has come.
+  func endLift(staying: Bool) {
     lifts -= 1
+    if staying { choseAt = Date() }
     users = NSWorkspace.shared.frontmostApplication
   }
 

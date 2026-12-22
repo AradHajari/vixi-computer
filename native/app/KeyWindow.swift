@@ -11,19 +11,31 @@ enum KeyWindow {
     return (pid, SkyLight.topWindow(of: pid))
   }
 
-  /// Returns once the app in front takes keys, which is a moment after it has come there.
-  static func waitForUsers() {
-    let deadline = Date(timeIntervalSinceNow: 2 * patience)
-    while Date() < deadline {
-      if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, Float(patience))
-        if app.value(kAXFrontmostAttribute) == true, app.element(kAXFocusedWindowAttribute) != nil {
-          return
-        }
+  struct Place: Equatable {
+    let pid: pid_t
+    let window: CGWindowID?
+  }
+
+  /// Where the user's keys go. Nil while the app in front does not know yet that it is.
+  static var place: Place? {
+    guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, Float(patience))
+    guard app.value(kAXFrontmostAttribute) != false else { return nil }
+    return Place(pid: pid, window: app.element(kAXFocusedWindowAttribute)?.windowNumber)
+  }
+
+  /// Whether the user's keys go where they went before, or to an app that they chose since and no agent works in. That takes
+  /// a moment after a window has come to the front, and longer in an app that is busy.
+  static func isBack(_ before: Place?) -> Bool {
+    let deadline = Date(timeIntervalSinceNow: 1)
+    repeat {
+      if let now = place, now == before || now.pid != before?.pid && !FrontGuard.keeps(now.pid) {
+        return true
       }
       Thread.sleep(forTimeInterval: 0.005)
-    }
+    } while Date() < deadline
+    return false
   }
 
   /// Gives an app's keyboard to one of its windows, without bringing either to the front. The app has to take itself for the
@@ -71,8 +83,9 @@ enum KeyWindow {
   /// Puts an app in front, with one window of it and no other, as when the user clicks on that window.
   static func bringForward(_ pid: pid_t, _ window: CGWindowID?) {
     guard let window = window ?? SkyLight.topWindow(of: pid) else { return }
+    let wasInFront = users?.pid == pid
     SkyLight.bringForward(window: window)
-    SkyLight.makeKey(window: window)
+    if wasInFront { move(in: pid, to: window) } else { SkyLight.makeKey(window: window) }
     // An app that is in front already keeps its window where it is, and that may be behind another app's.
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)

@@ -100,11 +100,11 @@ connection. `windowId` is the window server's number of a window, and coordinate
 | Request                                                          | Effect                                                                                        |
 | ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `{ user: true }`                                                 | `{ idleMs, pid?, windowId? }`: how long ago you last did something, and the window you are in |
-| `{ focus: { pid, windowId } }`                                   | `{ here?, password?, fileDialog?, frame? }`: what has the keyboard in a window, see below     |
+| `{ focus: { pid, windowId } }`                                   | `{ here, password?, … }`: what has the keyboard in a window, see below                        |
 | `{ cell: { pid, windowId, at: [x, y] } }`                        | `{ cell? }`: the address of the spreadsheet cell at a point, if the app says so               |
 | `{ makeKey: { pid, windowId, again } }`                          | gives the app's keyboard to one of its windows, behind yours; `again` even if it is there     |
 | `{ keepBack: { id, pid? } }`                                     | sends an app back that puts itself in front, until the connection closes                      |
-| `{ letForward: true }`                                           | lets any app have the front, and holds back what you type, until the connection closes        |
+| `{ letForward: { holdsKeys } }`                                  | lets any app have the front, and may hold back what you type, until the connection closes     |
 | `{ reopen: pid }`                                                | makes an app without a window open one, behind yours, as a click on its icon in the Dock does |
 | `{ quit: pid }`                                                  | asks an app to quit                                                                           |
 | `{ bringForward: { pid, windowId? } }`                           | puts an app in front, with one window                                                         |
@@ -116,7 +116,8 @@ An answer is one line: what is in the table, `{ ok: true }`, or `{ code, error }
 `{ at: [x, y] }` for every move before it. Closing the connection lifts the pen where it is, and ends the typing after the
 key that is down.
 
-`here` is whether the keyboard is in that window. `password` is whether it is in a password field, and `frame` that field's
+`here` is whether the keyboard is in that window, and `nowhere` whether nothing in the app has it. `cell` is whether it is in a
+spreadsheet cell. `password` is whether it is in a password field, and `frame` that field's
 `[x, y, width, height]`, or those of the insertion point in a text area. `fileDialog` is whether it is in an Open or Save
 dialog, which another process shows for the app. All are missing when the app doesn't say. When the keyboard is in another
 window of the app, there is only `password: true`, if it is in a password field there.

@@ -9,6 +9,10 @@ struct Focus {
   var password: Bool?
   /// Whether it is in that window.
   var isHere = false
+  /// Whether nothing in the app has it, as in a new LibreOffice document.
+  var isNowhere = false
+  /// Whether it is in a cell of a spreadsheet, and not in the text of one.
+  var isInCell = false
   /// Whether it is in an Open or Save dialog, which another process shows for the app.
   var isInFileDialog = false
   /// Where typed text goes, as x, y, width and height in the window's own points: that control, or the insertion point in
@@ -24,7 +28,9 @@ struct Focus {
   init(pid: pid_t, window: CGWindowID) {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
-    guard let focused = app.element(kAXFocusedUIElementAttribute) else { return }
+    var value: CFTypeRef?
+    isNowhere = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .noValue
+    guard let focused = AXUIElement.from(value) else { return }
     let role: String = focused.value(kAXRoleAttribute) ?? kAXUnknownRole
     let isSecret =
       focused.value(kAXSubroleAttribute) == kAXSecureTextFieldSubrole
@@ -37,6 +43,7 @@ struct Focus {
     else { return }
     isHere = true
     password = isSecret
+    isInCell = !isSecret && focused.cellAddress != nil
     if let box = focused.insertionPoint ?? focused.frame, let origin = home.frame?.origin {
       frame = [box.minX - origin.x, box.minY - origin.y, box.width, box.height]
     }
@@ -51,14 +58,13 @@ struct Focus {
     var found: AXUIElement?
     AXUIElementCopyElementAtPosition(app, Float(place.x), Float(place.y), &found)
     guard let found, found.element(kAXWindowAttribute)?.windowNumber == window,
-      let title: String = found.value(kAXTitleAttribute),
-      title.range(of: "^[A-Z]{1,3}[1-9][0-9]{0,6}$", options: .regularExpression) != nil
+      let address = found.cellAddress, let table = found.element(kAXParentAttribute)
     else { return nil }
-    // A chart or a picture covers cells, and the app names the one behind it.
-    let table = found.element(kAXParentAttribute)
-    let onSheet: [AXUIElement] = table?.element(kAXParentAttribute)?.value(kAXChildrenAttribute) ?? []
-    let isCovered = onSheet.contains { !CFEqual($0, table) && $0.frame?.contains(place) == true }
-    return isCovered ? nil : title
+    // A chart or a picture covers cells, and the app names the one behind it. After a chart was edited LibreOffice may list
+    // nothing on the sheet, not even its cells, and then nobody can tell.
+    let onSheet: [AXUIElement] = table.element(kAXParentAttribute)?.value(kAXChildrenAttribute) ?? []
+    let there = onSheet.filter { $0.frame?.contains(place) == true }
+    return there.count == 1 && CFEqual(there[0], table) ? address : nil
   }
 }
 
@@ -100,8 +106,23 @@ extension AXUIElement {
   func element(_ attribute: String) -> AXUIElement? {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(self, attribute as CFString, &value)
+    return Self.from(value)
+  }
+
+  static func from(_ value: CFTypeRef?) -> AXUIElement? {
     guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
     return (value as! AXUIElement)
+  }
+
+  /// Of a cell, as LibreOffice shows its sheets: a text field that is right in the table and has its address for a title. A web
+  /// page can call anything that, so none of it counts.
+  var cellAddress: String? {
+    guard value(kAXRoleAttribute) == kAXTextFieldRole, let title: String = value(kAXTitleAttribute),
+      title.range(of: "^[A-Z]{1,3}[1-9][0-9]{0,6}$", options: .regularExpression) != nil,
+      let table = element(kAXParentAttribute), table.value(kAXRoleAttribute) == kAXTableRole
+    else { return nil }
+    let parents = sequence(first: table) { $0.element(kAXParentAttribute) }
+    return parents.prefix(50).contains { $0.value(kAXRoleAttribute) == "AXWebArea" } ? nil : title
   }
 
   var frame: CGRect? {

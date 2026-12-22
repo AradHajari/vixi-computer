@@ -80,9 +80,16 @@ export interface ForegroundHooks {
   idleMs(): Promise<number>;
   frontmost(): Promise<Front | undefined>;
   restore(front: Front): Promise<void>;
-  /** Runs something for which an agent's window is in front, until the user's is again. */
-  borrow<T>(work: () => Promise<T>): Promise<T>;
+  /** Lets an agent's window have the front, and holds the user's keys back if need be, until that ends. */
+  letForward(holdsKeys: boolean): Promise<{ end(): Promise<void> } | undefined>;
   wait(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+/** The front, from when it is taken until it is given back. */
+export interface Turn {
+  /** The apps it has put in front. */
+  readonly pids: Set<number>;
+  end(options?: { keepsFront: boolean }): Promise<void>;
 }
 
 /** Why a call was aborted, when the user pressed Take over: the window is theirs now, and stays in front. */
@@ -93,7 +100,7 @@ export const TAKEN_OVER = "taken over";
  * input, and give the front back afterwards, unless the user has moved on to another window themselves or taken over.
  */
 export class ForegroundGate {
-  private tail: Promise<unknown> = Promise.resolve();
+  private tail = Promise.resolve();
   private readonly hooks: ForegroundHooks;
   private readonly idleRequiredMs: number;
   private readonly maxWaitMs: number;
@@ -111,32 +118,55 @@ export class ForegroundGate {
     this.now = options.now ?? Date.now;
   }
 
-  /** `pids` are the apps the burst puts in front, as far as it has got. With `stays` they keep it, unless the burst fails. */
-  run<T>(
+  /** Runs a burst that puts these apps in front. With `stays` they keep it, unless the burst fails. */
+  async run<T>(
     burst: () => Promise<T>,
     signal: AbortSignal,
-    pids: ReadonlySet<number>,
+    pids: ReadonlyArray<number>,
     { stays = false } = {},
   ): Promise<T> {
-    const next = this.tail.then(() => this.runOne(burst, signal, pids, stays));
-    this.tail = next.catch(() => undefined);
-    return next;
-  }
-
-  /** Waits for a pause of the user's, for so long at most. Returns how much of that is left. */
-  async quiet(signal: AbortSignal, waitMs = this.maxWaitMs): Promise<number> {
-    for (let left = waitMs; ;) {
-      signal.throwIfAborted();
-      const idle = await this.idleMs();
-      if (idle >= this.idleRequiredMs) return left;
-      if (left <= 0) throw new UserActiveError();
-      const pause = Math.max(50, this.idleRequiredMs - idle);
-      await this.hooks.wait(pause, signal);
-      left -= pause;
+    const turn = await this.take(signal, pids, { stays });
+    let keepsFront = false;
+    try {
+      const result = await this.busy(burst);
+      keepsFront = stays;
+      return result;
+    } finally {
+      await turn.end({ keepsFront });
     }
   }
 
-  /** Something that puts a window in front, or works in one there. */
+  /** Takes the front in a pause of the user's. Nobody else gets it until the turn ends. */
+  async take(
+    signal: AbortSignal,
+    apps: ReadonlyArray<number>,
+    { stays = false } = {},
+  ): Promise<Turn> {
+    const before = this.tail;
+    let free = () => {};
+    this.tail = new Promise((resolve) => (free = resolve));
+    await before;
+    try {
+      const front = await this.usersFront(signal);
+      // Where the front stays, the user goes on typing in the new window.
+      const hold = await this.hooks.letForward(!stays);
+      const pids = new Set(apps);
+      const end = async ({ keepsFront } = { keepsFront: false }) => {
+        try {
+          if (!keepsFront && signal.reason !== TAKEN_OVER) await this.giveBack(front, pids);
+        } finally {
+          await hold?.end();
+          free();
+        }
+      };
+      return { pids, end };
+    } catch (error) {
+      free();
+      throw error;
+    }
+  }
+
+  /** A burst of input in front. */
   async busy<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
@@ -145,41 +175,42 @@ export class ForegroundGate {
     }
   }
 
+  /** Whether the user is doing something just now. */
+  async isWanted(): Promise<boolean> {
+    return (await this.idleMs()) < this.idleRequiredMs / 3;
+  }
+
+  /** The window the user is in, once they pause. */
+  private async usersFront(signal: AbortSignal): Promise<Front | undefined> {
+    let left = this.maxWaitMs;
+    for (;;) {
+      signal.throwIfAborted();
+      const idle = await this.idleMs();
+      if (idle >= this.idleRequiredMs) {
+        const front = await this.hooks.frontmost();
+        // Asking took a moment: the user may have come back in it.
+        if (!(await this.isWanted())) return front;
+        continue;
+      }
+      if (left <= 0) throw new UserActiveError();
+      const pause = Math.max(50, this.idleRequiredMs - idle);
+      await this.hooks.wait(pause, signal);
+      left -= pause;
+    }
+  }
+
+  private async giveBack(front: Front | undefined, pids: ReadonlySet<number>): Promise<void> {
+    const now = await this.hooks.frontmost().catch(() => undefined);
+    // The driver may have made the user's app active again and left its window behind the agent's.
+    const isBack = front?.pid === now?.pid && front?.windowId === now?.windowId;
+    const isOurs = now?.pid === undefined || pids.has(now.pid);
+    if (front && (isBack || isOurs)) await this.hooks.restore(front).catch(() => undefined);
+  }
+
   private async idleMs(): Promise<number> {
     // From before the answer: the time it takes would make the last input look later than it was, and not from here.
     const asked = this.now();
     const idle = await this.hooks.idleMs();
-    return asked - idle <= this.busyUntil ? Infinity : idle;
-  }
-
-  private async runOne<T>(
-    burst: () => Promise<T>,
-    signal: AbortSignal,
-    pids: ReadonlySet<number>,
-    stays: boolean,
-  ): Promise<T> {
-    let front: Front | undefined;
-    let waitMs = this.maxWaitMs;
-    do {
-      waitMs = await this.quiet(signal, waitMs);
-      front = await this.hooks.frontmost();
-      // Asking took a moment: the user may have come back in it.
-    } while ((await this.idleMs()) < this.idleRequiredMs / 3);
-    return this.hooks.borrow(async () => {
-      let keep = false;
-      try {
-        const result = await this.busy(burst);
-        keep = stays;
-        return result;
-      } finally {
-        const now = await this.hooks.frontmost().catch(() => undefined);
-        // The driver may have made the user's app active again and left its window behind the agent's.
-        const isBack = front?.pid === now?.pid && front?.windowId === now?.windowId;
-        const isOurs = now?.pid === undefined || pids.has(now.pid);
-        if (!keep && front && (isBack || isOurs) && signal.reason !== TAKEN_OVER) {
-          await this.hooks.restore(front).catch(() => undefined);
-        }
-      }
-    });
+    return idle > 0 && asked - idle <= this.busyUntil ? Infinity : idle;
   }
 }

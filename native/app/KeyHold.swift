@@ -8,11 +8,12 @@ import Carbon.HIToolbox
   private static let limit = 5.0
   /// Of a pause while a password field has the keyboard: macOS gives those keys to nobody else, so none could be held back.
   private static let longPause = 30.0
-  /// What an event that it sends itself carries: a key that was held back, or the end of them.
-  private static let (handedOver, last): (Int64, Int64) = (0x5669_7869, 0x5669_7870)
+  private static weak var latest: KeyHold?
 
-  /// How long the user has done nothing, as far as the front may be taken from them.
-  static nonisolated var pause: Double {
+  /// How long the user has done nothing, as far as the front may be taken from them. Keys that wait for them say that they are
+  /// back, also when an agent's own input came after those.
+  static var pause: Double {
+    if latest?.held.isEmpty == false { return 0 }
     let idle = CGEventSource.secondsSinceLastEventType(
       .combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     return IsSecureEventInputEnabled() && idle < longPause ? 0 : idle
@@ -20,10 +21,14 @@ import Carbon.HIToolbox
 
   private var tap: CFMachPort?
   private var held: [CGEvent] = []
-  private var isOver = false
-  /// All of it has arrived. Keys still go through the tap, but none is held back any more.
+  /// None is held back any more, though all of them still go through the tap.
   private var isThrough = false
-  private var passedAt = Date.distantPast
+  private var whenDone: (() -> Void)?
+  private var passedAt = 0.0
+  /// What an event that it sends itself carries: a key that was held back, or the end of them. Its own, as the next hold may
+  /// begin before the last one is gone.
+  private let handedOver = Int64.random(in: 1...Int64.max)
+  private let last = -Int64.random(in: 1...Int64.max)
 
   init() {
     let keys: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
@@ -39,20 +44,28 @@ import Carbon.HIToolbox
       }, userInfo: Unmanaged.passUnretained(self).toOpaque())
     guard let tap else { return }
     CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
-    after(Self.limit) { self.end() }
+    Self.latest = self
+    after(Self.limit) { self.isThrough = true }
   }
 
-  /// Hands over what was held back, and what is typed until that has arrived.
-  func end() {
-    guard tap != nil, !isOver else { return }
-    isOver = true
+  /// Hands over what was held back, and what is typed until that has arrived. If the user's window is not back to take it,
+  /// nobody gets it.
+  func end(isBack: Bool, then done: @escaping () -> Void) {
+    whenDone = done
+    if !isBack { held = [] }
+    if held.isEmpty { return finish() }
     handOver()
-    after(1) { [self] in
-      guard !isThrough else { return }
-      for event in held { event.post(tap: .cgSessionEventTap) }
-      held = []
-      close()
-    }
+    // The end may get lost, for one when a password field has taken the keyboard since.
+    after(1) { self.finish() }
+  }
+
+  private func finish() {
+    guard let whenDone else { return }
+    self.whenDone = nil
+    for event in held { event.post(tap: .cgSessionEventTap) }
+    held = []
+    close()
+    whenDone()
   }
 
   /// In a gap between two keys, as one on its way through the tap could be lost with it, or be overtaken by the next.
@@ -60,10 +73,11 @@ import Carbon.HIToolbox
     isThrough = true
     after(0.05) { [self] in
       guard let tap else { return }
-      if -passedAt.timeIntervalSinceNow < 0.05 { return close() }
+      if ProcessInfo.processInfo.systemUptime - passedAt < 0.05 { return close() }
       CGEvent.tapEnable(tap: tap, enable: false)
       self.tap = nil
-      after(0.5) { CFMachPortInvalidate(tap) }
+      // What is on its way to the callback still arrives, and finds this here.
+      after(0.5) { withExtendedLifetime(self) { CFMachPortInvalidate(tap) } }
     }
   }
 
@@ -78,12 +92,12 @@ import Carbon.HIToolbox
       event.setIntegerValueField(.eventSourceUserData, value: mark)
       event.post(tap: .cgSessionEventTap)
     }
-    for event in held { send(event, Self.handedOver) }
+    for event in held { send(event, handedOver) }
     held = []
     guard let end = CGEvent(source: nil) else { return }
     end.type = .flagsChanged
     end.flags = CGEventSource.flagsState(.combinedSessionState)
-    send(end, Self.last)
+    send(end, last)
   }
 
   private func passes(_ event: CGEvent, _ type: CGEventType) -> Bool {
@@ -92,15 +106,16 @@ import Carbon.HIToolbox
       return true
     }
     let mark = event.getIntegerValueField(.eventSourceUserData)
-    if mark == Self.last {
-      if held.isEmpty { close() } else { handOver() }
+    if mark == last {
+      if held.isEmpty { finish() } else { handOver() }
       return false
     }
-    passedAt = Date()
-    if isThrough || mark == Self.handedOver { return true }
-    // The driver's own keys are for the window in front.
+    passedAt = ProcessInfo.processInfo.systemUptime
+    if isThrough || mark == handedOver { return true }
+    // The driver's own keys are for the window in front. A keyboard has no process.
     let sender = pid_t(event.getIntegerValueField(.eventSourceUnixProcessID))
-    guard sender != driver.processIdentifier, let copy = event.copy() else { return true }
+    let isDrivers = sender != 0 && sender == driver.processIdentifier
+    guard !isDrivers, let copy = event.copy() else { return true }
     held.append(copy)
     return false
   }

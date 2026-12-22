@@ -213,9 +213,9 @@ export class ComputerEngine {
     const windows = [...new Set([start, ...named])];
     desk.take(run, windows, "act", true);
 
-    const outcome = await desk.besideUser(run, windows, () =>
-      this.steps.run(run, start, steps, num(args.delay_ms) ?? 0),
-    );
+    const outcome = await this.steps
+      .run(run, start, steps, num(args.delay_ms) ?? 0)
+      .finally(() => desk.endTurn(run));
     const { failure, foreground, used } = outcome;
     desk.audit(run, start, {
       type: "act",
@@ -402,6 +402,7 @@ const CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "invalid",
   "no_visible_change",
   "stale_observation",
+  "user_active",
 ]);
 const codeOf = (code: string) => (CODES.has(code) ? (code as ErrorCode) : "driver_error");
 

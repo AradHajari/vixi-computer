@@ -16,8 +16,8 @@ export interface Hold {
 /** What the native app does for as long as it is held to it. Each resolves once it does. */
 export interface Holds {
   keepBack(app: GuardedApp): Promise<Hold>;
-  /** Lets any app have the front, and keeps what the user types meanwhile for their own window. */
-  letForward(): Promise<Hold>;
+  /** Lets any app have the front. With `holdsKeys` what the user types meanwhile goes to their own window afterwards. */
+  letForward(holdsKeys: boolean): Promise<Hold>;
 }
 
 interface Kept {
@@ -52,16 +52,6 @@ export class FrontGuard {
       }, HOLD_MS);
       kept.timer.unref();
     };
-  }
-
-  /** Runs something that puts one of these apps in front on purpose. */
-  async lift<T>(work: () => Promise<T>): Promise<T> {
-    const lift = await this.holds.letForward();
-    try {
-      return await work();
-    } finally {
-      await lift.end();
-    }
   }
 
   private async start(kept: Kept): Promise<void> {

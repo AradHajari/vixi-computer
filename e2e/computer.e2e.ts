@@ -2,6 +2,7 @@
 // (fixtures/canvas.swift) and in Calculator, while the user's front app and pointer must not notice.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
@@ -162,6 +163,30 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     });
     expect(got).toEqual(["key 0 a", "key 11 b"]);
     expect(front()).toBe(before);
+  });
+
+  it("gives the keyboard back to the window the user is in, after a step in another one of the app", async () => {
+    const { text } = await agent.call("computer_list", { app: APP });
+    const [canvasId, sceneId] = ["Canvas", "Scene"].map((title) =>
+      Number(new RegExp(`(\\d+) .* "${title}"`).exec(text)![1]),
+    );
+    await agent.call("computer_app", { app: APP, window_id: canvasId, action: "focus" });
+    const got = await during(async () => {
+      const steps = [
+        { window_id: canvasId, tool: "click", name: "Title" },
+        { window_id: sceneId, tool: "press", key: "a" },
+      ];
+      expect(await agent.call("computer_act", { steps })).toMatchObject({ status: "ok" });
+    });
+    expect(got).toEqual(["key 0 a"]);
+    const { here } = await new Promise<{ here: boolean }>((resolve) => {
+      const socket = NodeNet.connect(NodePath.join(HOME, "app.sock"));
+      socket.once("data", (line) => resolve(JSON.parse(String(line))));
+      socket.write(`${JSON.stringify({ focus: { pid: canvas.pid, windowId: canvasId } })}\n`);
+    });
+    expect(here).toBe(true);
+    run("open", "-a", "Finder");
+    await vi.waitFor(() => expect(events().at(-1)).toBe("front Finder"), 3000);
   });
 
   it("sends an app back that puts itself in front", async () => {

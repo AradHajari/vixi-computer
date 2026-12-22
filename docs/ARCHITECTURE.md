@@ -94,12 +94,14 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
   key window, whichever window it was meant for. So before a step types in another window of the same app, Vixi tells the app
   that it has stopped being active, waits until it says so itself, and makes the other window the key one. The app takes itself
   for active until the agent is done with it, and you see none of it. If the app is the one you are typing in, your keys would
-  move along, so Vixi waits for a pause of 1.5 seconds first.
+  move along. So Vixi waits for a pause of 1.5 seconds first, and as soon as you go on it finishes the step it is at, gives your
+  window the keyboard back, and does the next one in your next pause.
 - **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
   forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. If you
-  don't pause within 20 seconds the agent gets `user_active` and nothing has happened.
+  don't pause within 20 seconds the agent gets `user_active`, and hears how many of its steps ran.
 - **What you type in that moment is still yours** ([`KeyHold.swift`](../native/app/KeyHold.swift)). Vixi holds the keys back
   while the agent's window is in front, which is under a second, and sends them on in the same order when yours is there again.
+  They go to your window or nowhere. After 5 seconds it holds back no more, so that nothing can leave you without a keyboard.
   It keeps them in memory only and doesn't look at them. macOS shows nobody the keys for a password field, so while you are in
   one Vixi takes the front only after 30 seconds without input.
 - **Your input is told apart from the agent's.** What is posted to a process does not count as yours, and what a step does in
@@ -130,9 +132,10 @@ tell it when the pointer enters a part of its window, rather than reading the ev
 background.
 
 LibreOffice takes a click on a point of a sheet only in front. But it says which cell is at that point, and a cell can be
-reached by its address, so that is what Vixi does with such a click. A chart that is being edited there keeps the keyboard, and only a click beside it ends that, which would need the
-front. So before Vixi goes to a cell it presses F6 until the address box has the keyboard, enters an address there, which takes
-the keyboard to the sheet, and closes the chart with Escape.
+reached by its address, so that is what Vixi does with such a click, unless a formula is open that the click is for. A chart
+that is being edited there keeps the keyboard, and only a click beside it ends that, which would need the front. So before Vixi
+goes to a cell it presses F6 until the address box has the keyboard, enters an address there, which takes the keyboard to the
+sheet, and closes the chart with Escape.
 
 After the strokes Vixi compares the window with a picture from before. If nothing changed, the step fails with
 `no_visible_change` instead of letting the agent believe it drew something.

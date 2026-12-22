@@ -15,6 +15,7 @@ import {
   leaseKey,
   type ForegroundHooks,
   type Front,
+  type Turn,
 } from "./leases.ts";
 import { noOverlay, type CursorMessage, type Overlay, type WindowPoint } from "./overlay.ts";
 import type { Pen } from "./pen.ts";
@@ -39,8 +40,6 @@ export type Args = Readonly<Record<string, unknown>>;
 
 /** The driver session of Vixi's own calls: listings, the live view, bringing a window forward. */
 export const SYSTEM = "vixi";
-/** Nobody at the keyboard for this long: a window the user has to act on may come to the front by itself. */
-export const AWAY_MS = 3000;
 
 export const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 export const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -68,8 +67,8 @@ export interface Run {
   readonly held: Set<number>;
   /** The apps the user or the settings let it into, asked once for the whole call. */
   readonly admitted: Set<string>;
-  /** The apps it has brought to the front, while it has the foreground gate. */
-  gated?: Set<number>;
+  /** The front, while it has that for more than one step. */
+  turn?: Turn;
   /** The apps it keeps behind the user's, once they are. */
   readonly kept: Map<string, Promise<() => void>>;
 }
@@ -164,7 +163,7 @@ export class Desk {
         return this.windows.front;
       },
       restore: async (front) => void (await this.system("bring_to_front", windowArgs(front))),
-      borrow: (work) => this.guard?.lift(work) ?? work(),
+      letForward: async (holdsKeys) => options.holds?.letForward(holdsKeys),
       ...options.foreground,
     };
     this.gate = new ForegroundGate(this.hooks);
@@ -339,37 +338,35 @@ export class Desk {
     burst: () => Promise<T>,
     options: { stays?: boolean } = {},
   ): Promise<T> {
-    if (run.gated) {
-      // The user may have come back since the gate opened.
-      await this.gate.quiet(run.signal);
-      if (pid !== undefined) run.gated.add(pid);
-      return this.gate.busy(burst);
-    }
-    const pids = new Set(pid === undefined ? [] : [pid]);
-    const gated = async () => {
-      run.gated = pids;
-      try {
-        return await burst();
-      } finally {
-        delete run.gated;
-      }
-    };
-    return this.gate.run(gated, run.signal, pids, options);
+    await this.yieldFront(run);
+    if (!run.turn) return this.gate.run(burst, run.signal, pid === undefined ? [] : [pid], options);
+    if (pid !== undefined) run.turn.pids.add(pid);
+    return this.gate.busy(burst);
   }
 
   /**
    * Input to another window of the very app the user is typing in would move their keys there too: macOS has one key window
-   * per app. So that waits for a pause and gives the window back, like anything else that takes the foreground.
+   * per app. So that waits for a pause and takes the front, and gives it back as soon as the user does something.
    */
-  async besideUser<T>(
-    run: Run,
-    windows: ReadonlyArray<AppWindow>,
-    work: () => Promise<T>,
-  ): Promise<T> {
-    const { front } = this.windows;
-    const beside = windows.find((w) => front?.pid === w.pid && front.windowId !== w.windowId);
-    const here = beside && (await this.hooks.idleMs()) < AWAY_MS;
-    return here ? this.inForeground(run, beside, work) : work();
+  async takeIfBeside(run: Run, { pid, windowId }: AppWindow): Promise<void> {
+    if (this.platform !== "darwin") return;
+    await this.yieldFront(run);
+    if (!run.turn) {
+      const front = await this.hooks.frontmost();
+      if (front?.pid !== pid || front.windowId === windowId) return;
+      run.turn = await this.gate.take(run.signal, []);
+    }
+    run.turn.pids.add(pid);
+  }
+
+  async endTurn(run: Run): Promise<void> {
+    const { turn } = run;
+    delete run.turn;
+    await turn?.end();
+  }
+
+  private async yieldFront(run: Run): Promise<void> {
+    if (run.turn && (await this.gate.isWanted())) await this.endTurn(run);
   }
 
   bringForward(windowId: number): void {

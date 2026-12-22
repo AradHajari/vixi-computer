@@ -20,6 +20,10 @@ export interface Focus {
   readonly password?: boolean;
   /** Whether it is in that window, and not in another one of the app. */
   readonly here?: boolean;
+  /** Whether nothing in the app has it, as in a new LibreOffice document. */
+  readonly nowhere?: boolean;
+  /** Whether it is in a cell of a spreadsheet, and not in the text of one. */
+  readonly cell?: boolean;
   /** Whether it is in an Open or Save dialog of macOS. */
   readonly fileDialog?: boolean;
   /** Where typed text goes, in the window's own points: its centre, or the insertion point in a text area. */
@@ -39,9 +43,11 @@ type Answer = {
   readonly ok?: boolean;
   readonly password?: boolean;
   readonly here?: boolean;
+  readonly nowhere?: boolean;
+  /** Whether the keyboard is in one, or the address of the one that was asked for. */
+  readonly cell?: boolean | string;
   readonly fileDialog?: boolean;
   readonly frame?: readonly [x: number, y: number, width: number, height: number];
-  readonly cell?: string;
   readonly idleMs?: number;
   readonly pid?: number;
   readonly windowId?: number;
@@ -83,12 +89,14 @@ export class AppClient implements Pen, Holds, Dock {
 
   focus(window: { pid: number; windowId: number }): Promise<Focus> {
     return this.ask({ focus: window }, { silenceMs: ANSWER_MS }, (answer) => {
-      const { password, here, fileDialog, frame } = answer;
+      const { password, here, nowhere, cell, fileDialog, frame } = answer;
       const [x, y, width, height] = frame ?? [];
       return {
         value: {
           ...(password === undefined ? {} : { password }),
           ...(here ? { here } : {}),
+          ...(nowhere ? { nowhere } : {}),
+          ...(cell === true ? { cell } : {}),
           ...(fileDialog ? { fileDialog } : {}),
           ...(frame ? { at: { x: x! + width! / 2, y: y! + height! / 2 } } : {}),
         },
@@ -103,9 +111,8 @@ export class AppClient implements Pen, Holds, Dock {
   ): Promise<string | undefined> {
     const { pid, windowId } = window;
     const request = { cell: { pid, windowId, at: [x, y] } };
-    return this.ask(request, { silenceMs: ANSWER_MS }, ({ cell }) => ({ value: cell })).catch(
-      () => undefined,
-    );
+    const read = ({ cell }: Answer) => ({ value: typeof cell === "string" ? cell : undefined });
+    return this.ask(request, { silenceMs: ANSWER_MS }, read).catch(() => undefined);
   }
 
   /** The window the user is in, and how long ago they last did something. */
@@ -139,8 +146,8 @@ export class AppClient implements Pen, Holds, Dock {
     return this.hold({ keepBack: { id: appId, pid } });
   }
 
-  letForward(): Promise<Hold> {
-    return this.hold({ letForward: true });
+  letForward(holdsKeys: boolean): Promise<Hold> {
+    return this.hold({ letForward: { holdsKeys } });
   }
 
   /** Lasts as long as its connection. Without an answer the native app does not do it, and nothing else is different. */

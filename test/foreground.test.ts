@@ -169,8 +169,8 @@ describe("an app that an agent works in", () => {
             holds.push(hold);
             return hold;
           },
-          letForward: async () => {
-            made.log.push("let forward");
+          letForward: async (holdsKeys) => {
+            made.log.push(`let forward${holdsKeys ? " and hold keys" : ""}`);
             return { isOver: false, end: async () => void made.log.push("keep behind") };
           },
         },
@@ -214,9 +214,13 @@ describe("an app that an agent works in", () => {
     });
     await call("computer_act", save);
     expect(happened()).toEqual([
-      ...[KEPT, "run_steps", "let forward", "run_steps"],
+      ...[KEPT, "run_steps", "let forward and hold keys", "run_steps"],
       ...["keys for the user's window are still held", "keep behind"],
     ]);
+    // Where the front stays with the agent's window, what the user types is for that.
+    log.length = 0;
+    await call("computer_app", { app: "Notes", action: "focus" });
+    expect(happened()).toEqual(["let forward", "keep behind"]);
   });
 
   it("is kept back again when the native app was started again", async () => {
@@ -281,6 +285,45 @@ describe("another window of the app the user is in", () => {
     });
     expect((await call("computer_act", downloads)).status).toBe("ok");
     expect(at.restored).toEqual([safari]);
+  });
+
+  it("is left as soon as the user is back, and the rest waits for their next pause", async () => {
+    const steps = [click("Save"), { tool: "wait", ms: 1 }, click("Save"), click("Save")];
+    const act = async (stays: boolean) => {
+      const made = user(safari, 2000, {
+        tools: {
+          run_steps: () => {
+            made.at.front = { pid: 500, windowId: 52 };
+            // During the second click.
+            if (made.of("run_steps").length === 2) made.at.idle = 100;
+            return answer({ steps: [] });
+          },
+        },
+        engine: {
+          foreground: {
+            wait: async (ms) => {
+              made.log.push(`wait with ${made.at.front.windowId} in front`);
+              if (!stays) made.at.idle += ms;
+            },
+          },
+        },
+      });
+      return { ...made, outcome: await made.call("computer_act", { ...downloads, steps }) };
+    };
+    const paused = await act(false);
+    expect(paused.outcome.status).toBe("ok");
+    // Before the wait, when the user is back, and at the end.
+    expect(paused.at.restored).toEqual([safari, safari, safari]);
+    expect(paused.log).toContain("wait with 51 in front");
+    expect(paused.log).not.toContain("wait with 52 in front");
+    // One who goes on typing keeps the front, and the agent hears how far it got.
+    const typing = await act(true);
+    expect(typing.outcome).toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/^step 3 \(click\) failed, 3 before it ran/),
+    });
+    expect(typing.at.front).toEqual(safari);
+    expect(typing.of("run_steps")).toHaveLength(2);
   });
 
   it("is like any other window when nobody is there, or when it is the user's own", async () => {
