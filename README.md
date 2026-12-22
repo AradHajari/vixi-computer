@@ -23,6 +23,39 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
 - **Careful by default.** Password managers are off limits, password fields can't be typed into, and terminals, System
   Settings, mail and the clipboard always ask ([SECURITY.md](SECURITY.md)).
 
+## Benchmark
+
+The same four tasks with three tools: a spreadsheet, a PDF and a photo, menus and dialogs, a brush on a canvas. All three tools
+finish them, and all three may take the front window. The difference is what it costs, and whether you can go on working meanwhile.
+
+|                                                           | Vixi Computer Use | cua-driver | Peekaboo |
+| --------------------------------------------------------- | ----------------: | ---------: | -------: |
+| Tasks finished, of 12                                     |            **12** |     **12** |   **12** |
+| Seconds for a task                                        |          **66 s** |      112 s |    169 s |
+| Calls the model has to make                               |           **9.5** |         18 |       36 |
+| Tokens the model reads and writes                         |          **238k** |       891k |    1922k |
+| API cost of a task                                        |         **$0.13** |      $0.25 |    $0.42 |
+| Tasks in which another window came to the front, of 12    |             **6** |         12 |       12 |
+| Time your window was not in front, all tasks              |          **23 s** |     1134 s |   1909 s |
+| Tasks finished while somebody types without a pause, of 3 |                 0 |      **3** |    **3** |
+| What they type that never arrives                         |          **0.3%** |        53% |      78% |
+
+<details>
+<summary>Every task, and cua-driver with its full tool list</summary>
+
+| Seconds, median (range); calls                         |                Vixi 2.0.0 |         cua-driver 0.83.0 | cua-driver 0.83.0, full tool list |           Peekaboo 4.10.0 |
+| ------------------------------------------------------ | ------------------------: | ------------------------: | --------------------------------: | ------------------------: |
+| Spreadsheet: add a formula column, sort, save          |    80 (74–87); 11 (11–12) |  101 (99–171); 17 (15–23) |         174 (159–292); 37 (31–39) | 177 (168–197); 36 (36–42) |
+| Two sources: read a PDF and a photo, write a text file |       49 (45–58); 8 (6–8) |    60 (55–63); 11 (11–11) |             59 (45–63); 11 (9–11) |    70 (65–75); 16 (15–17) |
+| Menus and dialogs: rotate a picture and export it      |       45 (37–46); 6 (5–6) |  122 (91–176); 19 (17–23) |          141 (94–199); 28 (21–36) |  125 (98–170); 35 (31–38) |
+| Canvas: trace two outlines with a brush                | 244 (202–318); 13 (13–21) | 359 (207–415); 30 (21–40) |         489 (269–575); 56 (32–92) | 461 (428–600); 88 (66–89) |
+
+</details>
+
+Medians of 12 tasks done by Gemini Helium on a MacBook Pro, each in a fresh copy of macOS, at the list prices of December 22, 2026. cua-driver is shown with its default tools. With its full list it was slower and dearer, but only 21% of the typing got lost.
+When somebody types without ever pausing, Vixi waits instead of taking the keyboard, so it did not finish those three tasks. See
+[the tasks and how they are graded](bench/tasks.mjs) and [the method and its limits](docs/COMPARISON.md).
+
 ## See it work
 
 Three recordings of agents using Vixi Computer Use on their own, while somebody types in TextEdit. The full videos are at
