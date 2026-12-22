@@ -73,6 +73,30 @@ describe("the outline", () => {
     ]);
   });
 
+  it("does not call text new that was there, when other text came or went", () => {
+    const [before, after] = [
+      ["One", "Two"],
+      ["One", "New", "Two"],
+    ].map((texts) =>
+      outline(
+        [],
+        texts.map((value) => saying(value)),
+      ),
+    ) as [Outline, Outline];
+    expect(writeChanges(before, after, pairsOf(before, after), plain)).toBe('+ text "New"');
+  });
+
+  it("writes changed cells by their rows as well", () => {
+    const sheet = (values: string[]) =>
+      outline(
+        ["A1", "B1", "A2", "B2"].map((name, i) => usable("AXCell", name, { value: values[i] })),
+      );
+    const [before, after] = [sheet(["a", "b", "", "d"]), sheet(["1", "2", "3", "d"])];
+    expect(writeChanges(before, after, pairsOf(before, after), plain)).toBe(
+      '~ A1 "1" | B1 "2"\n~ A2 "3"',
+    );
+  });
+
   it("writes the choices of a combo box as part of it", () => {
     const box = usable("AXComboBox", "Blend");
     const choices = ["Normal", "Burn"].map((label) =>

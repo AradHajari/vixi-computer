@@ -37,7 +37,7 @@ where they are.
 
 | Path             | What                                                                    |
 | ---------------- | ----------------------------------------------------------------------- |
-| `src/`           | MCP server, daemon, engine, policy, approvals, redaction, driver client |
+| `src/`           | MCP server, daemon, engine, outlines, policy, approvals, driver client  |
 | `native/overlay` | what is drawn on the agent's windows                                    |
 | `native/app`     | the app that holds the macOS permissions, and its pen                   |
 | `test/`          | unit tests                                                              |

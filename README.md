@@ -3,7 +3,7 @@
 Let coding agents work in **the apps on your Mac**, in windows you are not using, while you keep typing in yours.
 
 Vixi Computer Use is a local [MCP](https://modelcontextprotocol.io) server with a native overlay. Any MCP client (Claude
-Code, Codex, Cursor, VS Code, Gemini CLI and others) gets 8 `computer_*` tools to read windows, click, type, use menus and
+Code, Codex, Cursor, VS Code, Gemini CLI and others) gets 7 `computer_*` tools to read windows, click, type, use menus and
 draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input. It is the desktop counterpart of
 [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome), part of [Vixi](https://tavix.dev), and works on its own.
 
@@ -16,8 +16,9 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
 - **Stops when told.** **Take over** and **Stop** are on the window itself. For a password or a payment the agent hands you
   the window and waits.
 - **Draws like a hand.** One press, the whole curve, one release, so a painting app gets a stroke and not a row of dashes.
-- **Costs few tokens.** The tool list is 1,570 tokens. A window is read as a short outline with a handle for each control and a
-  compact picture, and up to 25 steps fit in one call.
+- **Reads little, and once.** A window is a short outline in which every control has a ref that stays the same. After steps the
+  agent gets only what changed. The whole tool list is 1,320 tokens.
+- **Works across windows.** One call takes up to 50 steps, in several apps if need be, and goes on in the dialogs they open.
 - **Careful by default.** Password managers are off limits, password fields can't be typed into, and terminals, System
   Settings, mail and the clipboard always ask ([SECURITY.md](SECURITY.md)).
 
@@ -86,16 +87,32 @@ follow your Mac's language, in 23 languages.
 
 ## Tools
 
-| Tool                 | What it does                                                                                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `computer_list`      | List the running apps and their windows                                                                                                                                                         |
-| `computer_observe`   | Read one window: an outline with a handle for each control, and a picture. The whole window, matching rows, or only what changed                                                                |
-| `computer_act`       | Run up to 25 steps in one call: click, double-click, right-click, type, set a value, press keys, scroll, drag, use a menu. It can read the result, or the dialog that opened, before it answers |
-| `computer_draw`      | Draw up to 50 strokes along points or smooth curves                                                                                                                                             |
-| `computer_app`       | Open an app in the background, bring one to the front, quit it                                                                                                                                  |
-| `computer_clipboard` | Read or write the clipboard, with your approval                                                                                                                                                 |
-| `computer_handoff`   | Give the window to you for a password, a code or a payment, and wait until you are done                                                                                                         |
-| `computer_session`   | Show what the agent holds, let go of it, or stop                                                                                                                                                |
+| Tool                 | What it does                                                                                                                                                                                       |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `computer_list`      | List the open windows                                                                                                                                                                              |
+| `computer_observe`   | Read one or several windows: an outline with a ref for each control, and a picture if asked for. All of it, matching lines, or only what changed                                                   |
+| `computer_act`       | Run up to 50 steps in one call, in one or several windows, and return what changed. Steps are click, double-click, right-click, type, press, set a value, menu, scroll, drag, hover, draw and wait |
+| `computer_app`       | Open an app in the background and read it, bring a window to the front, quit an app                                                                                                                |
+| `computer_clipboard` | Read or write the clipboard, with your approval                                                                                                                                                    |
+| `computer_handoff`   | Give the window to you for a password, a code or a payment, and wait until you are done                                                                                                            |
+| `computer_session`   | Show what the agent holds, let go of it, or stop                                                                                                                                                   |
+
+This is a window as an agent reads it, and what it gets back after typing into it:
+
+```
+window 165 "Q3 profit.ods" (LibreOffice)
+A1 "Product" | B1 "Price" | C1 "July"
+A2 "Sourdough" | B2 "4.50" | C2 "412"
+combobox e20 "Name Box" = "A1"
+button e31 "Save", e32 "Undo", e33 "Chart"
+menus: File, Edit, View, Insert, Format, Sheet, Data
+
+computer_act { window_id: 165, steps: [{ tool: "type", ref: "D2", text: "=B2*C2\n" }] }
+
+window 165 "Q3 profit.ods" (LibreOffice), changes:
+~ D2 "1854"
+~ combobox e20 "Name Box" = "D3"
+```
 
 Every tool has a strict JSON schema and MCP annotations, so clients can tell reading from acting.
 
@@ -107,7 +124,7 @@ Every tool has a strict JSON schema and MCP annotations, so clients can tell rea
                   session             user     └─▶ overlay: outline, cursor, bar
 ```
 
-The agent names a control by its handle. The overlay glides the cursor to it and says how long that takes, and the step is
+The agent names a control by its ref. The overlay glides the cursor to it and says how long that takes, and the step is
 delivered to that one window as the cursor lands.
 
 - **[Architecture](docs/ARCHITECTURE.md)**: the design and its reasons. One call from start to end, how cursor and action stay

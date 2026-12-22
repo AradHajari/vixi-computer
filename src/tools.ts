@@ -43,6 +43,9 @@ export interface Step {
   readonly args: Readonly<Record<string, unknown>>;
 }
 
+/** Some cells of a sheet, as in "B2:D9". */
+const RANGE = /^([A-Z]{1,3})(\d{1,7}):([A-Z]{1,3})(\d{1,7})$/;
+const MAX_RANGE = 200;
 const MAX_STEPS = 50;
 const MAX_WINDOWS = 6;
 const MAX_STROKES = 50;
@@ -132,7 +135,7 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
     name: "computer_act",
     description: `Runs 1 to ${MAX_STEPS} steps in the background, without the user's mouse or keyboard focus, and returns what changed in each window: no need to observe afterwards. Put everything you already know how to do into one call. It stops at the first step that fails.
 Steps, all flat like {"tool":"click","ref":"e12"}:
-click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers
+click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers; "B2:D9" as a ref of click selects these cells
 type: text, ref; a tab or line break in it goes to the next cell or line, so one step fills a table
 press: key ("cmd+s", "return"), times
 set_value: ref, value; replaces and confirms a field's text, moves a slider, picks from a pop-up
@@ -207,6 +210,7 @@ const unknownKey = (args: object, known: ReadonlyArray<string>) =>
   Object.keys(args).find((key) => !known.includes(key));
 const isOneOf = (v: unknown, options: ReadonlyArray<string>) =>
   options.includes(v as string) ? undefined : options.join(", ");
+const isUpTo = (v: number, most: number) => v >= 0 && v <= most;
 const isId = (v: unknown) => Number.isInteger(v) && Number(v) >= 0;
 
 function range(args: Readonly<Record<string, unknown>>, key: string, min: number, max: number) {
@@ -226,6 +230,21 @@ export const stepsOf = (raw: unknown): Step[] =>
     tool: tool as StepTool,
     args: { ...(isObject(args) ? args : {}), ...flat },
   }));
+
+const columnOf = (letters: string) =>
+  [...letters].reduce((column, letter) => column * 26 + letter.charCodeAt(0) - 64, 0);
+
+/** The first cell of a range, and how far it goes to the right and down. */
+export function rangeOf(ref: unknown) {
+  const match = RANGE.exec(String(ref));
+  if (!match) return undefined;
+  const [, left = "", top, right = "", bottom] = match;
+  return {
+    first: `${left}${top}`,
+    right: columnOf(right) - columnOf(left),
+    down: Number(bottom) - Number(top),
+  };
+}
 
 const pointOf = (p: unknown): WindowPoint | undefined => {
   const [x, y] = Array.isArray(p) ? p : isObject(p) ? [p.x, p.y] : [];
@@ -266,6 +285,11 @@ function checkStep({ tool, args }: Step): string | undefined {
   const given = pixels.filter((key) => args[key] !== undefined);
   if (!given.every((key) => isNumber(args[key]) && args[key] >= 0)) {
     return `${given.join(", ")} must be pixels of the last screenshot`;
+  }
+  const cells = rangeOf(args.ref);
+  if (cells && tool !== "click") return `${tool} takes one cell: click the range, then go on`;
+  if (cells && !(isUpTo(cells.right, MAX_RANGE) && isUpTo(cells.down, MAX_RANGE))) {
+    return `a range goes to the right and down, by at most ${MAX_RANGE} cells`;
   }
   const whole = given.length === pixels.length;
   const isNamed = NAMED.some((key) => isText(args[key]));

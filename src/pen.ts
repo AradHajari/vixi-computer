@@ -1,4 +1,4 @@
-// computer_draw's pen: the path of a stroke, and the client of "Vixi Computer Use.app" (native/app), whose pen draws a whole
+// The pen of a draw step: the path of a stroke, and the client of "Vixi Computer Use.app" (native/app), whose pen draws a whole
 // stroke as one press, a move for every point and one release, in the target window only.
 import * as NodeNet from "node:net";
 

@@ -25,9 +25,10 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   picks a menu item, Vixi asks macOS what has the keyboard. If it is a password field, the agent gets a `handoff` answer and
   nothing is sent, however the keyboard got there: a click, a Tab, or the page itself. If the app doesn't say, or on Linux and
   Windows, nothing is typed in a window with a password field unless the agent names another field.
-- **A step can't leave its window.** The agent chooses among 11 step tools with a fixed list of arguments each
-  ([`src/tools.ts`](src/tools.ts)). Anything else, such as another window or process, the front, or a file to write to, is
-  refused. What else the driver can do, such as running scripts, has no tool at all.
+- **A step can't leave the windows that were checked.** One call may work in several windows. Each of them, and each dialog
+  that opens on the way, passes the same checks as the first. The agent chooses among 12 step tools with a fixed list of
+  arguments each ([`src/tools.ts`](src/tools.ts)). Anything else, such as another process, the front, or a file to write to,
+  is refused. What else the driver can do, such as running scripts, has no tool at all.
 - **You can always stop it.** Stop and Take over on the window end the call at once and lift the pen. After Stop, further calls
   on that window are refused for two minutes, or until you dismiss it. After Take over, until you hand the window back, or for
   15 minutes. Quitting the app counts as a call on its windows. Cancelling in your MCP client ends the whole session's work.
@@ -38,8 +39,9 @@ An agent can be wrong, or be talked into something by text it reads on the scree
 
 - Text from windows and from the clipboard goes through [`src/redact.ts`](src/redact.ts), which removes private keys, bearer
   and basic tokens, JWTs, common API keys and secret URL parameters.
-- It is wrapped in `<screen_text untrusted="true">`, and a closing tag inside it is escaped, so that text on the screen can't
-  pass for the tool's own words.
+- It is wrapped in `<screen_text untrusted="true">`, and a closing tag inside it is escaped. Every text from a window is
+  quoted, with its line breaks written as `\n`, so that text on the screen can't pass for the tool's own words or for
+  another button.
 - The daemon starts with a short list of environment variables. The agent's API keys are not among them.
 
 ### 3. Other programs and web pages on your computer

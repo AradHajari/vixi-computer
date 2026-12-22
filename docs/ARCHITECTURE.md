@@ -36,22 +36,25 @@ On Linux and Windows the daemon talks to cua-driver directly, and there is no ov
 
 ## 2. One call, start to end
 
-`computer_act { app: "LibreOffice", steps: [click "Bold", type "Total"], look_after: true }`
+`computer_act { steps: [{ tool: "type", ref: "B2", text: "4.50\n5.20", window_id: 41 }, { tool: "click", ref: "e12" }] }`
 
-1. **Arguments** ([`tools.ts`](../src/tools.ts)). Unknown fields, unknown step tools, more than 25 steps: refused before
+1. **Arguments** ([`tools.ts`](../src/tools.ts)). Unknown fields, unknown step tools, more than 50 steps: refused before
    anything runs.
 2. **Window** ([`windows.ts`](../src/windows.ts)). The app's main window is the one an agent means when it names only the app:
    shown, titled, largest. Helper windows that an app never shows are left out.
 3. **Permission** ([`policy.ts`](../src/policy.ts), [`consent.ts`](../src/consent.ts), [`leases.ts`](../src/leases.ts)).
-   Password managers and system prompts are never touched. Protected apps ask you every time. Then the call takes the window's
-   lease, so no other agent writes to the same window.
-4. **What the steps refer to** ([`windowMemory.ts`](../src/windowMemory.ts)). A handle or a pixel is good only for the last
-   read of this window. An older one is refused instead of clicking whatever is there now.
-5. **Cursor, then step, one after the other** ([`engine.ts`](../src/engine.ts), [`pointer.ts`](../src/pointer.ts)). For each
+   Password managers and system prompts are never touched. Protected apps ask you every time. Then the call takes the lease of
+   every window it names, so no other agent writes to them.
+4. **What the steps refer to** ([`windowMemory.ts`](../src/windowMemory.ts)). A ref belongs to one thing in one window for as
+   long as it is there. A pixel belongs to the last picture, and is refused once the window has another size.
+5. **Cursor, then step, one after the other** ([`steps.ts`](../src/steps.ts), [`pointer.ts`](../src/pointer.ts)). For each
    step the overlay is told the target and answers how long its glide takes. When the cursor arrives, Vixi makes sure that no
    text goes to a password field ([`passwords.ts`](../src/passwords.ts)), and sends the step. See section 3.
-6. **What came of it.** Windows that the steps opened are reported by id and title, and `look_after` reads the dialog rather
-   than the window it covers. Text from the screen is redacted, marked as untrusted, and returned with a compact screenshot.
+6. **Which window is next.** A step that names no window goes where the one before it was. When a click, a key or a menu opens
+   a dialog, the next step goes there, after the same checks, and when the dialog closes, back to the window beneath.
+7. **What came of it** ([`reader.ts`](../src/reader.ts)). The answer has what changed in each window, and all of a dialog
+   that opened. Text from the screen is redacted and marked as untrusted. After a step that failed the answer has it too, so
+   the agent can go on without another look.
 
 Stop, Take over, or the client cancelling ends the call wherever it is, and lifts the pen if it is down.
 
@@ -89,21 +92,31 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
 
 ## 5. The pen
 
-cua-driver drags in straight lines, so a curve would be many short strokes with visible joints. `computer_draw` sends the
+cua-driver drags in straight lines, so a curve would be many short strokes with visible joints. A `draw` step sends the
 whole path to the app's pen instead: one press, a move for every point at up to 120 a second, one release. Points in between
 come from a Catmull-Rom spline when `smooth` is on. The pen reports its position as it moves, and the cursor follows it.
 
-After a stroke Vixi compares the window with a picture from before. If nothing changed, the call fails with
+After the strokes Vixi compares the window with a picture from before. If nothing changed, the step fails with
 `no_visible_change` instead of letting the agent believe it drew something.
 
 ## 6. Small reads
 
-Most of what computer use costs is the model reading the screen again and again.
+Most of what computer use costs is the model reading the screen again and again, and taking a turn to do so.
 
-- One tool list of 8 tools rather than the driver's 60 and more.
-- A read is an outline of the window's controls with a 1280-pixel JPEG. `query` narrows it to matching controls, `since:
-"latest"` returns what changed, `screenshot: false` leaves the picture out.
-- `computer_act` takes up to 25 steps, and `look_after` returns the result in the same call.
+- **An outline of Vixi's own** ([`outline.ts`](../src/outline.ts)). The driver's list of a window has a line for every
+  scroll bar, split view and empty cell. Vixi drops what is of no use, puts things of one kind on one line, writes a sheet by
+  its rows and leaves out the empty cells. That makes it a fifth to a tenth as long.
+- **Refs that last.** Each read is matched with the one before, so a button stays `e12` until it is gone, and an agent can
+  plan several calls from one look. The driver's own numbers change with every read.
+- **Changes instead of reads.** Every `computer_act` answers with what is new (`+`), different (`~`) and gone (`-`) since the
+  agent last knew the window. There is hardly ever a reason to observe after acting.
+- **Pictures only where they help.** A picture costs as much as a thousand words. It comes when it is asked for, or when the
+  window has nothing to read, as with apps that draw everything themselves.
+- **Fifty steps, several windows, one call.**
+
+An app that replaces its own process while it starts, as LibreOffice does the first time, leaves macOS with a dead
+accessibility connection to it for as long as the asking process lives. The window then looks empty. The reader recognises the
+error behind that and starts this agent's driver process again; refs outlast it.
 
 ## 7. macOS permissions stay granted
 
@@ -126,7 +139,9 @@ streamed.
 | For                                           | Read                                                                                                              |
 | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | Tools, their descriptions and argument checks | [`src/tools.ts`](../src/tools.ts)                                                                                 |
-| A call from start to end                      | [`src/engine.ts`](../src/engine.ts)                                                                               |
+| A call from start to end                      | [`src/engine.ts`](../src/engine.ts), [`src/steps.ts`](../src/steps.ts)                                            |
+| What an agent reads of a window               | [`src/outline.ts`](../src/outline.ts), [`src/reader.ts`](../src/reader.ts)                                        |
+| Permission, leases, the driver                | [`src/desk.ts`](../src/desk.ts)                                                                                   |
 | Which apps are blocked or protected           | [`src/policy.ts`](../src/policy.ts)                                                                               |
 | Approvals and the audit log                   | [`src/consent.ts`](../src/consent.ts), [`src/consentPage.ts`](../src/consentPage.ts)                              |
 | Who has a window: agent, or you               | [`src/control.ts`](../src/control.ts), [`src/leases.ts`](../src/leases.ts)                                        |

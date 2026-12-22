@@ -45,7 +45,7 @@ export function tidy(message: string): string {
     .replaceAll("element_token", "ref")
     .trim();
   return (/\.\.\.$/.test(text) ? text.replace(/(?<=[.:]) [^.:]*\.\.\.$/, "") : text).replace(
-    /\.+$/,
+    /[.:]+$/,
     "",
   );
 }
@@ -57,6 +57,12 @@ export const NOT_THERE = "not_there";
 export const notSent = ({ code, message }: Failure): boolean =>
   code === NOT_THERE ||
   /\bwindow_not_found\b|is not a live window|focused window is Some\(/.test(message);
+
+/** Whether an app kept what a field had, though it said that it would take another text. */
+export const isIgnored = ({ message }: Failure): boolean => /set_value did not take/.test(message);
+
+/** Whether the keyboard was not where text is wanted, and none of it was typed. */
+export const isUntyped = ({ message }: Failure): boolean => /delivered 0 of \d/.test(message);
 
 /** Whether the driver has forgotten the read a token is from. */
 export const isStale = ({ message }: Failure): boolean => /element_token is stale/.test(message);

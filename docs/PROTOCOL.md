@@ -44,7 +44,7 @@ Every outcome has a `status`:
 
 | Status             | Meaning                                                           |
 | ------------------ | ----------------------------------------------------------------- |
-| `ok`               | `result` holds the answer                                         |
+| `ok`               | `result` holds the answer: often `screen_text` and `screenshots`  |
 | `setup_required`   | the driver or a permission is `missing`; `actions` say what to do |
 | `consent_required` | you have to approve; `requestId` identifies the question          |
 | `not_found`        | no running app or window matches                                  |
@@ -52,17 +52,20 @@ Every outcome has a `status`:
 | `handoff`          | a person has to do this, such as typing a password                |
 | `error`            | `code` is one of those below; `message` says what to do           |
 
-| Error code          | Meaning                                                                 |
-| ------------------- | ----------------------------------------------------------------------- |
-| `invalid`           | wrong arguments                                                         |
-| `stale_observation` | tokens or pixels refer to a read that is too old: read the window again |
-| `lease_busy`        | another agent is using the window                                       |
-| `user_active`       | the step needs the front window and you were typing                     |
-| `user_stopped`      | you pressed Stop on the window                                          |
-| `user_took_over`    | you pressed Take over on the window                                     |
-| `no_visible_change` | a stroke left the window as it was                                      |
-| `stopped`           | the call was cancelled                                                  |
-| `driver_error`      | the step failed; the message names it                                   |
+`handoff` and `error` may have `seen`, with the windows as the steps left them. Over MCP an `ok` answer is only the text and
+the pictures; anything else starts with a line of JSON that has the status.
+
+| Error code          | Meaning                                                         |
+| ------------------- | --------------------------------------------------------------- |
+| `invalid`           | wrong arguments                                                 |
+| `stale_observation` | a ref or pixel is from before the window changed: read it again |
+| `lease_busy`        | another agent is using the window                               |
+| `user_active`       | the step needs the front window and you were typing             |
+| `user_stopped`      | you pressed Stop on the window                                  |
+| `user_took_over`    | you pressed Take over on the window                             |
+| `no_visible_change` | a stroke left the window as it was                              |
+| `stopped`           | the call was cancelled                                          |
+| `driver_error`      | the step failed; the message names it                           |
 
 ## Overlay
 

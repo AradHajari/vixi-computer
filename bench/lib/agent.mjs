@@ -1,5 +1,5 @@
-// One turn of a coding agent (Google's `agy` CLI) whose only tools are those of one MCP server. A hook turns down every
-// other tool, so it cannot reach a file or a shell on this computer, only the server.
+// One turn of a coding agent (Google's `agy` CLI, or `claude` for a Claude model) whose only tools are those of one MCP
+// server, so it cannot reach a file or a shell on this computer, only the server.
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -17,9 +17,8 @@ const allowed = name === "call_mcp_tool" || (own && /^(read|view)_file$/.test(na
 console.log(JSON.stringify(allowed ? { decision: "allow" } : { decision: "deny", reason: "Only the computer tools are available here." }));
 `;
 
-/** Runs a prompt and leaves calls.jsonl, events.jsonl and stderr.txt in `out`. Resolves to what happened. */
-export function runAgent({ out, model, seconds, prompt, server: [command, args] }) {
-  rmSync(out, { recursive: true, force: true });
+/** What `agy` is started with. It has no switch for its own tools, so a hook turns them down. */
+function agy({ out, model, prompt, server: [command, args] }) {
   const plugin = join(out, "work/.agents/plugins/only");
   mkdirSync(plugin, { recursive: true });
   const write = (file, value) =>
@@ -29,20 +28,63 @@ export function runAgent({ out, model, seconds, prompt, server: [command, args] 
   write("gate.mjs", gate(join(out, "calls.jsonl")));
   const hook = { type: "command", command: `'${process.execPath}' ./gate.mjs` };
   write("hooks.json", { gate: { PreToolUse: [{ matcher: "*", hooks: [hook] }] } });
-
   const settings = { permissions: { allow: ["mcp(only_computer/*)"] } };
+  return [
+    `--print=${prompt}`,
+    "--output-format=stream-json",
+    `--model=${model}`,
+    "--disable-slash-commands",
+    `--settings=${JSON.stringify(settings)}`,
+  ];
+}
+
+function readAgy(event, result) {
+  const step = event.step_update;
+  const isDone = step && step.state !== "ACTIVE";
+  if (isDone && step.step_type === "agent_response") {
+    result.turns += 1;
+    result.tokens.input += step.usage?.input_tokens ?? 0;
+    result.tokens.cached += step.usage?.cache_read_tokens ?? 0;
+    result.tokens.output += step.usage?.output_tokens ?? 0;
+  }
+  if (isDone && step.tool_name === "call_mcp_tool") {
+    result.calls += 1;
+    if (step.state === "ERROR") result.errors += 1;
+  }
+  if (event.result) result.answer = event.result.response;
+}
+
+const claude = ({ model, prompt, server: [command, args] }) => [
+  ...["--print", prompt, "--output-format", "stream-json", "--verbose", "--model", model],
+  ...["--mcp-config", JSON.stringify({ mcpServers: { computer: { command, args } } })],
+  ...["--strict-mcp-config", "--allowedTools", "mcp__computer", "--tools", ""],
+  ...["--setting-sources", "project", "--no-session-persistence"],
+];
+
+function readClaude({ type, message, result: answer, usage, num_turns }, result) {
+  const parts = Array.isArray(message?.content) ? message.content : [];
+  result.calls += parts.filter((part) => part.type === "tool_use").length;
+  result.errors += parts.filter((part) => part.type === "tool_result" && part.is_error).length;
+  if (type !== "result") return;
+  result.answer = answer;
+  result.turns = num_turns;
+  result.tokens = {
+    input: usage.input_tokens + usage.cache_creation_input_tokens,
+    cached: usage.cache_read_input_tokens,
+    output: usage.output_tokens,
+  };
+}
+
+/** Runs a prompt and leaves events.jsonl and stderr.txt in `out`. Resolves to what happened. */
+export function runAgent({ out, seconds, ...task }) {
+  rmSync(out, { recursive: true, force: true });
+  const work = join(out, "work");
+  mkdirSync(work, { recursive: true });
+  const [cli, args, read] = task.model.startsWith("claude")
+    ? ["claude", claude(task), readClaude]
+    : ["agy", agy({ out, ...task }), readAgy];
   const started = Date.now();
-  const child = spawn(
-    "agy",
-    [
-      `--print=${prompt}`,
-      "--output-format=stream-json",
-      `--model=${model}`,
-      "--disable-slash-commands",
-      `--settings=${JSON.stringify(settings)}`,
-    ],
-    { cwd: join(out, "work"), stdio: ["ignore", "pipe", "pipe"] },
-  );
+  const child = spawn(cli, args, { cwd: work, stdio: ["ignore", "pipe", "pipe"] });
   const events = createWriteStream(join(out, "events.jsonl"));
   child.stderr.pipe(createWriteStream(join(out, "stderr.txt")));
   const result = { calls: 0, errors: 0, turns: 0, tokens: { input: 0, cached: 0, output: 0 } };
@@ -54,18 +96,7 @@ export function runAgent({ out, model, seconds, prompt, server: [command, args] 
       return;
     }
     events.write(`${JSON.stringify({ at: Date.now() - started, ...event })}\n`);
-    const step = event.step_update;
-    if (step?.state !== "ACTIVE" && step?.step_type === "agent_response") {
-      result.turns += 1;
-      result.tokens.input += step.usage?.input_tokens ?? 0;
-      result.tokens.cached += step.usage?.cache_read_tokens ?? 0;
-      result.tokens.output += step.usage?.output_tokens ?? 0;
-    }
-    if (step?.state !== "ACTIVE" && step?.tool_name === "call_mcp_tool") {
-      result.calls += 1;
-      if (step.state === "ERROR") result.errors += 1;
-    }
-    if (event.result) result.answer = event.result.response;
+    read(event, result);
   });
   return new Promise((resolve) => {
     let timedOut = false;

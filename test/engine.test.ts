@@ -278,6 +278,14 @@ describe("permission", () => {
 
 describe("typing", () => {
   const type = (args: Record<string, unknown>) => ({ tool: "type", text: "x", ...args });
+  type DriverCall = { steps: Array<{ tool: string; args: Record<string, unknown> }> };
+  const sent = (calls: ReadonlyArray<Record<string, unknown>>) =>
+    calls
+      .flatMap((call) => (call as DriverCall).steps)
+      .map(({ tool, args }) => {
+        const { post_action_wait: _, ...rest } = args;
+        return [tool, ...Object.values(rest)];
+      });
 
   it("hands a password field to the user, however it is reached", async () => {
     const { call, of } = world();
@@ -326,7 +334,7 @@ describe("typing", () => {
     expect((await act(type({}))).status).toBe("ok");
   });
 
-  it("selects a spreadsheet cell before it types into it", async () => {
+  it("selects cells before it types into them, wherever they are", async () => {
     const cell = (label: string, index: number) => ({
       element_index: index,
       role: "AXCell",
@@ -334,17 +342,77 @@ describe("typing", () => {
       value: label === "A1" ? "Item" : "",
       frame: { x: 100 + 50 * index, y: 60, w: 50, h: 20 },
     });
-    const elements = ["A1", "B1", "C1", "D1"].map(cell);
+    const box = { ...cell("", 9), role: "AXComboBox", value: "B1:C1" };
+    const elements = [...["A1", "B1", "C1", "D1"].map(cell), box];
     const { call, of } = world({
       tools: { get_window_state: () => answer({ snapshot_id: "s7", elements }) },
     });
     const read = screen(await call("computer_observe", { app: "Notes" }));
     expect(read).toContain('A1 "Item"\n');
-    await call("computer_act", { app: "Notes", steps: [type({ ref: "C1", text: "x\ty" })] });
-    expect(of("run_steps")[0]!.steps).toEqual([
-      { tool: "click", args: { element_token: "s7:2", post_action_wait: "none" } },
-      { tool: "type_text", args: { text: "x\ty" } },
+    const steps = [type({ ref: "C1", text: "x\ty" }), click({ ref: "B1:D3" })];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(sent(of("run_steps"))).toEqual([
+      ["click", "s7:2"],
+      ["type_text", "x\ty"],
+      ["click", "s7:1"],
+      ...Array(2).fill(["hotkey", ["shift", "right"]]),
+      ...Array(2).fill(["hotkey", ["shift", "down"]]),
     ]);
+    // One that is not in sight is reached by its address.
+    const calls = of("run_steps").length;
+    await call("computer_act", { app: "Notes", steps: [type({ ref: "F300" })] });
+    expect(sent(of("run_steps").slice(calls))).toEqual([
+      ["set_value", "s7:9", "F300"],
+      ["type_text", "x"],
+    ]);
+  });
+
+  it("goes to the field that was clicked, also where the app left the keyboard elsewhere", async () => {
+    let at = { x: 300, y: 20 };
+    const { call, of } = world({ engine: { focus: async () => ({ password: false, at }) } });
+    await call("computer_observe", { app: "Notes" });
+    const all = { tool: "press", key: "cmd+a" };
+    const steps = [
+      click({ name: "Search" }),
+      all,
+      type({}),
+      { tool: "press", key: "tab" },
+      type({}),
+    ];
+    const act = () => call("computer_act", { app: "Notes", steps });
+    await act();
+    const after = of("run_steps").length;
+    at = { x: 50, y: 300 };
+    await act();
+    const [there, elsewhere] = [of("run_steps").slice(0, after), of("run_steps").slice(after)];
+    expect(sent(there).map(([tool]) => tool)).toEqual(sent(elsewhere).map(([tool]) => tool));
+    expect(sent(there).filter((step) => /:2$/.test(String(step[1])))).toHaveLength(1);
+    expect(sent(elsewhere).filter((step) => /:2$/.test(String(step[1])))).toHaveLength(4);
+  });
+
+  it("types where setting a field's value has no effect, and says so when that fails as well", async () => {
+    let reply = "set_value did not take: element [2] still shows its old value";
+    const { call, of } = world({
+      tools: {
+        run_steps: ({ steps }) =>
+          (steps as Array<{ tool: string }>)[0]!.tool === "set_value"
+            ? answer({}, reply, { isError: true })
+            : answer({ steps: [] }),
+      },
+    });
+    await call("computer_observe", { app: "Notes" });
+    const steps = [{ tool: "set_value", ref: "e2", value: "milk" }];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(sent(of("run_steps")).map(([tool]) => tool)).toEqual([
+      "set_value",
+      "click",
+      "hotkey",
+      "type_text",
+    ]);
+    reply = "no such option";
+    expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({
+      message: "step 0 (set_value) failed, 0 before it ran: no such option",
+    });
   });
 });
 

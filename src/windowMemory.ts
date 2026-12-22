@@ -2,6 +2,7 @@
 // pixels refer to. It turns a step's arguments into the thing they mean and into a point in the window, which is where the
 // cursor goes.
 import {
+  ADDRESS,
   adopt,
   everyNode,
   outlineOf,
@@ -100,6 +101,13 @@ export class WindowMemory {
     const exact = fits.filter((node) => node.label.toLowerCase() === wanted);
     // "B" is no short name for every cell of column B.
     return exact.length > 0 ? exact : fits.filter((node) => !node.cell);
+  }
+
+  /** Where a spreadsheet says which cell is selected, and takes the address of another one. */
+  nameBox(windowId: number): Node | undefined {
+    const nodes = [...(this.windows.get(windowId)?.refs.values() ?? [])];
+    const isAddress = (value = "") => value.split(":").every((part) => ADDRESS.test(part));
+    return nodes.find(({ role, value }) => /^(combobox|textfield)$/.test(role) && isAddress(value));
   }
 
   /** What the driver calls a node of the last read. */

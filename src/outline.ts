@@ -74,7 +74,7 @@ const FURNITURE = /^(scrollbar|valueindicator|splitter|growarea|ruler|rulermarke
 const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
 /** An agent has the scroll step, the menus and the shortcuts for these. */
 const FRAME_BUTTONS = /^AX(Minimize|FullScreen|Zoom)Button$/;
-const ADDRESS = /^[A-Z]{1,3}[1-9]\d{0,6}$/;
+export const ADDRESS = /^[A-Z]{1,3}[1-9]\d{0,6}$/;
 /** Fewer than this is a field that happens to be called "A1". */
 const SHEET_CELLS = 4;
 
@@ -260,6 +260,7 @@ function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Ma
       if (olds?.length === nodes.length) nodes.forEach((node, i) => pairs.set(node, olds[i]!));
     }
   };
+  match(({ role, id, label, value }) => JSON.stringify([role, id, label, value]));
   match(({ role, id, label }) => JSON.stringify([role, id, label]));
   // A button may say "Play" now and "Pause" then.
   match(({ role, id }) => (id ? JSON.stringify([role, id]) : undefined));
@@ -344,6 +345,8 @@ const joins = (a: Node, b: Node) =>
   a.role === b.role &&
   (a.cell ? cellRow(a) === cellRow(b) : a.role === "text" || (!a.value && !b.value));
 
+const between = ({ cell }: Node) => (cell ? " | " : ", ");
+
 /** Things of one kind that follow each other share a line, and so do the cells of a row. Empty cells are left out. */
 function* linesOf(
   nodes: ReadonlyArray<Node>,
@@ -355,7 +358,7 @@ function* linesOf(
     const node = shown[i++]!;
     let row = `${"  ".repeat(depth)}${line(node, writing)}`;
     while (i < shown.length && joins(node, shown[i]!) && row.length < LINE) {
-      row += `${node.cell ? " | " : ", "}${words(shown[i++]!, writing)}`;
+      row += between(node) + words(shown[i++]!, writing);
     }
     yield row;
     yield* linesOf(node.children, writing, depth + 1);
@@ -408,14 +411,22 @@ export function writeChanges(
 ): string | undefined {
   const plain = { ...writing, scale: undefined };
   const lines: string[] = [];
+  let last: { sign: string; node: Node } | undefined;
+  const push = (sign: string, node: Node, was?: Node) => {
+    const row = lines.at(-1) ?? "";
+    if (last?.sign === sign && joins(last.node, node) && row.length < LINE) {
+      lines[lines.length - 1] = `${row}${between(node)}${words(node, writing, was)}`;
+    } else lines.push(`${sign} ${line(node, writing, was)}`);
+    last = { sign, node };
+  };
   for (const node of everyNode(after.nodes)) {
     const was = pairs.get(node);
     if (!was) {
-      if (!node.cell || node.value) lines.push(`+ ${line(node, writing)}`);
+      if (!node.cell || node.value) push("+", node);
     } else if (
       line(was, plain) !== line({ ...node, ...(was.ref ? { ref: was.ref } : {}) }, plain)
     ) {
-      lines.push(`~ ${line(node, writing, was)}`);
+      push("~", node, was);
     }
   }
   const kept = new Set(pairs.values());
@@ -424,8 +435,7 @@ export function writeChanges(
     .filter((node) => node.ref && (!node.cell || node.value))
     .map((node) => node.ref);
   if (refs.length > 0) lines.push(`- ${refs.join(" ")}`);
-  for (const node of gone)
-    if (!node.ref) lines.push(`- ${line(node, { ...plain, maxChars: 160 })}`);
+  for (const node of gone) if (!node.ref) push("-", node);
   if (before.menus.join() !== after.menus.join()) lines.push(...menuLine(after));
   return lines.length > 0 ? within(lines, writing.maxChars) : undefined;
 }
