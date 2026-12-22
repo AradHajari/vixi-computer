@@ -1,74 +1,88 @@
 #!/usr/bin/env node
-import { connectDaemon } from "./client.ts";
+import { connectDaemon, type DaemonCall } from "./client.ts";
 import { serve } from "./daemon.ts";
 import { fetchDriver } from "./driver/fetch.ts";
+import { askForPermissions, installMacApp } from "./driver/macApp.ts";
 import { CUA_DRIVER_VERSION } from "./driver/pin.ts";
 import { install } from "./install.ts";
-import { runMcpServer } from "./mcpServer.ts";
+import { connectOrStartDaemon, runMcpServer } from "./mcpServer.ts";
+import type { HealthReport } from "./protocol.ts";
+import { VERSION } from "./version.ts";
 
-const USAGE = `vixi-computer <command>
-  mcp             stdio MCP server (starts the daemon lazily on first tool call)
-  serve           run the local daemon
-  install         show MCP setup for Claude Code, Codex, Cursor, T3 Code / Vixi (--write to edit settings.json)
-  fetch-driver    download and verify the pinned cua-driver (${CUA_DRIVER_VERSION})
-  status          driver and OS permission health
-  grants          list standing always-allow app grants
-  revoke <app..>  revoke standing always-allow grants
-  stop            cancel active work and stop the daemon`;
+const USAGE = `vixi-computer ${VERSION}
+  setup           get cua-driver ${CUA_DRIVER_VERSION} ready and answer the macOS permission prompts, once
+  install         show how to add the MCP server to your agent (--write adds it to T3 Code / Vixi)
+  mcp             the MCP server on stdio (your agent runs this)
+  status          whether the driver and the permissions are ready
+  grants          apps that are always allowed
+  revoke <app..>  take an always-allow back
+  stop            cancel all work and end the daemon
+  serve           run the daemon in the foreground`;
+
+const say = (line: string): void => {
+  process.stdout.write(`${line}\n`);
+};
+
+/** Stops a running daemon, if there is one. */
+async function stop(): Promise<void> {
+  const daemon = await connectDaemon().catch(() => undefined);
+  if (!daemon) return;
+  const gone = new Promise<void>((resolve) => daemon.onClose(resolve));
+  await daemon.request({ method: "shutdown" }).catch(() => undefined);
+  await gone;
+}
+
+async function setup(): Promise<void> {
+  say(`Getting cua-driver ${CUA_DRIVER_VERSION}…`);
+  const root = await fetchDriver();
+  // Permissions reach a process when it starts: whatever runs now would not see them.
+  await stop();
+  if (process.platform === "darwin") {
+    const app = await installMacApp(root);
+    say(
+      "macOS now asks for Accessibility, then Screen Recording: turn both on for Vixi Computer Use.",
+    );
+    say('If it asks to "bypass the system private window picker", choose Allow.');
+    await askForPermissions(app);
+  }
+  const daemon = await connectOrStartDaemon();
+  const health = (await daemon.request({ method: "health" })) as HealthReport;
+  daemon.close();
+  if (health.ok) return say("Ready.");
+  for (const action of health.actions ?? []) say(`Still missing: ${action.label}`);
+  process.exitCode = 1;
+}
+
+/** Asks the daemon one thing and prints the answer. */
+async function show(call: DaemonCall): Promise<void> {
+  const daemon = await connectOrStartDaemon();
+  say(JSON.stringify(await daemon.request(call), null, 2));
+  daemon.close();
+}
 
 async function main(command: string | undefined, args: ReadonlyArray<string>): Promise<void> {
   switch (command) {
+    case "setup":
+      return setup();
+    case "install":
+      return say(install({ write: args.includes("--write") }));
     case "mcp":
       return runMcpServer();
     case "serve":
       await serve();
       return;
-    case "install":
-      process.stdout.write(`${install({ write: args.includes("--write") })}\n`);
-      return;
-    case "fetch-driver":
-      process.stdout.write(
-        `Vixi Computer Use driver ${CUA_DRIVER_VERSION} in ${await fetchDriver()}\n`,
-      );
-      return;
-    case "status": {
-      const daemon = await connectDaemon();
-      process.stdout.write(
-        `${JSON.stringify(await daemon.request({ method: "health" }), null, 2)}\n`,
-      );
-      daemon.close();
-      return;
-    }
-    case "grants": {
-      const daemon = await connectDaemon();
-      process.stdout.write(
-        `${JSON.stringify(await daemon.request({ method: "grants.list" }), null, 2)}\n`,
-      );
-      daemon.close();
-      return;
-    }
-    case "revoke": {
-      if (args.length === 0) {
-        process.stderr.write("usage: vixi-computer revoke <appId> [appId...]\n");
-        process.exitCode = 2;
-        return;
-      }
-      const daemon = await connectDaemon();
-      process.stdout.write(
-        `${JSON.stringify(await daemon.request({ method: "grants.revoke", params: { appIds: args } }), null, 2)}\n`,
-      );
-      daemon.close();
-      return;
-    }
-    case "stop": {
-      const daemon = await connectDaemon();
-      await daemon.request({ method: "shutdown" }).catch(() => undefined);
-      daemon.close();
-      process.stdout.write("stopped\n");
-      return;
-    }
+    case "status":
+      return show({ method: "health" });
+    case "grants":
+      return show({ method: "grants.list" });
+    case "revoke":
+      if (args.length === 0) throw new Error("name at least one app: vixi-computer revoke <app..>");
+      return show({ method: "grants.revoke", params: { appIds: args } });
+    case "stop":
+      await stop();
+      return say("Stopped.");
     default:
-      process.stdout.write(`${USAGE}\n`);
+      return say(USAGE);
   }
 }
 

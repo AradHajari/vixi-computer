@@ -1,0 +1,116 @@
+// macOS gives Accessibility and Screen Recording to an app, so the driver runs inside one: "Vixi Computer Use.app", made on
+// this Mac from the downloaded CuaDriver.app, Vixi's launcher (native/app) and Vixi's name and icon. It stays at one path,
+// because macOS remembers its answers by path as well as by signature.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+
+import { bundledFile, computerHome, ensurePrivateDir } from "../paths.ts";
+
+const execFile = NodeUtil.promisify(NodeChildProcess.execFile);
+
+const LAUNCHER = "vixi-computer-use";
+const START_TIMEOUT_MS = 10_000;
+
+const PLIST: Readonly<Record<string, string>> = {
+  CFBundleDisplayName: "Vixi Computer Use",
+  CFBundleName: "Vixi Computer Use",
+  CFBundleIdentifier: "dev.tavix.vixi.computer-use",
+  CFBundleExecutable: LAUNCHER,
+  NSAppleEventsUsageDescription:
+    "Vixi Computer Use sends an app a command only when a step you asked for needs it.",
+  NSScreenCaptureUsageDescription:
+    "Vixi Computer Use shows your agent the windows you ask it to work in.",
+};
+
+export const macAppPath = () => NodePath.join(computerHome(), "Vixi Computer Use.app");
+export const driverSocket = () => NodePath.join(computerHome(), "driver.sock");
+export const penSocket = () => NodePath.join(computerHome(), "pen.sock");
+export const driverBinary = (app = macAppPath()) =>
+  NodePath.join(app, "Contents", "MacOS", "cua-driver");
+
+const quietEnv = {
+  ...process.env,
+  CUA_DRIVER_RS_TELEMETRY_ENABLED: "0",
+  CUA_DRIVER_RS_UPDATE_CHECK: "0",
+};
+
+/**
+ * Makes the app, unless the one there is already made of the same parts. A new one is a new app to macOS, which then asks
+ * for its permissions again, unless both were signed with the same identity (VIXI_SIGN_IDENTITY, else ad-hoc).
+ */
+export async function installMacApp(driverRoot: string): Promise<string> {
+  const app = macAppPath();
+  const launcher = bundledFile(LAUNCHER);
+  const icon = bundledFile("AppIcon.icns");
+  if (!launcher || !icon) throw new Error(`${LAUNCHER} is missing: run npm run build:all`);
+  const identity = process.env.VIXI_SIGN_IDENTITY ?? "-";
+  const hash = NodeCrypto.createHash("sha256");
+  for (const part of [JSON.stringify(PLIST), driverRoot, identity]) hash.update(part);
+  for (const file of [launcher, icon]) hash.update(NodeFS.readFileSync(file));
+  const stamp = hash.digest("hex");
+  const stampPath = `${app}.stamp`;
+  if (NodeFS.existsSync(app) && NodeFS.existsSync(stampPath)) {
+    if (NodeFS.readFileSync(stampPath, "utf8") === stamp) return app;
+  }
+
+  await stopMacApp();
+  const staging = `${app}.new`;
+  NodeFS.rmSync(staging, { recursive: true, force: true });
+  NodeFS.cpSync(NodePath.join(driverRoot, "CuaDriver.app"), staging, {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  const contents = NodePath.join(staging, "Contents");
+  for (const signed of ["_CodeSignature", "CodeResources", "embedded.provisionprofile"]) {
+    NodeFS.rmSync(NodePath.join(contents, signed), { recursive: true, force: true });
+  }
+  NodeFS.copyFileSync(launcher, NodePath.join(contents, "MacOS", LAUNCHER));
+  NodeFS.chmodSync(NodePath.join(contents, "MacOS", LAUNCHER), 0o755);
+  NodeFS.copyFileSync(icon, NodePath.join(contents, "Resources", "AppIcon.icns"));
+  const plist = NodePath.join(contents, "Info.plist");
+  for (const [key, value] of Object.entries(PLIST)) {
+    await execFile("plutil", ["-replace", key, "-string", value, plist]);
+  }
+  // Never in the Dock, never frontmost.
+  await execFile("plutil", ["-replace", "LSUIElement", "-bool", "true", plist]);
+  await execFile("codesign", ["--force", "--deep", "--sign", identity, staging]);
+  NodeFS.rmSync(app, { recursive: true, force: true });
+  NodeFS.renameSync(staging, app);
+  NodeFS.writeFileSync(stampPath, stamp);
+  return app;
+}
+
+async function isRunning(): Promise<boolean> {
+  if (!NodeFS.existsSync(driverBinary())) return false;
+  return execFile(driverBinary(), ["status", "--socket", driverSocket()], { env: quietEnv }).then(
+    () => true,
+    () => false,
+  );
+}
+
+/** Starts the app through LaunchServices, so that macOS credits it and not this process, and in the background. */
+export async function startMacApp(app: string): Promise<void> {
+  if (await isRunning()) return;
+  const sockets = ensurePrivateDir(computerHome());
+  await execFile("open", ["-n", "-g", "-j", "-a", app, "--args", "--sockets", sockets]);
+  for (const until = Date.now() + START_TIMEOUT_MS; Date.now() < until;) {
+    if (await isRunning()) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error("Vixi Computer Use.app did not start");
+}
+
+export async function stopMacApp(): Promise<void> {
+  if (!NodeFS.existsSync(driverBinary())) return;
+  await execFile(driverBinary(), ["stop", "--socket", driverSocket()], { env: quietEnv }).catch(
+    () => undefined,
+  );
+}
+
+/** Lets macOS ask the user for each permission, one after another, and ends when it has every answer. */
+export async function askForPermissions(app: string): Promise<void> {
+  await execFile("open", ["-n", "-W", "-a", app, "--args", "--setup"]);
+}

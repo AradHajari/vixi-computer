@@ -60,26 +60,30 @@ export class UserActiveError extends Error {
   }
 }
 
+/** The window that has the user's keyboard. */
+export interface Front {
+  readonly pid?: number | undefined;
+  readonly windowId?: number | undefined;
+}
+
 export interface ForegroundHooks {
   /** Milliseconds since the last user keyboard/mouse input. Unknown → 0 (fail closed). */
   idleMs(): Promise<number>;
-  frontmost(): Promise<string | undefined>;
-  restore(appId: string): Promise<void>;
+  frontmost(): Promise<Front | undefined>;
+  restore(front: Front): Promise<void>;
   wait(ms: number): Promise<void>;
 }
 
 /**
- * Foreground bursts take the user's real pointer and focus, so they run one at a time per desktop,
- * only after ~1.5s of user idle, restore the user's frontmost app afterwards (only if the user did
- * not switch away to another window themselves), and stop (`user_active`) on activity or stop.
+ * Foreground bursts take the user's real pointer and focus, so they run one at a time, only after about 1.5 s without
+ * input, and give the front back afterwards, unless the user has moved on to another window themselves. Input or a stop
+ * ends them.
  */
 export class ForegroundGate {
   private tail: Promise<unknown> = Promise.resolve();
   private readonly hooks: ForegroundHooks;
   private readonly idleRequiredMs: number;
   private readonly maxWaitMs: number;
-  private abortedAll = 0;
-  private readonly abortedThreads = new Map<string, number>();
 
   constructor(
     hooks: ForegroundHooks,
@@ -90,72 +94,32 @@ export class ForegroundGate {
     this.maxWaitMs = options.maxWaitMs ?? 10_000;
   }
 
-  /** Ends every queued or running burst at its next check. */
-  abortAll(): void {
-    this.abortedAll++;
-  }
-
-  /** Ends queued or running bursts belonging to one thread. */
-  abortThread(threadId: string): void {
-    this.abortedThreads.set(threadId, (this.abortedThreads.get(threadId) ?? 0) + 1);
-  }
-
-  run<T>(
-    burst: (check: () => Promise<void>) => Promise<T>,
-    threadId?: string,
-    targetPid?: number,
-  ): Promise<T> {
-    const globalGen = this.abortedAll;
-    const threadGen = threadId !== undefined ? (this.abortedThreads.get(threadId) ?? 0) : 0;
-    const next = this.tail.then(() =>
-      this.runOne(burst, globalGen, threadId, threadGen, targetPid),
-    );
+  run<T>(burst: () => Promise<T>, signal: AbortSignal, target: Front): Promise<T> {
+    const next = this.tail.then(() => this.runOne(burst, signal, target));
     this.tail = next.catch(() => undefined);
     return next;
   }
 
-  private isAborted(globalGen: number, threadId: string | undefined, threadGen: number): boolean {
-    if (this.abortedAll !== globalGen) return true;
-    if (threadId !== undefined && (this.abortedThreads.get(threadId) ?? 0) !== threadGen) {
-      return true;
-    }
-    return false;
-  }
-
-  private async runOne<T>(
-    burst: (check: () => Promise<void>) => Promise<T>,
-    globalGen: number,
-    threadId: string | undefined,
-    threadGen: number,
-    targetPid: number | undefined,
-  ): Promise<T> {
-    let waited = 0;
-    for (;;) {
-      if (this.isAborted(globalGen, threadId, threadGen)) throw new UserActiveError();
+  private async runOne<T>(burst: () => Promise<T>, signal: AbortSignal, target: Front): Promise<T> {
+    for (let waited = 0; ;) {
+      signal.throwIfAborted();
       const idle = await this.hooks.idleMs();
       if (idle >= this.idleRequiredMs) break;
       if (waited >= this.maxWaitMs) throw new UserActiveError();
-      const step = Math.max(50, this.idleRequiredMs - idle);
-      await this.hooks.wait(step);
-      waited += step;
+      const pause = Math.max(50, this.idleRequiredMs - idle);
+      await this.hooks.wait(pause);
+      waited += pause;
     }
     const front = await this.hooks.frontmost();
-    const check = async () => {
-      if (this.isAborted(globalGen, threadId, threadGen)) throw new UserActiveError();
-      if ((await this.hooks.idleMs()) < this.idleRequiredMs / 3) throw new UserActiveError();
-    };
-    let ran = false;
+    // Asking took a moment: the user may have come back in it.
+    if ((await this.hooks.idleMs()) < this.idleRequiredMs / 3) throw new UserActiveError();
     try {
-      ran = true;
-      return await burst(check);
+      return await burst();
     } finally {
-      if (ran && front) {
-        const after = await this.hooks.frontmost().catch(() => undefined);
-        // Restore only when the target app (or unknown) is in front, never overriding a window the user switched to.
-        const targetId = targetPid !== undefined ? String(targetPid) : undefined;
-        if (!after || after === front || (targetId !== undefined && after === targetId)) {
-          if (after !== front) await this.hooks.restore(front).catch(() => undefined);
-        }
+      const now = await this.hooks.frontmost().catch(() => undefined);
+      const moved = front && (front.pid !== now?.pid || front.windowId !== now?.windowId);
+      if (moved && (now === undefined || now.pid === target.pid)) {
+        await this.hooks.restore(front).catch(() => undefined);
       }
     }
   }

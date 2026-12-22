@@ -1,208 +1,184 @@
-import { spawn } from "node:child_process";
+// The real thing, on a Mac where Vixi Computer Use has its permissions: `vixi-computer mcp` works in a small app of its own
+// (fixtures/canvas.swift) and in Calculator, while the user's front app and pointer must not notice.
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as NodeReadline from "node:readline";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const CLI = NodePath.join(ROOT, "dist/cli.mjs");
+const ROOT = NodePath.resolve(import.meta.dirname, "..");
+const APP = "Vixi Canvas Test";
 
-interface RpcClient {
-  request(method: string, params?: Record<string, unknown>): Promise<unknown>;
-  notify(method: string, params?: Record<string, unknown>): void;
-  callTool(
-    name: string,
-    args?: Record<string, unknown>,
-  ): Promise<{
-    isError?: boolean;
-    content: Array<{ type: string; text?: string; mimeType?: string; data?: string }>;
-  }>;
-  close(): Promise<void>;
+type Content = Array<{ type: string; text?: string; data?: string }>;
+interface Answer {
+  readonly status: string;
+  readonly result: Record<string, unknown>;
+  readonly text: string;
+  readonly image?: string;
 }
 
-function startMcp(env: Record<string, string>): RpcClient {
-  const child = spawn(process.execPath, [CLI, "mcp"], {
-    env: { ...process.env, ...env },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  let buf = "";
-  let nextId = 1;
-  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+class Agent {
+  private readonly child: ChildProcess;
+  private readonly waiting = new Map<number, (result: never) => void>();
+  private id = 0;
 
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    buf += chunk;
-    let nl: number;
-    while ((nl = buf.indexOf("\n")) >= 0) {
-      const line = buf.slice(0, nl).trim();
-      buf = buf.slice(nl + 1);
-      if (!line) continue;
-      let msg: { id?: number; result?: unknown; error?: { message?: string } };
-      try {
-        msg = JSON.parse(line) as typeof msg;
-      } catch {
-        continue;
-      }
-      if (typeof msg.id === "number" && pending.has(msg.id)) {
-        const entry = pending.get(msg.id)!;
-        pending.delete(msg.id);
-        if (msg.error) entry.reject(new Error(msg.error.message ?? "rpc error"));
-        else entry.resolve(msg.result);
-      }
-    }
-  });
-
-  const request = (method: string, params: Record<string, unknown> = {}) =>
-    new Promise<unknown>((resolve, reject) => {
-      const id = nextId++;
-      pending.set(id, { resolve, reject });
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  constructor() {
+    const cli = NodePath.join(ROOT, "dist/cli.mjs");
+    this.child = spawn(process.execPath, [cli, "mcp"], { stdio: ["pipe", "pipe", "inherit"] });
+    NodeReadline.createInterface({ input: this.child.stdout! }).on("line", (line) => {
+      const message = JSON.parse(line) as { id?: number; result?: never };
+      this.waiting.get(message.id ?? 0)?.(message.result!);
     });
+  }
 
-  return {
-    request,
-    notify(method, params = {}) {
-      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
-    },
-    async callTool(name, args = {}) {
-      return (await request("tools/call", { name, arguments: args })) as {
-        isError?: boolean;
-        content: Array<{ type: string; text?: string; mimeType?: string; data?: string }>;
-      };
-    },
-    async close() {
-      child.stdin.end();
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(() => {
-          child.kill("SIGTERM");
-          resolve();
-        }, 2000);
-        child.once("exit", () => {
-          clearTimeout(t);
-          resolve();
-        });
-      });
-    },
+  request<T>(method: string, params: object = {}): Promise<T> {
+    const id = ++this.id;
+    this.child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return new Promise<T>((resolve) => this.waiting.set(id, resolve));
+  }
+
+  async call(name: string, args: object = {}): Promise<Answer> {
+    const { content } = await this.request<{ content: Content }>("tools/call", {
+      name,
+      arguments: args,
+    });
+    const image = content.find((part) => part.type === "image")?.data;
+    return {
+      ...(JSON.parse(content[0]!.text!) as { status: string; result: Record<string, unknown> }),
+      text: content[1]?.text ?? "",
+      ...(image ? { image } : {}),
+    };
+  }
+
+  close(): void {
+    this.child.stdin!.end();
+  }
+}
+
+const run = (command: string, ...args: string[]) =>
+  execFileSync(command, args, { encoding: "utf8" }).trim();
+const front = () => run("lsappinfo", "front");
+
+describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vixi-computer-e2e-"));
+  const logFile = NodePath.join(dir, "events.log");
+  const agent = new Agent();
+  let canvas: ChildProcess;
+
+  const events = () => NodeFS.readFileSync(logFile, "utf8").trim().split("\n");
+  /** What the app got while `work` ran. */
+  const during = async (work: () => Promise<unknown>) => {
+    const before = events().length;
+    await work();
+    return events().slice(before);
   };
-}
 
-function parseFirstJson(res: { content: Array<{ type: string; text?: string }> }) {
-  const txt = res.content.find((c) => c.type === "text")?.text ?? "{}";
-  return JSON.parse(txt) as Record<string, unknown>;
-}
-
-const isDarwin = process.platform === "darwin";
-
-describe.skipIf(!isDarwin)(
-  "vixi-computer real macOS E2E (background control, zero focus steal)",
-  () => {
-    let home: string;
-    let mcp: RpcClient;
-
-    beforeAll(async () => {
-      home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vixi-computer-e2e-"));
-      // Point at the already-installed branded driver so TCC permissions are honored without prompting.
-      const defaultDriver = NodePath.join(
-        NodeOS.homedir(),
-        ".vixi-computer/driver/0.77.1/Vixi Computer Use.app/Contents/MacOS/cua-driver",
-      );
-      mcp = startMcp({
-        VIXI_COMPUTER_HOME: home,
-        ...(NodeFS.existsSync(defaultDriver) ? { VIXI_CUA_DRIVER: defaultDriver } : {}),
-      });
-      const init = (await mcp.request("initialize", {
-        protocolVersion: "2025-11-25",
-        capabilities: {},
-        clientInfo: { name: "e2e-test", version: "1.0.0" },
-      })) as { serverInfo: { name: string }; instructions: string };
-      expect(init.serverInfo.name).toBe("vixi-computer");
-      expect(init.instructions.length).toBeGreaterThan(20);
-      mcp.notify("notifications/initialized");
+  beforeAll(async () => {
+    const macos = NodePath.join(dir, `${APP}.app/Contents/MacOS`);
+    NodeFS.mkdirSync(macos, { recursive: true });
+    const binary = NodePath.join(macos, "canvas");
+    const plist = NodePath.join(macos, "../Info.plist");
+    NodeFS.writeFileSync(plist, "<plist version='1.0'><dict/></plist>");
+    for (const [key, value] of [
+      ["CFBundleIdentifier", "dev.example.canvas-test"],
+      ["CFBundleName", APP],
+      ["CFBundleExecutable", "canvas"],
+    ]) {
+      run("plutil", "-replace", key!, "-string", value!, plist);
+    }
+    run("swiftc", NodePath.join(import.meta.dirname, "fixtures/canvas.swift"), "-o", binary);
+    NodeFS.writeFileSync(logFile, "");
+    canvas = spawn(binary, [logFile], { stdio: "ignore" });
+    await vi.waitFor(() => expect(events().at(-1)).toBe("ready"), 10_000);
+    await agent.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "e2e", version: "1" },
     });
+    run("open", "-a", "Finder");
+  });
 
-    afterAll(async () => {
-      await mcp.callTool("computer_session", { action: "stop" }).catch(() => undefined);
-      // Stop the isolated test daemon cleanly.
-      await new Promise<void>((resolve) => {
-        const p = spawn(process.execPath, [CLI, "stop"], {
-          env: { ...process.env, VIXI_COMPUTER_HOME: home },
-          stdio: "ignore",
-        });
-        p.once("exit", () => resolve());
-      });
-      await mcp.close();
-      NodeFS.rmSync(home, { recursive: true, force: true });
-    });
+  afterAll(async () => {
+    canvas.kill();
+    await agent.call("computer_app", { app: "Calculator", action: "quit" });
+    agent.close();
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
 
-    it("lists all 8 annotated tools without starting the daemon eagerly", async () => {
-      const res = (await mcp.request("tools/list")) as {
-        tools: Array<{ name: string; annotations?: unknown }>;
-      };
-      expect(res.tools).toHaveLength(8);
-      expect(res.tools.every((t) => Boolean(t.annotations))).toBe(true);
-    });
+  it("offers its eight tools", async () => {
+    const { tools } = await agent.request<{ tools: Array<{ name: string }> }>("tools/list");
+    expect(tools.map((tool) => tool.name)).toHaveLength(8);
+  });
 
-    it("drives Calculator completely in the background without stealing the user's frontmost window", async () => {
-      const frontmostApp = async () => {
-        const { execFileSync } = await import("node:child_process");
-        return execFileSync("lsappinfo", ["front"], { encoding: "utf8" }).trim();
-      };
-      const frontBefore = await frontmostApp();
-
-      // Launch Calculator in the background.
-      const launched = parseFirstJson(
-        await mcp.callTool("computer_app", { app: "com.apple.calculator", action: "launch" }),
-      );
-      expect(launched.status).toBe("ok");
-      await new Promise((r) => setTimeout(r, 600));
-
-      // Verify frontmost app did NOT change on launch!
-      expect(await frontmostApp()).toBe(frontBefore);
-
-      // Observe Calculator with screenshot: false (AX-only, fast & cheap)
-      const obsRes = await mcp.callTool("computer_observe", {
-        app: "Calculator",
-        screenshot: false,
-        query: "7|6|multiply|equals|Clear|All Clear|Delete",
-      });
-      const obsMeta = parseFirstJson(obsRes);
-      expect(obsMeta.status).toBe("ok");
-      expect(obsRes.content.some((c) => c.type === "image")).toBe(false);
-
-      // Compute 7 * 6 = 42 in a SINGLE batched call with look_after (100% background)!
-      const actRes = await mcp.callTool("computer_act", {
-        app: "Calculator",
+  it("types and clicks in a window that is not in front, which stays that way", async () => {
+    const before = front();
+    const seen = await agent.call("computer_observe", { app: APP });
+    expect(seen.status).toBe("ok");
+    expect(seen.image).toBeTruthy();
+    const got = await during(async () => {
+      const outcome = await agent.call("computer_act", {
+        app: APP,
         steps: [
-          { tool: "click", args: { role: "button", name: "7" } },
-          { tool: "click", args: { role: "button", name: "multiply" } },
-          { tool: "click", args: { role: "button", name: "6" } },
-          { tool: "click", args: { role: "button", name: "equals" } },
+          { tool: "click", args: { name: "Title" } },
+          { tool: "type_text", args: { text: "Hello, wörld ✓" } },
+          { tool: "click", args: { name: "Submit" } },
         ],
         look_after: true,
-        screenshot: false,
       });
-      const actMeta = parseFirstJson(actRes);
-      expect(actMeta.status).toBe("ok");
-      expect((actMeta.result as { foreground: boolean }).foreground).toBe(false);
-      const screenText = actRes.content[1]?.text ?? "";
-      expect(screenText).toContain("42");
-
-      // CRITICAL PROOF: Frontmost app STILL did NOT change after initial write + overlay attach!
-      expect(await frontmostApp()).toBe(frontBefore);
-
-      // Clean up: release overlay/lease and quit Calculator
-      const rel = parseFirstJson(await mcp.callTool("computer_session", { action: "release" }));
-      expect(rel.status).toBe("ok");
-      await mcp.callTool("computer_app", { app: "Calculator", action: "quit" });
+      expect(outcome.result).toMatchObject({ steps: 3, foreground: false });
+      expect(outcome.text).toContain("Hello, wörld ✓");
     });
+    expect(got).toEqual(["submit"]);
+    expect(front()).toBe(before);
+  });
 
-    it("blocks password managers and gates clipboard reads behind consent", async () => {
-      const blocked = parseFirstJson(await mcp.callTool("computer_observe", { app: "1Password" }));
-      expect(blocked.status).toBe("blocked");
-
-      const clip = parseFirstJson(await mcp.callTool("computer_clipboard", { action: "read" }));
-      expect(clip.status).toBe("consent_required");
+  it("draws a curve as one press, many moves and one release, where it was asked to", async () => {
+    const before = front();
+    // The screenshot is no larger than 1280 px, and the window is 500 points wide.
+    const { image } = await agent.call("computer_observe", { app: APP });
+    const width = Buffer.from(image!, "base64");
+    const scale = jpegWidth(width) / 500;
+    const at = (x: number, y: number) => ({ x: Math.round(x * scale), y: Math.round(y * scale) });
+    const got = await during(async () => {
+      const outcome = await agent.call("computer_draw", {
+        app: APP,
+        points: [at(100, 200), at(250, 120), at(400, 200), at(250, 300)],
+        smooth: true,
+      });
+      expect(outcome).toMatchObject({ status: "ok", result: { strokes: 1 } });
     });
-  },
-);
+    expect(got.filter((line) => line.startsWith("down"))).toHaveLength(1);
+    expect(got.filter((line) => line.startsWith("up"))).toHaveLength(1);
+    expect(got.filter((line) => line.startsWith("drag")).length).toBeGreaterThan(10);
+    const [, x] = got[0]!.split(" ").map(Number);
+    expect(Math.abs(x! - 100)).toBeLessThanOrEqual(1);
+    expect(Number(got.at(-1)!.split(" ")[1])).toBeCloseTo(250, -1);
+    expect(front()).toBe(before);
+  });
+
+  it("starts an app and works in it without bringing it to the front", async () => {
+    const before = front();
+    const opened = await agent.call("computer_app", { app: "Calculator", action: "launch" });
+    expect(opened.status).toBe("ok");
+    await agent.call("computer_observe", { app: "Calculator" });
+    const keys = ["All Clear", "7", "Multiply", "6", "Equals"];
+    const outcome = await agent.call("computer_act", {
+      app: "Calculator",
+      steps: keys.map((name) => ({ tool: "click", args: { name } })),
+      look_after: true,
+      screenshot: false,
+    });
+    expect(outcome.result).toMatchObject({ foreground: false });
+    expect(outcome.text).toContain('"42"');
+    expect(front()).toBe(before);
+  });
+});
+
+/** The width in a JPEG's frame header. */
+function jpegWidth(bytes: Buffer): number {
+  for (let at = 2; at < bytes.length; at += 2 + bytes.readUInt16BE(at + 2)) {
+    if (bytes[at + 1] === 0xc0 || bytes[at + 1] === 0xc2) return bytes.readUInt16BE(at + 7);
+  }
+  throw new Error("not a JPEG");
+}

@@ -1,6 +1,6 @@
 {
   "name": "vixi-computer",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Background, per-window computer use for coding agents over MCP, without stealing your mouse or keyboard focus.",
   "license": "MIT",
   "type": "module",
@@ -43,15 +43,15 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "build:overlay": "node scripts/build-overlay.mjs",
-    "build:all": "npm run build && npm run build:overlay",
+    "build:all": "npm run build && npm run build:native",
     "typecheck": "tsc --noEmit",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "bench:schema": "node bench/schema.mjs",
-    "bench:windows": "node bench/windows.mjs"
+    "bench:windows": "node bench/windows.mjs",
+    "build:native": "node scripts/build-native.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

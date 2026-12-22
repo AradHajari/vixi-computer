@@ -1,6 +1,8 @@
-// One long-lived `cua-driver mcp` stdio session (newline-delimited JSON-RPC 2.0).
+// One `cua-driver mcp` session over stdio (newline-delimited JSON-RPC 2.0).
 import * as NodeChildProcess from "node:child_process";
 import type * as NodeStream from "node:stream";
+
+import { VERSION } from "../version.ts";
 
 export interface ChildLike {
   readonly stdin: NodeStream.Writable | null;
@@ -28,7 +30,14 @@ export interface DriverCallOptions {
   readonly timeoutMs?: number;
 }
 
-/** What the engine needs from the driver. The stdio client implements it; tests use a fake. */
+/** A session for each agent, so that one agent's long call never holds up another's, and no state is shared. */
+export interface Drivers {
+  get(session: string): Promise<Driver>;
+  /** Ends one session, or all of them. */
+  close(session?: string): Promise<void>;
+}
+
+/** What the engine needs of one session. The stdio client implements it; tests use a fake. */
 export interface Driver {
   readonly tools: ReadonlySet<string>;
   call(
@@ -103,6 +112,7 @@ export class McpStdioDriver implements Driver {
   private nextId = 0;
   private buffer = "";
   private closed = false;
+  private tail: Promise<unknown> = Promise.resolve();
 
   static async start(options: {
     readonly command: string;
@@ -124,12 +134,12 @@ export class McpStdioDriver implements Driver {
         {
           protocolVersion: PROTOCOL,
           capabilities: {},
-          clientInfo: { name: "vixi-computer", version: "1.0.0" },
+          clientInfo: { name: "vixi-computer", version: VERSION },
         },
-        { timeoutMs },
+        timeoutMs,
       );
       driver.send({ jsonrpc: "2.0", method: "notifications/initialized" });
-      const list = (await driver.request("tools/list", {}, { timeoutMs })) as {
+      const list = (await driver.request("tools/list", {}, timeoutMs)) as {
         tools?: ReadonlyArray<{ name: string }>;
       };
       driver.tools = new Set((list.tools ?? []).map((t) => t.name));
@@ -196,66 +206,62 @@ export class McpStdioDriver implements Driver {
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
-  request(method: string, params: unknown, options: DriverCallOptions = {}): Promise<unknown> {
-    const id = ++this.nextId;
-    return new Promise((resolve, reject) => {
-      const timeoutMs = options.timeoutMs ?? 60_000;
-      const cleanup = () => {
-        clearTimeout(timer);
-        options.signal?.removeEventListener("abort", onAbort);
-      };
-      const cancel = (error: Error) => {
-        if (!this.pending.delete(id)) return;
-        cleanup();
-        try {
-          this.send({
-            jsonrpc: "2.0",
-            method: "notifications/cancelled",
-            params: { requestId: id },
-          });
-        } catch {
-          // already closed
-        }
-        reject(error);
-      };
-      const onAbort = () => cancel(new DriverTransportError("aborted", `${method} was stopped`));
-      const timer = setTimeout(
-        () =>
-          cancel(new DriverTransportError("timeout", `${method} did not answer in ${timeoutMs}ms`)),
-        timeoutMs,
-      );
-      if (options.signal?.aborted) {
-        clearTimeout(timer);
-        reject(new DriverTransportError("aborted", `${method} was stopped`));
-        return;
-      }
-      options.signal?.addEventListener("abort", onAbort, { once: true });
+  private request(method: string, params: unknown, timeoutMs = 60_000, id = ++this.nextId) {
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new DriverTransportError("timeout", `${method} did not answer in ${timeoutMs} ms`));
+      }, timeoutMs);
       this.pending.set(id, {
         resolve: (value) => {
-          cleanup();
+          clearTimeout(timer);
           resolve(value);
         },
         reject: (error) => {
-          cleanup();
+          clearTimeout(timer);
           reject(error);
         },
       });
       try {
         this.send({ jsonrpc: "2.0", id, method, params });
       } catch (error) {
+        this.pending.get(id)?.reject(error as Error);
         this.pending.delete(id);
-        cleanup();
-        reject(error as Error);
       }
     });
   }
 
-  async call(
+  /** The driver takes one call at a time and refuses the rest, so calls wait here for the one before to be answered. */
+  call(
     name: string,
     args: Record<string, unknown>,
-    options?: DriverCallOptions,
+    { signal, timeoutMs }: DriverCallOptions = {},
   ): Promise<DriverResult> {
-    return flattenToolResult(await this.request("tools/call", { name, arguments: args }, options));
+    const id = ++this.nextId;
+    const aborted = () => new DriverTransportError("aborted", `${name} was stopped`);
+    let sent = false;
+    const answer = this.tail.then(() => {
+      if (signal?.aborted) throw aborted();
+      sent = true;
+      return this.request("tools/call", { name, arguments: args }, timeoutMs, id);
+    });
+    this.tail = answer.catch(() => undefined);
+    return new Promise((resolve, reject) => {
+      const stop = () => {
+        if (sent && !this.closed) {
+          this.send({
+            jsonrpc: "2.0",
+            method: "notifications/cancelled",
+            params: { requestId: id },
+          });
+        }
+        reject(aborted());
+      };
+      signal?.addEventListener("abort", stop, { once: true });
+      answer
+        .then((result) => resolve(flattenToolResult(result)), reject)
+        .finally(() => signal?.removeEventListener("abort", stop));
+    });
   }
 
   /** Close stdin (the driver exits on EOF), SIGTERM after a grace period. Idempotent. */

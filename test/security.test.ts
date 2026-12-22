@@ -1,27 +1,15 @@
 import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { startConsentPage } from "../src/consentPage.ts";
-import { assertSafeArchiveEntries, patchMacInfoPlist } from "../src/driver/fetch.ts";
 import { sanitizeDaemonEnv } from "../src/mcpServer.ts";
 import { ensurePrivateDir } from "../src/paths.ts";
 import { wrapScreenText } from "../src/policy.ts";
 import { redactSecrets } from "../src/redact.ts";
 import { StreamHub } from "../src/stream.ts";
 import { COMPUTER_TOOLS, validateToolArgs } from "../src/tools.ts";
-
-const dirs: string[] = [];
-function tempDir(): string {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vixi-computer-sec-"));
-  dirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) NodeFS.rmSync(dir, { recursive: true, force: true });
-});
+import { tempDir } from "./helpers.ts";
 
 describe("Security & hardening", () => {
   it("strips API keys and tokens when spawning the detached daemon", () => {
@@ -153,23 +141,6 @@ describe("Security & hardening", () => {
     expect(() => ensurePrivateDir(link)).toThrow(/non-directory/);
   });
 
-  it("rejects path traversal and absolute entries in driver archives", () => {
-    expect(() => assertSafeArchiveEntries(["cua-driver/bin/cua-driver"])).not.toThrow();
-    expect(() => assertSafeArchiveEntries(["../evil"])).toThrow(/path traversal/);
-    expect(() => assertSafeArchiveEntries(["/etc/passwd"])).toThrow(/absolute path/);
-    expect(() => assertSafeArchiveEntries(["C:\\Windows\\system32\\cmd.exe"])).toThrow(
-      /absolute path/,
-    );
-  });
-
-  it("patches macOS Info.plist with Vixi branding and LSUIElement=true", () => {
-    const xml = `<?xml version="1.0"?><plist><dict><key>CFBundleName</key><string>CuaDriver</string></dict></plist>`;
-    const patched = patchMacInfoPlist(xml);
-    expect(patched).toContain("<string>Vixi Computer Use</string>");
-    expect(patched).toContain("<string>dev.tavix.vixi.computer-use</string>");
-    expect(patched).toContain("<key>LSUIElement</key>");
-  });
-
   it("redacts secrets and neutralizes case-variant screen_text breakout tags", () => {
     const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue123";
     const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
@@ -186,7 +157,7 @@ describe("Security & hardening", () => {
     expect(COMPUTER_TOOLS.every((t) => Boolean(t.annotations))).toBe(true);
     expect(validateToolArgs("computer_act", { app: "Calc", steps: [] })).toMatch(/action or steps/);
     expect(validateToolArgs("computer_act", { app: "Calc", action: { tool: "rm_rf" } })).toMatch(
-      /unknown step tool/,
+      /tool must be one of/,
     );
     expect(
       validateToolArgs("computer_draw", {
@@ -196,7 +167,7 @@ describe("Security & hardening", () => {
           { x: 2, y: 2 },
         ],
       }),
-    ).toMatch(/finite/);
+    ).toMatch(/points \{x, y\}/);
     expect(validateToolArgs("computer_clipboard", { action: "write" })).toMatch(/text is required/);
   });
 

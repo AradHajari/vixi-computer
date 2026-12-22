@@ -1,6 +1,5 @@
 node_modules/
 dist/
 demo-out/
-assets/vixi-overlay
 *.tsbuildinfo
 .DS_Store

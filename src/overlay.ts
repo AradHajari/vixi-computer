@@ -1,298 +1,200 @@
-// Native macOS Space-bound, z-ordered Vixi overlay client (NDJSON over stdin/stdout).
+// The client of vixi-overlay (native/overlay), which draws the outline, the cursor and the bar over the agent's windows.
+// Newline-delimited JSON over its stdin and stdout: docs/PROTOCOL.md "Overlay".
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
-import * as NodeURL from "node:url";
 
-import { BRANDED_MAC_APP_NAME, driverInstallDir } from "./driver/fetch.ts";
+import type { ChildLike } from "./driver/mcpStdio.ts";
+import { bundledFile } from "./paths.ts";
+import type { Language } from "./words.ts";
 
-const MAX_OVERLAY_LINE_BYTES = 256 * 1024;
+const MAX_LINE = 64 * 1024;
+/** An overlay that does not answer in this long is treated as absent: the cursor is decoration, never a dependency. */
+const ANSWER_MS = 1500;
+/** An overlay that dies at once is not started again and again. */
+const RESTART_MS = 1000;
 
-export interface OverlayAttachParams {
-  readonly windowId: number;
-  readonly app: string;
-  readonly note?: string;
-  readonly threadId?: string;
+export type OverlayState = "active" | "idle" | "takeover" | "stopped";
+export type OverlayButton = "takeover" | "stop" | "handback" | "dismiss" | "handoff_continue";
+export type CursorAction =
+  "move" | "click" | "dblclick" | "rightclick" | "type" | "scroll" | "hover" | "drag";
+
+/** A point in the window's own points, from its top-left corner. */
+export interface WindowPoint {
+  readonly x: number;
+  readonly y: number;
 }
 
-export interface OverlayCursorParams {
-  readonly windowId: number;
-  readonly x?: number;
-  readonly y?: number;
-  readonly toX?: number;
-  readonly toY?: number;
-  readonly action?: string;
-  readonly label?: string;
-  readonly dir?: "up" | "down";
+export interface CursorMessage {
+  readonly action: CursorAction;
+  readonly label: string;
+  /** What the step acts on. Without it the cursor rests in the corner and shows the label as a status. */
+  readonly at?: WindowPoint;
+  /** Where a drag ends. */
+  readonly to?: WindowPoint;
+  /** How long a drag takes, so that the cursor moves with it. */
+  readonly ms?: number;
+  /** Which way a scroll goes. */
+  readonly up?: boolean;
+  /** The pen is moving: follow it. */
   readonly live?: boolean;
-  readonly durationMs?: number;
 }
 
-export interface OverlayNoteParams {
-  readonly windowId: number;
-  readonly note: string;
-}
-
-export interface OverlayStateParams {
-  readonly windowId: number;
-  readonly state: "active" | "idle" | "takeover" | "stopped";
-}
-
-export interface OverlayHandoffParams {
-  readonly windowId: number;
-  readonly open: boolean;
-  readonly message?: string;
+export interface Arrival {
+  /** Milliseconds until the pointer is at its target. */
+  readonly ms: number;
+  /** Whether the window is on screen, so that somebody could be watching. */
+  readonly visible: boolean;
 }
 
 export type OverlayEvent =
-  | {
-      readonly event: "action";
-      readonly action: "stop" | "take_control" | "handoff_continue";
-      readonly windowId: number;
-      readonly threadId?: string;
-    }
-  | {
-      readonly event: "window_closed";
-      readonly windowId: number;
-    }
-  | {
-      readonly event: "disconnected";
-    };
+  | { readonly event: "button"; readonly windowId: number; readonly action: OverlayButton }
+  | { readonly event: "window_closed"; readonly windowId: number }
+  | { readonly event: "disconnected" };
 
-export interface ComputerOverlay {
-  attach(params: OverlayAttachParams): void;
-  cursor(params: OverlayCursorParams): void;
-  note(params: OverlayNoteParams): void;
-  state?(params: OverlayStateParams): void;
-  handoff?(params: OverlayHandoffParams): void;
-  detach(windowId: number): void;
-  detachAll(): void;
-  onAction(listener: (event: OverlayEvent) => void): () => void;
+export interface Overlay {
+  set(windowId: number, state: OverlayState, app: string): void;
+  cursor(windowId: number, message: CursorMessage): Promise<Arrival>;
+  follow(windowId: number, message: CursorMessage): void;
+  /** Shows the "Your turn" banner; without a message it goes away. */
+  handoff(windowId: number, message?: string): void;
+  /** Off while real clicks are sent, so that one can never land on the bar. */
+  interactive(on: boolean): void;
+  remove(windowId: number): void;
+  onEvent(listener: (event: OverlayEvent) => void): void;
   close(): void;
 }
 
-export function noopOverlay(): ComputerOverlay {
-  return {
-    attach: () => undefined,
-    cursor: () => undefined,
-    note: () => undefined,
-    state: () => undefined,
-    handoff: () => undefined,
-    detach: () => undefined,
-    detachAll: () => undefined,
-    onAction: () => () => undefined,
-    close: () => undefined,
-  };
-}
+const UNSEEN: Arrival = { ms: 0, visible: false };
 
-function isExecutable(filePath: string): boolean {
-  try {
-    NodeFS.accessSync(filePath, NodeFS.constants.X_OK);
-    return true;
-  } catch {
-    return false;
+export const noOverlay: Overlay = {
+  set: () => undefined,
+  cursor: async () => UNSEEN,
+  follow: () => undefined,
+  handoff: () => undefined,
+  interactive: () => undefined,
+  remove: () => undefined,
+  onEvent: () => undefined,
+  close: () => undefined,
+};
+
+export class NativeOverlay implements Overlay {
+  private readonly spawn: () => ChildLike | undefined;
+  private readonly language: Language | undefined;
+  private readonly listeners: Array<(event: OverlayEvent) => void> = [];
+  private readonly waiting = new Map<number, (arrival: Arrival) => void>();
+  private child: ChildLike | undefined;
+  private startedAt = -Infinity;
+  private nextId = 1;
+
+  /** Without a language the overlay speaks English. */
+  constructor(language?: Language, spawn: () => ChildLike | undefined = spawnOverlay) {
+    this.language = language;
+    this.spawn = spawn;
   }
-}
 
-export function resolveOverlayBinaryPath(): string | undefined {
-  const override = process.env.VIXI_OVERLAY_BIN;
-  if (override && isExecutable(override)) return override;
-  const candidates: string[] = [];
-  for (const url of [
-    new URL("./vixi-overlay", import.meta.url),
-    new URL("../assets/vixi-overlay", import.meta.url),
-    new URL("../../assets/vixi-overlay", import.meta.url),
-  ]) {
-    candidates.push(NodeURL.fileURLToPath(url));
+  set(windowId: number, state: OverlayState, app: string): void {
+    if (!this.child) {
+      this.child = this.start();
+      const { words, rtl } = this.language ?? {};
+      if (words) this.send({ op: "strings", strings: { ...words, rtl } });
+    }
+    this.send({ op: "set", windowId, state, app });
   }
-  candidates.push(
-    NodePath.join(driverInstallDir(), BRANDED_MAC_APP_NAME, "Contents", "MacOS", "vixi-overlay"),
-    NodePath.join("/Applications", BRANDED_MAC_APP_NAME, "Contents", "MacOS", "vixi-overlay"),
-  );
-  return candidates.find(isExecutable);
-}
 
-export interface OverlayChildLike {
-  readonly stdin: NodeJS.WritableStream | null;
-  readonly stdout: NodeJS.ReadableStream | null;
-  kill(signal?: NodeJS.Signals): boolean;
-  once(event: "exit" | "error", listener: () => void): unknown;
-}
+  cursor(windowId: number, cursor: CursorMessage): Promise<Arrival> {
+    if (!this.child) return Promise.resolve(UNSEEN);
+    const id = this.nextId++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => settle(UNSEEN), ANSWER_MS);
+      const settle = (arrival: Arrival) => {
+        clearTimeout(timer);
+        this.waiting.delete(id);
+        resolve(arrival);
+      };
+      this.waiting.set(id, settle);
+      this.send({ op: "cursor", windowId, id, cursor });
+    });
+  }
 
-export interface NativeMacOverlayOptions {
-  readonly binaryPath?: () => string | undefined;
-  readonly spawn?: (command: string) => OverlayChildLike;
-}
+  follow(windowId: number, cursor: CursorMessage): void {
+    this.send({ op: "cursor", windowId, cursor });
+  }
 
-export class NativeMacOverlay implements ComputerOverlay {
-  private readonly resolveBinary: () => string | undefined;
-  private readonly spawnChild: (command: string) => OverlayChildLike;
-  private readonly listeners = new Set<(event: OverlayEvent) => void>();
-  private child: OverlayChildLike | undefined;
-  private buffer = "";
-  private closed = false;
+  handoff(windowId: number, message?: string): void {
+    this.send({ op: "handoff", windowId, open: message !== undefined, message });
+  }
 
-  constructor(options: NativeMacOverlayOptions = {}) {
-    this.resolveBinary = options.binaryPath ?? resolveOverlayBinaryPath;
-    this.spawnChild =
-      options.spawn ??
-      ((command) =>
-        NodeChildProcess.spawn(command, [], {
-          stdio: ["pipe", "pipe", "ignore"],
-        }));
+  interactive(on: boolean): void {
+    this.send({ op: "interactive", on });
+  }
+
+  remove(windowId: number): void {
+    this.send({ op: "remove", windowId });
+  }
+
+  onEvent(listener: (event: OverlayEvent) => void): void {
+    this.listeners.push(listener);
+  }
+
+  /** The overlay takes everything down and exits when its input ends. */
+  close(): void {
+    this.child?.stdin?.end();
+    this.child = undefined;
+  }
+
+  private start(): ChildLike | undefined {
+    if (performance.now() - this.startedAt < RESTART_MS) return undefined;
+    this.startedAt = performance.now();
+    const child = this.spawn();
+    if (!child) return undefined;
+    const gone = () => {
+      if (this.child !== child) return;
+      this.child = undefined;
+      for (const settle of this.waiting.values()) settle(UNSEEN);
+      this.emit({ event: "disconnected" });
+    };
+    child.once("exit", gone);
+    child.once("error", gone);
+    child.stdin?.on("error", gone);
+    let buffer = "";
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      const lines = (buffer + chunk).split("\n");
+      buffer = lines.pop() ?? "";
+      if (buffer.length > MAX_LINE) child.kill();
+      for (const line of lines) this.receive(line);
+    });
+    return child;
+  }
+
+  private receive(line: string): void {
+    let message: { event?: string; id?: number; ms?: number; visible?: boolean };
+    try {
+      message = JSON.parse(line) as typeof message;
+    } catch {
+      return;
+    }
+    if (message.event === "cursor") {
+      this.waiting.get(message.id ?? 0)?.({
+        ms: message.ms ?? 0,
+        visible: message.visible === true,
+      });
+    } else if (message.event === "button" || message.event === "window_closed") {
+      this.emit(message as OverlayEvent);
+    }
   }
 
   private emit(event: OverlayEvent): void {
     for (const listener of this.listeners) listener(event);
   }
 
-  private ensureProcess(): OverlayChildLike | undefined {
-    if (this.closed) return undefined;
-    if (this.child) return this.child;
-    const binary = this.resolveBinary();
-    if (!binary) return undefined;
-    let proc: OverlayChildLike;
-    try {
-      proc = this.spawnChild(binary);
-    } catch {
-      return undefined;
-    }
-    this.child = proc;
-    this.buffer = "";
-    const clear = () => {
-      if (this.child === proc) {
-        this.child = undefined;
-        if (!this.closed) this.emit({ event: "disconnected" });
-      }
-    };
-    proc.once("exit", clear);
-    proc.once("error", clear);
-    proc.stdin?.on("error", clear);
-    proc.stdout?.setEncoding("utf8");
-    proc.stdout?.on("data", (chunk: string) => {
-      this.buffer += chunk;
-      if (Buffer.byteLength(this.buffer, "utf8") > MAX_OVERLAY_LINE_BYTES) {
-        this.buffer = "";
-        proc.kill("SIGTERM");
-        clear();
-        return;
-      }
-      let nl: number;
-      while ((nl = this.buffer.indexOf("\n")) >= 0) {
-        const line = this.buffer.slice(0, nl).trim();
-        this.buffer = this.buffer.slice(nl + 1);
-        if (!line) continue;
-        try {
-          const parsed = JSON.parse(line) as unknown;
-          if (typeof parsed !== "object" || parsed === null) continue;
-          const ev = parsed as OverlayEvent;
-          if (
-            (ev.event === "action" &&
-              (ev.action === "stop" ||
-                ev.action === "take_control" ||
-                ev.action === "handoff_continue") &&
-              typeof ev.windowId === "number") ||
-            (ev.event === "window_closed" && typeof ev.windowId === "number")
-          ) {
-            this.emit(ev);
-          }
-        } catch {
-          // Ignore malformed stdout lines.
-        }
-      }
-    });
-    return proc;
+  private send(message: Record<string, unknown>): void {
+    this.child?.stdin?.write(`${JSON.stringify(message)}\n`);
   }
+}
 
-  private send(payload: Record<string, unknown>, launchIfStopped = false): void {
-    const proc = launchIfStopped ? this.ensureProcess() : this.child;
-    if (!proc?.stdin) return;
-    try {
-      proc.stdin.write(`${JSON.stringify(payload)}\n`);
-    } catch {
-      this.child = undefined;
-      if (!this.closed) this.emit({ event: "disconnected" });
-    }
-  }
-
-  attach(params: OverlayAttachParams): void {
-    this.send(
-      {
-        op: "attach",
-        windowId: params.windowId,
-        app: params.app,
-        ...(params.note !== undefined ? { note: params.note } : {}),
-        ...(params.threadId !== undefined ? { threadId: params.threadId } : {}),
-      },
-      true,
-    );
-  }
-
-  cursor(params: OverlayCursorParams): void {
-    this.send({
-      op: "cursor",
-      windowId: params.windowId,
-      ...(params.x !== undefined ? { x: params.x } : {}),
-      ...(params.y !== undefined ? { y: params.y } : {}),
-      ...(params.toX !== undefined ? { toX: params.toX } : {}),
-      ...(params.toY !== undefined ? { toY: params.toY } : {}),
-      ...(params.action !== undefined ? { action: params.action } : {}),
-      ...(params.label !== undefined ? { label: params.label } : {}),
-      ...(params.dir !== undefined ? { dir: params.dir } : {}),
-      ...(params.live !== undefined ? { live: params.live } : {}),
-      ...(params.durationMs !== undefined ? { durationMs: params.durationMs } : {}),
-    });
-  }
-
-  note(params: OverlayNoteParams): void {
-    this.send({
-      op: "note",
-      windowId: params.windowId,
-      note: params.note,
-    });
-  }
-
-  state(params: OverlayStateParams): void {
-    this.send({
-      op: "state",
-      windowId: params.windowId,
-      state: params.state,
-    });
-  }
-
-  handoff(params: OverlayHandoffParams): void {
-    this.send({
-      op: "handoff",
-      windowId: params.windowId,
-      open: params.open,
-      ...(params.message !== undefined ? { message: params.message } : {}),
-    });
-  }
-
-  detach(windowId: number): void {
-    this.send({ op: "detach", windowId });
-  }
-
-  detachAll(): void {
-    this.send({ op: "detach_all" });
-  }
-
-  onAction(listener: (event: OverlayEvent) => void): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  close(): void {
-    this.closed = true;
-    const proc = this.child;
-    this.child = undefined;
-    if (!proc) return;
-    try {
-      proc.stdin?.end();
-    } catch {
-      proc.kill("SIGTERM");
-    }
-  }
+function spawnOverlay(): ChildLike | undefined {
+  const binary = bundledFile("vixi-overlay");
+  return binary
+    ? NodeChildProcess.spawn(binary, [], { stdio: ["pipe", "pipe", "ignore"] })
+    : undefined;
 }

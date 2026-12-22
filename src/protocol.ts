@@ -1,8 +1,6 @@
 // Wire protocol between the `vixi-computer serve` daemon and its clients (`vixi-computer mcp`, UIs).
 // Transport: newline-delimited JSON over a 0600 Unix socket (or named pipe on Windows).
 
-export const PROTOCOL_VERSION = 1;
-
 export type ApprovalMode = "auto" | "ask";
 export type ConsentScope = "once" | "session" | "always" | "deny";
 export type PermissionName = "driver" | "accessibility" | "screen_recording" | "display";
@@ -10,8 +8,6 @@ export type PermissionName = "driver" | "accessibility" | "screen_recording" | "
 export interface CallerContext {
   /** Stable id of the agent thread/session; leases, cursors and consent key on it. */
   readonly threadId: string;
-  /** Short label painted on the synthetic agent cursor. */
-  readonly label?: string;
   /** Skip routine per-app approval prompts (sensitive actions still ask). */
   readonly autoApprove?: boolean;
 }
@@ -45,12 +41,14 @@ export interface SetupAction {
 
 export type ErrorCode =
   | "invalid"
-  | "background_unavailable"
   | "no_visible_change"
   | "lease_busy"
   | "user_active"
   | "stale_observation"
   | "stopped"
+  /** The user pressed Stop, or Take over, on the window. */
+  | "user_stopped"
+  | "user_took_over"
   | "driver_error";
 
 /** Every tool returns one of these. Agents branch on `status`. */
@@ -143,6 +141,7 @@ export type ComputerToolName = (typeof COMPUTER_TOOL_NAMES)[number];
 
 /** Daemon RPC methods. Tool calls go through `tool.call`. */
 export type DaemonRequest =
+  | { readonly id: number; readonly method: "version" }
   | { readonly id: number; readonly method: "health" }
   | {
       readonly id: number;

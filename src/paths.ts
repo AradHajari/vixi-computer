@@ -1,6 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 export function computerHome(): string {
   return process.env.VIXI_COMPUTER_HOME ?? NodePath.join(NodeOS.homedir(), ".vixi-computer");
@@ -29,4 +30,11 @@ export function ensurePrivateDir(dir: string): string {
   }
   assertOwnedPrivateDir(dir);
   return dir;
+}
+
+/** A file built into this package: next to the bundle, or in dist/ and assets/ when running from source. */
+export function bundledFile(name: string): string | undefined {
+  return [`./${name}`, `../dist/${name}`, `../assets/${name}`]
+    .map((path) => NodeURL.fileURLToPath(new URL(path, import.meta.url)))
+    .find((path) => NodeFS.existsSync(path));
 }

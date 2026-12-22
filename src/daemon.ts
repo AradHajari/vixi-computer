@@ -7,14 +7,27 @@ import * as NodePath from "node:path";
 
 import { defaultSocketPath } from "./client.ts";
 import { ConsentStore } from "./consent.ts";
-import { ensureMacDaemon, resolveDriverCommand } from "./driver/fetch.ts";
-import { McpStdioDriver, type Driver } from "./driver/mcpStdio.ts";
+import { driverRoot } from "./driver/fetch.ts";
+import {
+  driverBinary,
+  driverSocket,
+  installMacApp,
+  penSocket,
+  startMacApp,
+  stopMacApp,
+} from "./driver/macApp.ts";
+import { McpStdioDriver, type Drivers } from "./driver/mcpStdio.ts";
 import { ComputerEngine } from "./engine.ts";
-import { NativeMacOverlay, noopOverlay } from "./overlay.ts";
+import { NativeOverlay, noOverlay } from "./overlay.ts";
 import { computerHome, ensurePrivateDir } from "./paths.ts";
+import { AppPen } from "./pen.ts";
 import type { DaemonEvent, DaemonRequest, DaemonResponse } from "./protocol.ts";
+import { VERSION } from "./version.ts";
+import { systemLanguage } from "./words.ts";
 
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
+/** With no agent connected for this long the daemon ends, and the driver, app and overlay with it. */
+const IDLE_EXIT_MS = 10 * 60_000;
 
 function pidAlive(pid: number): boolean {
   try {
@@ -71,40 +84,49 @@ export function acquireLock(home = computerHome()): (() => void) | undefined {
   return undefined;
 }
 
-/** A driver started on first use with serialized crash restarts (no concurrent spawn leaks). */
-export function lazyDriver(): {
-  get: () => Promise<Driver>;
-  close: () => Promise<void>;
-} {
-  let active: McpStdioDriver | undefined;
-  let starting: Promise<McpStdioDriver> | undefined;
+async function startDriver(): Promise<McpStdioDriver> {
+  const env = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "0" };
+  const own = process.env.VIXI_CUA_DRIVER;
+  if (own) return McpStdioDriver.start({ command: own, env });
+  const root = driverRoot();
+  if (!root) throw new Error("cua-driver is not installed: run `vixi-computer setup`");
+  if (process.platform !== "darwin") {
+    const name = process.platform === "win32" ? "cua-driver.exe" : "cua-driver";
+    return McpStdioDriver.start({ command: NodePath.join(root, name), env });
+  }
+  const app = await installMacApp(root);
+  await startMacApp(app);
+  return McpStdioDriver.start({
+    command: driverBinary(app),
+    args: ["mcp", "--legacy-mcp", "--socket", driverSocket()],
+    env,
+  });
+}
+
+/** Driver sessions, each started on first use and again after it has died. */
+export function driverPool(start: () => Promise<McpStdioDriver> = startDriver): Drivers {
+  const sessions = new Map<string, Promise<McpStdioDriver>>();
+  // The first session installs and starts the app; the others wait for it.
+  let starting: Promise<unknown> = Promise.resolve();
   return {
-    get: async () => {
-      if (active?.alive) return active;
-      if (starting) return starting;
-      const cmd = resolveDriverCommand();
-      if (!cmd)
-        throw new Error(
-          "Vixi Computer Use driver is not installed: run `vixi-computer fetch-driver`",
-        );
-      starting = ensureMacDaemon(cmd)
-        .then(() => McpStdioDriver.start({ command: cmd.command, env: cmd.env }))
-        .then((drv) => {
-          active = drv;
-          return drv;
-        })
-        .finally(() => {
-          starting = undefined;
-        });
-      return starting;
+    get: async (session) => {
+      const existing = await sessions.get(session)?.catch(() => undefined);
+      if (existing?.alive) return existing;
+      const next = starting.then(start);
+      starting = next.catch(() => undefined);
+      sessions.set(session, next);
+      next.catch(() => sessions.delete(session));
+      return next;
     },
-    close: async () => {
-      const pending = starting;
-      const current = active;
-      starting = undefined;
-      active = undefined;
-      const resolved = current ?? (await pending?.catch(() => undefined));
-      await resolved?.close();
+    close: async (session) => {
+      const ending = session === undefined ? [...sessions.keys()] : [session];
+      await Promise.all(
+        ending.map(async (name) => {
+          const driver = await sessions.get(name)?.catch(() => undefined);
+          sessions.delete(name);
+          await driver?.close();
+        }),
+      );
     },
   };
 }
@@ -127,12 +149,21 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       for (const socket of connections) send(socket, { event: "consent", request });
     },
   });
-  const overlay = process.platform === "darwin" ? new NativeMacOverlay() : noopOverlay();
-  const driverHandle = lazyDriver();
-  const engine = new ComputerEngine({ driver: driverHandle.get, consent, overlay });
+  const mac = process.platform === "darwin";
+  const language = await systemLanguage();
+  const overlay = mac ? new NativeOverlay(language) : noOverlay;
+  const drivers = driverPool();
+  const engine = new ComputerEngine({
+    drivers,
+    consent,
+    overlay,
+    words: language.words,
+    ...(mac ? { pen: new AppPen(penSocket()) } : {}),
+  });
 
   let shuttingDown = false;
   let server: NodeNet.Server;
+  let idle: ReturnType<typeof setTimeout> | undefined;
 
   const shutdown = async () => {
     if (shuttingDown) return;
@@ -142,13 +173,19 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       engine.stop().catch(() => undefined),
       new Promise((resolve) => setTimeout(resolve, 1500)),
     ]);
-    await driverHandle.close().catch(() => undefined);
     overlay.close();
+    await drivers.close().catch(() => undefined);
+    if (mac) await stopMacApp();
     for (const socket of connections) socket.destroy();
     server.close();
     if (process.platform !== "win32") NodeFS.rmSync(socketPath, { force: true });
     release();
     process.exit(0);
+  };
+
+  const exitWhenIdle = () => {
+    clearTimeout(idle);
+    if (connections.size === 0) idle = setTimeout(() => void shutdown(), IDLE_EXIT_MS);
   };
 
   const handle = async (
@@ -158,6 +195,8 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     request: DaemonRequest,
   ): Promise<unknown> => {
     switch (request.method) {
+      case "version":
+        return { version: VERSION };
       case "health":
         return engine.health();
       case "tool.call":
@@ -207,6 +246,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
 
   server = NodeNet.createServer((socket) => {
     connections.add(socket);
+    clearTimeout(idle);
     const streams = new Set<string>();
     const threads = new Set<string>();
     let buffer = "";
@@ -258,6 +298,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       streams.clear();
       for (const threadId of threads) void engine.stop(threadId).catch(() => undefined);
       threads.clear();
+      exitWhenIdle();
     });
     socket.on("error", () => socket.destroy());
   });
@@ -269,6 +310,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
   });
   if (process.platform !== "win32") NodeFS.chmodSync(socketPath, 0o600);
 
+  exitWhenIdle();
   process.once("SIGINT", () => void shutdown());
   process.once("SIGTERM", () => void shutdown());
   return server;

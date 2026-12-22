@@ -85,66 +85,55 @@ export function healthFromDriver(
   };
 }
 
+const PRIVACY = "x-apple.systempreferences:com.apple.preference.security?Privacy_";
+const DESKTOP = "Sign in to a desktop session on this computer and unlock it";
+
+const SETUP: Readonly<
+  Record<
+    HealthReport["platform"],
+    Readonly<Record<PermissionName, Omit<SetupAction, "permission">>>
+  >
+> = {
+  darwin: {
+    driver: { label: "Run `vixi-computer setup` in a terminal" },
+    accessibility: {
+      label:
+        "Run `vixi-computer setup` in a terminal, then turn on Vixi Computer Use in Privacy & Security → Accessibility",
+      url: `${PRIVACY}Accessibility`,
+    },
+    screen_recording: {
+      label:
+        "Run `vixi-computer setup` in a terminal, then turn on Vixi Computer Use in Privacy & Security → Screen & System Audio Recording",
+      url: `${PRIVACY}ScreenCapture`,
+    },
+    display: { label: DESKTOP },
+  },
+  win32: {
+    driver: { label: "Run `vixi-computer setup` in a terminal" },
+    accessibility: { label: "Run the agent as your signed-in user, not elevated or as a service" },
+    screen_recording: {
+      label: "Run the agent as your signed-in user, not elevated or as a service",
+    },
+    display: { label: DESKTOP },
+  },
+  linux: {
+    driver: { label: "Run `vixi-computer setup` in a terminal" },
+    accessibility: {
+      label:
+        "Turn on desktop accessibility: gsettings set org.gnome.desktop.interface toolkit-accessibility true",
+    },
+    screen_recording: {
+      label: "Accept the desktop portal's screen capture prompt, or use an X11 session",
+    },
+    display: { label: DESKTOP },
+  },
+};
+
 export function setupActions(
   platform: HealthReport["platform"],
   missing: ReadonlyArray<PermissionName>,
 ): SetupAction[] {
-  return missing.map((permission): SetupAction => {
-    if (permission === "driver") {
-      return {
-        permission,
-        label: "Install Vixi Computer Use driver",
-        url: "npx vixi-computer fetch-driver",
-      };
-    }
-    if (platform === "darwin") {
-      if (permission === "accessibility") {
-        return {
-          permission,
-          label: "Turn on Vixi Computer Use in Privacy & Security → Accessibility",
-          url: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
-        };
-      }
-      if (permission === "screen_recording") {
-        return {
-          permission,
-          label:
-            "Turn on Vixi Computer Use in Privacy & Security → Screen & System Audio Recording",
-          url: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-        };
-      }
-      return { permission, label: "Unlock the Mac and stay signed in to a desktop session" };
-    }
-    if (platform === "win32") {
-      return permission === "display"
-        ? {
-            permission,
-            label: "Sign in to an interactive desktop session (not a locked or service session)",
-          }
-        : {
-            permission,
-            label: "Run the driver as your signed-in user, not elevated or as a service",
-            url: "ms-settings:privacy",
-          };
-    }
-    if (permission === "accessibility") {
-      return {
-        permission,
-        label: "Turn on desktop accessibility (AT-SPI)",
-        url: "gsettings set org.gnome.desktop.interface toolkit-accessibility true",
-      };
-    }
-    if (permission === "screen_recording") {
-      return {
-        permission,
-        label: "Allow screen capture (accept the desktop portal prompt, or use an X11 session)",
-      };
-    }
-    return {
-      permission,
-      label: "Run inside a graphical desktop session (DISPLAY or WAYLAND_DISPLAY set)",
-    };
-  });
+  return missing.map((permission) => ({ permission, ...SETUP[platform][permission] }));
 }
 
 export function setupOutcome(device: string, health: HealthReport): ToolOutcome | undefined {

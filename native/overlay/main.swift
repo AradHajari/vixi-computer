@@ -1,0 +1,105 @@
+// vixi-overlay: draws Vixi's outline, cursor and controls over the windows an agent is using. It only draws: it has no
+// permissions, sends no input, and takes its orders from the daemon that started it, over stdin.
+import AppKit
+
+final class Overlay: NSObject, NSApplicationDelegate {
+  private static let restInterval = 0.1
+  private static let trackInterval = 1.0 / 120
+  /// How long to keep following closely after a window last moved, and how long to wait for a window to appear.
+  private static let trackFor = 0.5
+  private static let missingFor = 2.0
+
+  private var strings = Strings()
+  private var sessions: [UInt32: Session] = [:]
+  private var missing: [UInt32: Double] = [:]
+  private var timer: Timer?
+  private var trackUntil = 0.0
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    let workspace = NSWorkspace.shared.notificationCenter
+    for name in [
+      NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
+    ] {
+      workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        self?.follow()
+      }
+    }
+    Thread.detachNewThread { [weak self] in
+      while let line = readLine() {
+        guard let command = Command.parse(line) else { continue }
+        DispatchQueue.main.async { self?.run(command) }
+      }
+      // End of input: the daemon is gone, and so is the reason to be here.
+      DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
+  }
+
+  private func run(_ command: Command) {
+    switch command {
+    case .strings(let strings):
+      self.strings = strings
+      for session in sessions.values { session.apply(strings) }
+    case .set(let window, let state, let app):
+      open(window, app: app).set(state, app: app, strings: strings)
+    case .cursor(let window, let id, let message):
+      let (time, visible) = open(window, app: "").show(message)
+      if let id { Event.cursor(id: id, ms: Int((time * 1000).rounded()), visible: visible).send() }
+    case .handoff(let window, let message):
+      open(window, app: "").handoff(message, strings: strings)
+    case .interactive(let on):
+      for session in sessions.values { session.interactive(on) }
+    case .remove(let window):
+      close(window)
+    }
+  }
+
+  private func open(_ id: UInt32, app: String) -> Session {
+    if let session = sessions[id] { return session }
+    let session = Session(id: id, app: app, strings: strings)
+    sessions[id] = session
+    follow()
+    return session
+  }
+
+  private func close(_ id: UInt32) {
+    missing[id] = nil
+    sessions.removeValue(forKey: id)?.close()
+    schedule()
+  }
+
+  private func follow() {
+    let now = CACurrentMediaTime()
+    for (id, session) in sessions {
+      if let info = WindowInfo(id) {
+        missing[id] = nil
+        if session.follow(info) { trackUntil = now + Self.trackFor }
+      } else if now - (missing[id] ?? now) > Self.missingFor {
+        close(id)
+        Event.windowClosed(id).send()
+      } else {
+        missing[id] = missing[id] ?? now
+      }
+    }
+    schedule()
+  }
+
+  /// Checks ten times a second while windows rest, and at display rate while one moves. Nothing runs without windows.
+  private func schedule() {
+    let interval: Double? =
+      sessions.isEmpty ? nil : CACurrentMediaTime() < trackUntil ? Self.trackInterval : Self.restInterval
+    guard timer?.timeInterval != interval else { return }
+    timer?.invalidate()
+    timer = interval.map { every in
+      let timer = Timer(timeInterval: every, repeats: true) { [weak self] _ in self?.follow() }
+      timer.tolerance = every / 4
+      RunLoop.main.add(timer, forMode: .common)
+      return timer
+    }
+  }
+}
+
+signal(SIGPIPE, SIG_IGN)
+let overlay = Overlay()
+NSApplication.shared.setActivationPolicy(.accessory)
+NSApplication.shared.delegate = overlay
+NSApplication.shared.run()

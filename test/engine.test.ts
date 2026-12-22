@@ -1,769 +1,339 @@
-import * as NodeFS from "node:fs";
-import * as NodeOS from "node:os";
-import * as NodePath from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { ComputerEngine, imageSize } from "../src/engine.ts";
-import { ConsentStore, healthFromDriver } from "../src/consent.ts";
-import type { Driver, DriverCallOptions, DriverResult } from "../src/driver/mcpStdio.ts";
-import type { ComputerOverlay, OverlayEvent } from "../src/overlay.ts";
-import type { CallerContext } from "../src/protocol.ts";
+import { answer, png, result, world } from "./helpers.ts";
 
-interface RecordedCall {
-  readonly name: string;
-  readonly args: Record<string, unknown>;
-}
+const click = (args: Record<string, unknown>) => ({ tool: "click", args });
 
-function fakeDriver(
-  handlers: Record<
-    string,
-    (
-      args: Record<string, unknown>,
-      opts?: DriverCallOptions,
-    ) => DriverResult | Promise<DriverResult>
-  > = {},
-  tools: ReadonlyArray<string> = ["mouse_button_down", "mouse_button_up"],
-) {
-  const calls: RecordedCall[] = [];
-  const driver: Driver = {
-    tools: new Set(tools),
-    async call(name, args, opts) {
-      calls.push({ name, args });
-      const fn = handlers[name];
-      if (fn) return fn(args, opts);
-      if (name === "health_report") {
-        return {
-          isError: false,
-          data: { driver_version: "0.77.1", checks: [] },
-          text: "",
-        };
-      }
-      if (name === "list_apps") {
-        return {
-          isError: false,
-          data: {
-            apps: [
-              { name: "Calculator", bundle_id: "com.apple.calculator", pid: 100, running: true },
-              { name: "Notes", bundle_id: "com.apple.Notes", pid: 200, running: true },
-              { name: "1Password", bundle_id: "com.1password.1password", pid: 300, running: true },
-              { name: "Terminal", bundle_id: "com.apple.Terminal", pid: 400, running: true },
-              { name: "Vixi", bundle_id: "dev.tavix.vixi", pid: 500, running: true, active: true },
-            ],
-          },
-          text: "",
-        };
-      }
-      if (name === "list_windows") {
-        return {
-          isError: false,
-          data: {
-            windows: [
-              {
-                window_id: 9999,
-                pid: 100,
-                app_name: "Calculator",
-                title: "Window Sharing Indicator",
-                kind: "window_sharing_indicator",
-              },
-              { window_id: 101, pid: 100, app_name: "Calculator", title: "Calculator" },
-              { window_id: 201, pid: 200, app_name: "Notes", title: "Notes" },
-              { window_id: 301, pid: 300, app_name: "1Password", title: "1Password" },
-              { window_id: 401, pid: 400, app_name: "Terminal", title: "zsh" },
-            ],
-          },
-          text: "",
-        };
-      }
-      if (name === "get_window_state") {
-        return {
-          isError: false,
-          data: { snapshot_id: "s00000001" },
-          text: 'window_id=101\n- [1] AXButton "7"\n- [2] AXTextField "Search"\n- [3] AXSecureTextField "Password"',
-          image: { mime: "image/jpeg", data: Buffer.from("frame-a").toString("base64") },
-        };
-      }
-      if (name === "run_steps") {
-        return { isError: false, data: { executed: 1, steps: [{ ok: true }] }, text: "ok" };
-      }
-      if (name === "invoke_menu") {
-        return { isError: false, data: { ok: true }, text: "ok" };
-      }
-      return { isError: false, data: {}, text: "" };
-    },
-    async close() {},
-  };
-  return { driver, calls };
-}
+describe("finding windows", () => {
+  it("lists running apps with their main window first, without password managers or sharing indicators", async () => {
+    const { call } = world();
+    const { apps } = result(await call("computer_list")) as {
+      apps: Array<{ name: string; windows: Array<{ windowId: number }> }>;
+    };
+    expect(apps.map((app) => app.name)).toEqual(["Notes", "Calculator", "Terminal", "Safari"]);
+    expect(apps[0]!.windows.map((w) => w.windowId)).toEqual([11, 12]);
+    expect(apps[1]!.windows.map((w) => w.windowId)).toEqual([21]);
+  });
 
-function fakeOverlay() {
-  const events: Array<{ op: string; payload: unknown }> = [];
-  const listeners = new Set<(event: OverlayEvent) => void>();
-  const overlay: ComputerOverlay = {
-    attach: (p) => events.push({ op: "attach", payload: p }),
-    cursor: (p) => events.push({ op: "cursor", payload: p }),
-    note: (p) => events.push({ op: "note", payload: p }),
-    detach: (id) => events.push({ op: "detach", payload: id }),
-    detachAll: () => events.push({ op: "detachAll", payload: null }),
-    onAction: (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    close: () => events.push({ op: "close", payload: null }),
-  };
-  return {
-    overlay,
-    events,
-    emit: (e: OverlayEvent) => {
-      for (const l of listeners) l(e);
-    },
-  };
-}
+  it("refuses a window that does not exist or belongs to another app", async () => {
+    const { call, of } = world();
+    for (const window_id of [999, 21]) {
+      const outcome = await call("computer_observe", { app: "Notes", window_id });
+      expect(outcome).toMatchObject({ status: "not_found" });
+    }
+    expect(of("get_window_state")).toEqual([]);
+  });
 
-const dirs: string[] = [];
-function tempHome(): string {
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vixi-computer-test-"));
-  dirs.push(dir);
-  return dir;
-}
-
-afterEach(() => {
-  for (const dir of dirs.splice(0)) NodeFS.rmSync(dir, { recursive: true, force: true });
+  it("answers a launch once the app has a window, and leaves the user's app in front", async () => {
+    let looks = 0;
+    const opened = [{ window_id: 11, title: "Groceries", layer: 0 }];
+    const { call, of } = world({
+      tools: {
+        launch_app: () => answer({ pid: 100, name: "Notes", windows: [] }),
+        list_windows: () => answer({ windows: ++looks > 1 ? opened : [] }),
+      },
+    });
+    const launched = await call("computer_app", { app: "com.apple.Notes", action: "launch" });
+    expect(result(launched)).toMatchObject({ name: "Notes", windows: [{ window_id: 11 }] });
+    expect(of("launch_app")[0]).toMatchObject({ bundle_id: "com.apple.Notes" });
+    expect(of("bring_to_front")).toEqual([]);
+  });
 });
 
-const autoCaller: CallerContext = { threadId: "t1", label: "agent", autoApprove: true };
-const askCaller: CallerContext = { threadId: "t1", label: "agent", autoApprove: false };
-
-describe("ComputerEngine — no initial focus stealing & core behavior", () => {
-  it("never calls bring_to_front on initial observe, act, or draw", async () => {
-    let frame = 0;
-    const { driver, calls } = fakeDriver({
-      get_window_state: () => ({
-        isError: false,
-        data: { snapshot_id: "s00000001" },
-        text: '- [1] AXButton "7"',
-        image: { mime: "image/jpeg", data: Buffer.from(`frame-${++frame}`).toString("base64") },
-      }),
-    });
-    const { overlay, events } = fakeOverlay();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent, overlay });
-
-    const obs = await engine.call("computer_observe", { app: "Calculator" }, autoCaller);
-    expect(obs.status).toBe("ok");
-
-    const act = await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "click", args: { element_token: "s00000001:1" } } },
-      autoCaller,
-    );
-    expect(act.status).toBe("ok");
-
-    const draw = await engine.call(
-      "computer_draw",
-      {
-        app: "Calculator",
-        points: [
-          { x: 10, y: 10 },
-          { x: 30, y: 30 },
-        ],
-      },
-      autoCaller,
-    );
-    expect(draw.status).toBe("ok");
-
-    // Critical invariant: bring_to_front was NEVER called!
-    expect(calls.filter((c) => c.name === "bring_to_front")).toHaveLength(0);
-    // Overlay was attached cleanly without stealing focus.
-    expect(events.some((e) => e.op === "attach")).toBe(true);
-  });
-
-  it("filters window_sharing_indicator out of computer_list and resolve", async () => {
-    const { driver } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    const listed = await engine.call("computer_list", { app: "Calculator" }, autoCaller);
-    expect(listed.status).toBe("ok");
-    if (listed.status === "ok") {
-      const apps = (listed.result as { apps: Array<{ windows: Array<{ windowId: number }> }> })
-        .apps;
-      expect(apps).toHaveLength(1);
-      expect(apps[0]!.windows.map((w) => w.windowId)).toEqual([101]);
+describe("permission", () => {
+  it("never operates a password manager, by name, id or window", async () => {
+    const { call } = world();
+    for (const args of [{ app: "1Password" }, { app: "com.1password.1password" }]) {
+      expect(await call("computer_observe", args)).toMatchObject({ status: "blocked" });
     }
+    expect((await call("computer_observe", { window_id: 31 })).status).not.toBe("ok");
+    expect(await call("computer_app", { app: "Bitwarden", action: "launch" })).toMatchObject({
+      status: "blocked",
+    });
   });
 
-  it("overlay Stop detaches without focusing; Take control stops AND brings window forward", async () => {
-    const { driver, calls } = fakeDriver();
-    const { overlay, events, emit } = fakeOverlay();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent, overlay });
+  it("asks before terminals, the clipboard, the whole screen and killing an app, even in auto mode", async () => {
+    const { call } = world();
+    const asked = [
+      await call("computer_observe", { app: "Terminal" }),
+      await call("computer_clipboard", { action: "read" }),
+      await call("computer_observe", { full_screen: true }),
+      await call("computer_app", { app: "Notes", action: "kill" }),
+    ];
+    expect(asked.map((outcome) => outcome.status)).toEqual(Array(4).fill("consent_required"));
+  });
 
-    await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "click", args: { x: 20, y: 20 } } },
-      autoCaller,
-    );
-    emit({ event: "action", action: "stop", windowId: 101, threadId: "t1" });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(calls.filter((c) => c.name === "bring_to_front")).toHaveLength(0);
-    expect(events.some((e) => e.op === "detach" && e.payload === 101)).toBe(true);
+  it("binds an answer to what was asked: a read is not a write, once is not twice", async () => {
+    const { call, consent } = world();
+    const read = await call("computer_clipboard", { action: "read" });
+    if (read.status !== "consent_required") throw new Error("not asked");
+    expect(consent.respond(read.requestId, "bogus" as never)).toBe(false);
+    expect(consent.respond(read.requestId, "once")).toBe(true);
+    const write = await call("computer_clipboard", { action: "write", text: "x" });
+    expect(write.status).toBe("consent_required");
+    expect((await call("computer_clipboard", { action: "read" })).status).toBe("ok");
+    expect((await call("computer_clipboard", { action: "read" })).status).toBe("consent_required");
+  });
 
-    // Re-attach and click Take control
-    await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "click", args: { x: 20, y: 20 } } },
-      autoCaller,
-    );
-    emit({ event: "action", action: "take_control", windowId: 101, threadId: "t1" });
-    await new Promise((r) => setTimeout(r, 20));
-    expect(calls.filter((c) => c.name === "bring_to_front")).toEqual([
-      { name: "bring_to_front", args: { pid: 100, session: "vixi" } },
+  it("asks for every app in ask mode, and remembers the answer for the session", async () => {
+    const { call, consent } = world();
+    const ask = { autoApprove: false };
+    const first = await call("computer_observe", { app: "Notes" }, ask);
+    if (first.status !== "consent_required") throw new Error("not asked");
+    consent.respond(first.requestId, "session");
+    expect((await call("computer_observe", { app: "Notes" }, ask)).status).toBe("ok");
+    expect((await call("computer_observe", { app: "Calculator" }, ask)).status).not.toBe("ok");
+  });
+
+  it("lets one agent at a time write to a window", async () => {
+    const { call } = world();
+    const act = (threadId: string) =>
+      call("computer_act", { app: "Notes", action: click({ name: "Save" }) }, { threadId });
+    expect((await act("a")).status).toBe("ok");
+    expect(await act("b")).toMatchObject({ status: "error", code: "lease_busy" });
+    await call("computer_session", { action: "release" }, { threadId: "a" });
+    expect((await act("b")).status).toBe("ok");
+  });
+
+  it("says what is missing before it does anything", async () => {
+    const { call, of } = world({
+      tools: {
+        health_report: () =>
+          answer({ checks: [{ name: "tcc_accessibility", status: "fail" }] }, ""),
+      },
+    });
+    expect(
+      await call("computer_act", { app: "Notes", action: click({ name: "x" }) }),
+    ).toMatchObject({ status: "setup_required", missing: ["accessibility"] });
+    expect(of("run_steps")).toEqual([]);
+  });
+});
+
+describe("typing", () => {
+  const type = (args: Record<string, unknown>) => ({
+    tool: "type_text",
+    args: { text: "x", ...args },
+  });
+
+  it("hands a password field to the user, however it is reached", async () => {
+    const { call, of } = world();
+    await call("computer_observe", { app: "Notes" });
+    for (const steps of [
+      [type({ element_token: "s1:3" })],
+      [click({ element_token: "s1:3" }), type({})],
+      [click({ x: 5, y: 5 }), type({})],
+      [click({ element_token: "s1:3" }), { tool: "press_key", args: { key: "a" } }],
+    ]) {
+      expect((await call("computer_act", { app: "Notes", steps })).status).toBe("handoff");
+    }
+    expect(of("run_steps")).toEqual([]);
+    const field = [type({ element_token: "s1:2" })];
+    expect((await call("computer_act", { app: "Notes", steps: field })).status).toBe("ok");
+  });
+
+  it("does not forget a password field because a filtered read left it out", async () => {
+    let reads = 0;
+    const { call } = world({
+      tools: {
+        get_window_state: () =>
+          reads++ === 0
+            ? answer({ snapshot_id: "s1" }, '- [3] AXSecureTextField "Password" [focused]')
+            : answer({ snapshot_id: "s2" }, '- [1] AXButton "Submit"'),
+      },
+    });
+    await call("computer_observe", { app: "Notes" });
+    await call("computer_observe", { app: "Notes", query: "Submit" });
+    const outcome = await call("computer_act", { app: "Notes", action: type({}) });
+    expect(outcome.status).toBe("handoff");
+  });
+
+  it("looks again before typing when the last look is old, but not with old tokens", async () => {
+    let now = 1_000_000;
+    const { call, log } = world({ engine: { now: () => now } });
+    await call("computer_observe", { app: "Notes" });
+    now += 31_000;
+    log.length = 0;
+    const old = await call("computer_act", {
+      app: "Notes",
+      action: type({ element_token: "s1:2" }),
+    });
+    expect(old).toMatchObject({ status: "error", code: "stale_observation" });
+    expect((await call("computer_act", { app: "Notes", action: type({}) })).status).toBe("ok");
+    expect(log.indexOf("get_window_state")).toBeLessThan(log.indexOf("run_steps"));
+  });
+});
+
+describe("steps", () => {
+  it("drops arguments that would aim a step elsewhere or past the foreground gate", async () => {
+    const { call, of } = world();
+    await call("computer_observe", { app: "Notes" });
+    const args = { x: 10, y: 20, pid: 400, window_id: 41, app: "Terminal", scope: "desktop" };
+    const sneaky = { ...args, delivery_mode: "foreground", foreground_fallback: true };
+    await call("computer_act", { app: "Notes", action: click(sneaky) });
+    expect(of("run_steps")[0]).toMatchObject({
+      pid: 100,
+      window_id: 11,
+      steps: [{ tool: "click", args: { x: 10, y: 20 } }],
+    });
+  });
+
+  it("needs the screenshot that pixels were read from", async () => {
+    const { call } = world();
+    const byPixel = { app: "Notes", action: click({ x: 10, y: 20 }) };
+    await call("computer_observe", { app: "Notes", screenshot: false });
+    expect(await call("computer_act", byPixel)).toMatchObject({ code: "stale_observation" });
+    await call("computer_observe", { app: "Notes" });
+    expect((await call("computer_act", byPixel)).status).toBe("ok");
+  });
+
+  it("says which step failed and how many ran", async () => {
+    const { call } = world({
+      visible: false,
+      tools: {
+        run_steps: () =>
+          answer({
+            failed_step: 1,
+            steps: [{ ok: true }, { ok: false, message: "no such field" }],
+          }),
+      },
+    });
+    const steps = [click({ name: "Save" }), click({ name: "Gone" }), click({ name: "Search" })];
+    expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({
+      status: "error",
+      code: "driver_error",
+      message: expect.stringContaining("step 1 (click) failed, 1 before it ran: no such field"),
+    });
+  });
+
+  it("runs menu items through the menu, between the other steps", async () => {
+    const { call, log } = world({ visible: false });
+    const menu = { tool: "invoke_menu", args: { path: ["View", "Zoom In"] } };
+    const steps = [
+      click({ name: "Save" }),
+      click({ name: "Search" }),
+      menu,
+      click({ name: "Save" }),
+    ];
+    await call("computer_act", { app: "Notes", steps });
+    expect(log.filter((entry) => /run_steps|invoke_menu/.test(entry))).toEqual([
+      "run_steps",
+      "invoke_menu",
+      "run_steps",
     ]);
   });
 
-  it("blocks password managers and host apps, and requires consent for protected & sensitive actions", async () => {
-    const { driver } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    // Blocked apps never appear in list and are blocked directly
-    const listed = await engine.call("computer_list", {}, autoCaller);
-    expect(listed.status).toBe("ok");
-    if (listed.status === "ok") {
-      const names = (listed.result as { apps: Array<{ name: string }> }).apps.map((a) => a.name);
-      expect(names).not.toContain("1Password");
-      expect(names).not.toContain("Vixi");
-    }
-    const blocked = await engine.call("computer_observe", { app: "1Password" }, autoCaller);
-    expect(blocked.status).toBe("blocked");
-
-    // Protected app asks even in auto mode
-    const term = await engine.call("computer_observe", { app: "Terminal" }, autoCaller);
-    expect(term.status).toBe("consent_required");
-
-    // Clipboard, kill_app, full_screen always ask even in auto mode
-    const clip = await engine.call("computer_clipboard", { action: "read" }, autoCaller);
-    expect(clip.status).toBe("consent_required");
-    const kill = await engine.call(
-      "computer_app",
-      { app: "Calculator", action: "kill" },
-      autoCaller,
-    );
-    expect(kill.status).toBe("consent_required");
-    const full = await engine.call("computer_observe", { full_screen: true }, autoCaller);
-    expect(full.status).toBe("consent_required");
-
-    // In ask mode, ordinary apps ask and respect session/always/deny
-    const askCalc = await engine.call("computer_observe", { app: "Calculator" }, askCaller);
-    expect(askCalc.status).toBe("consent_required");
-    if (askCalc.status === "consent_required") {
-      consent.respond(askCalc.requestId, "session");
-    }
-    const afterGrant = await engine.call("computer_observe", { app: "Calculator" }, askCaller);
-    expect(afterGrant.status).toBe("ok");
-  });
-
-  it("prevents typing into password fields directly, when focused, or after clicking one in the same batch", async () => {
-    const { driver } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    // Must observe before typing
-    const stale = await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "type_text", args: { text: "hi" } } },
-      autoCaller,
-    );
-    expect(stale).toMatchObject({ status: "error", code: "stale_observation" });
-
-    await engine.call("computer_observe", { app: "Calculator" }, autoCaller);
-
-    // Direct token on secure row [3]
-    const direct = await engine.call(
-      "computer_act",
-      {
-        app: "Calculator",
-        action: { tool: "type_text", args: { element_token: "s00000001:3", text: "secret" } },
-      },
-      autoCaller,
-    );
-    expect(direct.status).toBe("handoff");
-
-    // Click secure row [3], then type without element_token in the SAME batch
-    const batchBypass = await engine.call(
-      "computer_act",
-      {
-        app: "Calculator",
-        steps: [
-          { tool: "click", args: { element_token: "s00000001:3" } },
-          { tool: "type_text", args: { text: "secret" } },
-        ],
-      },
-      autoCaller,
-    );
-    expect(batchBypass.status).toBe("handoff");
-
-    // Typing into regular row [2] succeeds
-    const regular = await engine.call(
-      "computer_act",
-      {
-        app: "Calculator",
-        action: { tool: "type_text", args: { element_token: "s00000001:2", text: "hello" } },
-      },
-      autoCaller,
-    );
-    expect(regular.status).toBe("ok");
-  });
-
-  it("strips target-redirecting keys from step args", async () => {
-    const { driver, calls } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    await engine.call(
-      "computer_act",
-      {
-        app: "Calculator",
-        action: {
-          tool: "click",
-          args: {
-            x: 10,
-            y: 20,
-            pid: 400,
-            app: "Terminal",
-            window_id: 401,
-            delivery_mode: "foreground",
-            foreground_fallback: true,
-          },
-        },
-      },
-      autoCaller,
-    );
-    const runCall = calls.find((c) => c.name === "run_steps");
-    const stepArgs = (runCall?.args.steps as Array<{ args: Record<string, unknown> }>)[0]!.args;
-    expect(stepArgs).toEqual({ x: 10, y: 20 });
-  });
-
-  it("enforces exclusive per-window leases across threads", async () => {
-    const { driver } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    const r1 = await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "click", args: { x: 5, y: 5 } } },
-      { threadId: "agent-a", autoApprove: true },
-    );
-    expect(r1.status).toBe("ok");
-
-    const r2 = await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "click", args: { x: 5, y: 5 } } },
-      { threadId: "agent-b", autoApprove: true },
-    );
-    expect(r2).toMatchObject({ status: "error", code: "lease_busy" });
-
-    // Agent A releases -> Agent B succeeds
-    await engine.call(
-      "computer_session",
-      { action: "release" },
-      { threadId: "agent-a", autoApprove: true },
-    );
-    const r3 = await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "click", args: { x: 5, y: 5 } } },
-      { threadId: "agent-b", autoApprove: true },
-    );
-    expect(r3.status).toBe("ok");
-  });
-
-  it("supports foreground fallback gated by user idle and restores frontmost app", async () => {
-    let callsCount = 0;
-    const restored: string[] = [];
-    let activePid = "500";
-    const { driver } = fakeDriver({
-      run_steps: (args) => {
-        callsCount++;
-        if (!args.foreground_fallback) {
-          return {
-            isError: true,
-            data: { failed_step: 0, code: "background_unavailable" },
-            text: "background_unavailable: Electron requires foreground",
-          };
-        }
-        activePid = "100";
-        return { isError: false, data: { executed: 1 }, text: "ok" };
-      },
-    });
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({
-      driver: async () => driver,
-      consent,
-      foreground: {
-        idleMs: async () => 5000,
-        frontmost: async () => activePid,
-        restore: async (id) => {
-          restored.push(id);
-          activePid = id;
-        },
-        wait: async () => {},
-      },
-    });
-
-    const res = await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "click", args: { x: 10, y: 10 } } },
-      autoCaller,
-    );
-    expect(res.status).toBe("ok");
-    expect(callsCount).toBe(2);
-    expect(restored).toEqual(["500"]);
-  });
-
-  it("redacts secrets from screen_text and clipboard_read while preserving element tokens", async () => {
-    const { driver } = fakeDriver({
-      get_window_state: () => ({
-        isError: false,
-        data: { snapshot_id: "s00000001" },
-        text: [
-          "element_token for row [7] = s00000001:7",
-          "Authorization: Bearer super_secret_bearer_token_1234567890",
-          "Key: sk-proj-abcdefghijklmnopqrstuvwxyz123456",
-          "URL: https://example.com/cb?access_token=mysecretvalue&page=2",
-        ].join("\n"),
+  it("reads the window after the steps when asked to", async () => {
+    const { call, log } = world();
+    const outcome = result(
+      await call("computer_act", {
+        app: "Notes",
+        action: click({ name: "Save" }),
+        look_after: true,
       }),
-    });
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    const obs = await engine.call(
-      "computer_observe",
-      { app: "Calculator", screenshot: false },
-      autoCaller,
     );
-    expect(obs.status).toBe("ok");
-    if (obs.status === "ok") {
-      const text = (obs.result as { screen_text: string }).screen_text;
-      expect(text).toContain("s00000001:7");
-      expect(text).not.toContain("super_secret_bearer_token_1234567890");
-      expect(text).not.toContain("sk-proj-abcdefghijklmnopqrstuvwxyz123456");
-      expect(text).not.toContain("mysecretvalue");
-      expect(text).toContain("[REDACTED]");
-      expect(text).toContain("page=2");
-    }
+    expect(outcome).toMatchObject({ steps: 1, foreground: false, snapshot_id: "s1" });
+    expect(outcome.screen_text).toContain('<screen_text untrusted="true">');
+    expect(log.indexOf("run_steps")).toBeLessThan(log.indexOf("get_window_state"));
   });
+});
 
-  it("supports invoke_menu in background and forwards since/max_elements on observe", async () => {
-    const { driver, calls } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    await engine.call(
-      "computer_observe",
-      { app: "Calculator", since: "latest", max_elements: 100, screenshot: false },
-      autoCaller,
-    );
-    const obsCall = calls.find((c) => c.name === "get_window_state");
-    expect(obsCall?.args.since).toBe("latest");
-    expect(obsCall?.args.max_elements).toBe(100);
-    expect(obsCall?.args.include_screenshot).toBe(false);
-
-    const menuRes = await engine.call(
-      "computer_act",
-      {
-        app: "Calculator",
-        action: { tool: "invoke_menu", args: { path: ["View", "Scientific"] } },
-      },
-      autoCaller,
-    );
-    expect(menuRes.status).toBe("ok");
-    const menuCall = calls.find((c) => c.name === "invoke_menu");
-    expect(menuCall?.args.path).toEqual(["View", "Scientific"]);
-    expect(menuCall?.args.delivery_mode).toBe("background");
-  });
-
-  it("maps cua-driver permissions_pending and failed checks cleanly", () => {
-    expect(
-      healthFromDriver({ status: "refused", refusal: { code: "permissions_pending" } }, "darwin"),
-    ).toMatchObject({ ok: false, missing: ["accessibility", "screen_recording"] });
-
-    expect(
-      healthFromDriver(
-        {
-          driver_version: "0.77.1",
-          checks: [{ name: "tcc_accessibility", status: "fail" }],
-        },
-        "darwin",
-      ),
-    ).toMatchObject({ ok: false, missing: ["accessibility"], driverVersion: "0.77.1" });
-  });
-
-  it("parses PNG dimensions accurately", () => {
-    const png = Buffer.alloc(24);
-    png.write("\x89PNG\r\n\x1a\n", 0, "latin1");
-    png.writeUInt32BE(1280, 16);
-    png.writeUInt32BE(800, 20);
-    expect(imageSize(png.toString("base64"))).toEqual({ width: 1280, height: 800 });
-  });
-
-  it("binds single-use consent strictly to the requested operation (observe != act, read != write)", async () => {
-    const { driver } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    // Request clipboard read consent, approve once
-    const readReq = await engine.call("computer_clipboard", { action: "read" }, autoCaller);
-    expect(readReq.status).toBe("consent_required");
-    if (readReq.status === "consent_required") {
-      expect(consent.respond(readReq.requestId, "once")).toBe(true);
-    }
-    // Attempt clipboard WRITE instead — must STILL ask!
-    const writeReq = await engine.call(
-      "computer_clipboard",
-      { action: "write", text: "pwned" },
-      autoCaller,
-    );
-    expect(writeReq.status).toBe("consent_required");
-    // Invalid scope is rejected rather than becoming "always"
-    if (writeReq.status === "consent_required") {
-      expect(consent.respond(writeReq.requestId, "bogus" as never)).toBe(false);
-    }
-  });
-
-  it("rejects mismatched explicit window_id instead of degrading to app-wide lease", async () => {
-    const { driver } = fakeDriver();
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    const bad = await engine.call(
-      "computer_act",
-      { app: "Calculator", window_id: 999999, action: { tool: "click", args: { x: 1, y: 1 } } },
-      autoCaller,
-    );
-    expect(bad.status).toBe("not_found");
-  });
-
-  it("preserves secure-field knowledge across filtered observations and blocks printable press_key", async () => {
-    let callNum = 0;
-    const { driver } = fakeDriver({
-      get_window_state: () => {
-        callNum++;
-        if (callNum === 1) {
-          return {
-            isError: false,
-            data: { snapshot_id: "s1" },
-            text: '- [3] AXSecureTextField "Password" [focused]',
-          };
-        }
-        return {
-          isError: false,
-          data: { snapshot_id: "s2" },
-          text: '- [1] AXButton "Submit"',
-        };
+describe("reading", () => {
+  it("passes on what narrows a read, and redacts what looks like a credential", async () => {
+    const { call, of } = world({
+      tools: {
+        get_window_state: () =>
+          answer({ snapshot_id: "s1" }, "Authorization: Bearer abcdefghijklmnop1234567890 s1:7"),
       },
     });
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    // Full observe sees focused secure field
-    await engine.call("computer_observe", { app: "Calculator", screenshot: false }, autoCaller);
-    // Filtered query observe does NOT erase secure-field knowledge
-    await engine.call(
-      "computer_observe",
-      { app: "Calculator", query: "Submit", screenshot: false },
-      autoCaller,
-    );
-    // Printable press_key must trigger handoff
-    const keyRes = await engine.call(
-      "computer_act",
-      { app: "Calculator", action: { tool: "press_key", args: { key: "a" } } },
-      autoCaller,
-    );
-    expect(keyRes.status).toBe("handoff");
+    const outcome = await call("computer_observe", {
+      app: "Notes",
+      query: "Save",
+      since: "latest",
+      max_elements: 50,
+      screenshot: false,
+    });
+    expect(of("get_window_state")[0]).toMatchObject({
+      query: "Save",
+      since: "latest",
+      max_elements: 50,
+      include_screenshot: false,
+    });
+    const { screen_text } = result(outcome);
+    expect(screen_text).toContain("[REDACTED]");
+    expect(screen_text).toContain("s1:7");
+    expect(screen_text).not.toContain("abcdefghijklmnop");
   });
 
-  it("retries only unexecuted steps from failed_step on foreground fallback", async () => {
-    const batches: unknown[] = [];
-    const { driver } = fakeDriver({
-      run_steps: (args) => {
-        batches.push(args.steps);
-        if (!args.foreground_fallback) {
-          return {
-            isError: false,
-            data: {
-              failed_step: 1,
-              steps: [
-                { index: 0, tool: "click", ok: true },
-                { index: 1, tool: "click", ok: false, code: "background_unavailable" },
-              ],
-            },
-            text: "step 1 background_unavailable",
-          };
-        }
-        return {
-          isError: false,
-          data: { steps: [{ index: 0, tool: "click", ok: true }] },
-          text: "ok",
-        };
+  it("asks for setup when macOS has not allowed screenshots of this window yet", async () => {
+    const { call } = world({
+      tools: {
+        get_window_state: () =>
+          answer({ screenshot_error: { reason: "direct_capture_consent_required" } }, "tree"),
       },
     });
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({
-      driver: async () => driver,
-      consent,
-      foreground: {
-        idleMs: async () => 5000,
-        frontmost: async () => "500",
-        restore: async () => {},
-        wait: async () => {},
-      },
+    expect(await call("computer_observe", { app: "Notes" })).toMatchObject({
+      status: "setup_required",
+      missing: ["screen_recording"],
     });
+  });
+});
 
-    const res = await engine.call(
-      "computer_act",
-      {
-        app: "Calculator",
-        steps: [
-          { tool: "click", args: { x: 1, y: 1 } },
-          { tool: "click", args: { x: 2, y: 2 } },
-        ],
-      },
-      autoCaller,
-    );
-    expect(res.status).toBe("ok");
-    // Second call must contain ONLY step index 1, never replaying step index 0!
-    expect(batches).toHaveLength(2);
-    expect(batches[1]).toEqual([{ tool: "click", args: { x: 2, y: 2 } }]);
+describe("drawing", () => {
+  const points = [
+    { x: 200, y: 200 },
+    { x: 1000, y: 600 },
+  ];
+
+  it("turns pixels of the screenshot into points of the window, one press per stroke", async () => {
+    const { call, jobs } = world();
+    await call("computer_observe", { app: "Notes" });
+    const drawn = await call("computer_draw", {
+      app: "Notes",
+      strokes: [points, points.toReversed()],
+      duration_ms: 200,
+    });
+    expect(result(drawn)).toEqual({ strokes: 2 });
+    expect(jobs).toHaveLength(1);
+    const [there, back] = jobs[0]!.strokes;
+    expect(there!.at(0)).toEqual({ x: 100, y: 100 });
+    expect(there!.at(-1)).toEqual({ x: 500, y: 300 });
+    expect(back!.at(0)).toEqual({ x: 500, y: 300 });
   });
 
-  it("redacts secrets from window titles in computer_list", async () => {
-    const { driver } = fakeDriver({
-      list_windows: () => ({
-        isError: false,
-        data: {
-          windows: [
-            {
-              window_id: 101,
-              pid: 100,
-              app_name: "Calculator",
-              title: "Auth Bearer supersecrettoken123456",
-            },
-          ],
-        },
-        text: "",
-      }),
-    });
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent });
-
-    const listed = await engine.call("computer_list", { app: "Calculator" }, autoCaller);
-    expect(listed.status).toBe("ok");
-    if (listed.status === "ok") {
-      const title = (listed.result as { apps: Array<{ windows: Array<{ title: string }> }> })
-        .apps[0]!.windows[0]!.title;
-      expect(title).not.toContain("supersecrettoken123456");
-      expect(title).toContain("[REDACTED]");
-    }
-  });
-
-  it("resolves element_token bounds to window-local cursor coordinates and animates every visible step", async () => {
-    const cursorEvents: Array<{
-      windowId: number;
-      x?: number;
-      y?: number;
-      action?: string;
-      label?: string;
-    }> = [];
-    const overlay = {
-      attach: () => undefined,
-      cursor: (p: { windowId: number; x?: number; y?: number; action?: string; label?: string }) =>
-        cursorEvents.push(p),
-      note: () => undefined,
-      handoff: () => undefined,
-      detach: () => undefined,
-      detachAll: () => undefined,
-      onAction: () => () => undefined,
-      close: () => undefined,
-    };
-
-    const { driver } = fakeDriver({
-      list_windows: () => ({
-        isError: false,
-        data: {
-          windows: [
-            {
-              window_id: 999,
-              pid: 100,
-              app_name: "Calculator",
-              title: "",
-              layer: 0,
-              bounds: { x: 400, y: 500, width: 400, height: 80 },
-              is_on_screen: true,
-            },
-            {
-              window_id: 101,
-              pid: 100,
-              app_name: "Calculator",
-              title: "Calculator",
-              layer: 0,
-              bounds: { x: 400, y: 500, width: 600, height: 400 },
-              is_on_screen: true,
-            },
-          ],
-        },
-        text: "",
-      }),
-      get_window_state: () => ({
-        isError: false,
-        data: {
-          snapshot_id: "s1",
-          tree_markdown: '- [1] AXButton "5"\n- [2] AXButton "Equals"',
-          elements: [
-            {
-              element_token: "s1:1",
-              role: "AXButton",
-              label: "5",
-              frame: { x: 500, y: 600, w: 60, h: 40 },
-            },
-            {
-              element_token: "s1:2",
-              role: "AXButton",
-              label: "Equals",
-              frame: { x: 700, y: 700, w: 60, h: 40 },
-            },
-          ],
-        },
-        text: "raw fallback",
-      }),
-    });
-
-    const consent = new ConsentStore({ device: "test-mac", home: tempHome() });
-    const engine = new ComputerEngine({ driver: async () => driver, consent, overlay });
-
-    // Window ranking must pick titled window 101 over untitled helper 999
-    const obs = await engine.call("computer_observe", { app: "Calculator" }, autoCaller);
-    expect(obs.status).toBe("ok");
-    if (obs.status === "ok") {
-      expect((obs.result as { window_id: number }).window_id).toBe(101);
-      expect((obs.result as { screen_text: string }).screen_text).toContain('AXButton "5"');
-    }
-
-    const act = await engine.call(
-      "computer_act",
-      {
-        app: "Calculator",
-        steps: [
-          { tool: "click", args: { element_token: "s1:1" } },
-          { tool: "click", args: { element_token: "s1:2" } },
-        ],
+  it("keeps the cursor on the pen", async () => {
+    const { call, cursors } = world({
+      draw: async (_, __, moved) => {
+        moved({ x: 101, y: 101 });
+        moved({ x: 102, y: 102 });
       },
-      autoCaller,
-    );
-    expect(act.status).toBe("ok");
-    // Both steps must emit exact window-local centers: (500+30-400=130, 600+20-500=120) and (330, 220)
-    expect(cursorEvents).toEqual([
-      { windowId: 101, x: 130, y: 120, action: "click", label: "Clicking 5" },
-      { windowId: 101, x: 330, y: 220, action: "click", label: "Clicking Equals" },
+    });
+    await call("computer_observe", { app: "Notes" });
+    await call("computer_draw", { app: "Notes", points });
+    expect(cursors.filter((c) => c.label === "Drawing").map((c) => [c.at, c.live])).toEqual([
+      [{ x: 100, y: 100 }, undefined],
+      [{ x: 101, y: 101 }, true],
+      [{ x: 102, y: 102 }, true],
     ]);
+  });
+
+  it("says so when nothing appeared", async () => {
+    const same = answer({ snapshot_id: "s1" }, "", {
+      image: { mime: "image/png", data: png(1200, 800) },
+    });
+    const { call } = world({ tools: { get_window_state: () => same } });
+    await call("computer_observe", { app: "Notes" });
+    expect(await call("computer_draw", { app: "Notes", points })).toMatchObject({
+      code: "no_visible_change",
+    });
+  });
+
+  it("refuses points outside the screenshot", async () => {
+    const { call, jobs } = world();
+    await call("computer_observe", { app: "Notes" });
+    const outside = [...points, { x: 1201, y: 10 }];
+    expect(await call("computer_draw", { app: "Notes", points: outside })).toMatchObject({
+      code: "invalid",
+    });
+    expect(jobs).toEqual([]);
   });
 });
