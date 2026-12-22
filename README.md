@@ -31,7 +31,7 @@ last one are cut. They were filmed in a macOS virtual machine by [`scripts/demo.
 
 | Video                                      | Model             | Length      | Tokens | API cost |
 | ------------------------------------------ | ----------------- | ----------- | -----: | -------: |
-| A report and a whiteboard, one spreadsheet | Gemini Helium     | 5 min 53 s  |  1.85M |    $0.53 |
+| A report and a whiteboard, one spreadsheet | Gemini Helium     | 4 min 12 s  |  1.74M |    $0.46 |
 | The Starry Night, by hand                  | Gemini Helium     | 18 min 21 s |  2.80M |    $0.86 |
 | A bearing housing, from its drawing        | Claude Sonnet 5.6 | 16 min 14 s |  9.97M |    $2.31 |
 
@@ -41,7 +41,7 @@ again with every call: 92 to 98% of the input came from the cache.
 
 **A report and a whiteboard, one spreadsheet** (preview above, at 8×). **Gemini Helium** reads sales from a PDF and costs from a
 photo of a whiteboard, types them into LibreOffice Calc, adds formulas for revenue, profit and margin, sorts and formats the
-table, inserts a titled chart and saves the file. It takes 31 tool calls, 24 of them batches with 180 steps in all.
+table, inserts a titled chart and saves the file. It takes 27 tool calls, 22 of them batches of steps.
 
 **The Starry Night, by hand** (preview below, at 60×). **Gemini Helium** looks at Van Gogh's painting in Preview and paints it in
 [Krita](https://krita.org) with 682 brush strokes, in 29 tool calls.
