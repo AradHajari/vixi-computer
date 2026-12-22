@@ -229,4 +229,4 @@ npm run bench:schema       # tokens the tool list costs, next to other servers
 
 ## License
 
-[MIT](LICENSE). cua-driver is MIT too; see [NOTICE](NOTICE).
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE). cua-driver is MIT; see [NOTICE](NOTICE).

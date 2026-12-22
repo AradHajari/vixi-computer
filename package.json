@@ -2,7 +2,7 @@
   "name": "vixi-computer",
   "version": "2.0.0",
   "description": "Background, per-window computer use for coding agents over MCP, without stealing your mouse or keyboard focus.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "homepage": "https://tavix.dev/computer",
   "repository": {
