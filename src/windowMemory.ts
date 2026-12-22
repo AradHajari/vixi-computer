@@ -25,6 +25,8 @@ interface Shot extends Size {
 }
 
 interface Seen {
+  /** The app the window is of: window ids are used again. */
+  readonly pid: number;
   outline?: Outline;
   /** The outline the agent was given last. Vixi reads for itself in between. */
   told?: Outline;
@@ -34,6 +36,12 @@ interface Seen {
   shot?: Shot;
   /** Where the last click or typing went: text typed next probably goes to the same place. */
   focus?: WindowPoint | undefined;
+}
+
+interface Place {
+  readonly windowId: number;
+  readonly pid: number;
+  readonly bounds?: Rect;
 }
 
 export interface Recorded {
@@ -54,12 +62,15 @@ export class WindowMemory {
    * Remembers a `get_window_state` result, which the agent is told or not. Only a read with a screenshot says where the
    * window is, so `bounds` does too.
    */
-  record(windowId: number, state: Json, bounds?: Rect, told = true): Recorded {
-    const seen = this.seen(windowId);
+  record({ windowId, pid, bounds }: Place, state: Json, told = true): Recorded {
+    const known = this.windows.get(windowId);
+    const seen: Seen = known?.pid === pid ? known : { pid, refs: new Map() };
+    this.windows.set(windowId, seen);
     const before = seen.told;
     const after = outlineOf(state, bounds);
-    const since = adopt(seen.outline, after, () => `e${++this.refs}`);
-    const pairs = before === seen.outline ? since : pairsOf(before, after);
+    const pairs = pairsOf(before, after);
+    const since = before === seen.outline ? pairs : pairsOf(seen.outline, after);
+    adopt(after, [since, pairs], () => `e${++this.refs}`);
     seen.outline = after;
     if (told) seen.told = after;
     seen.refs = new Map([...everyNode(after.nodes)].flatMap((n) => (n.ref ? [[n.ref, n]] : [])));
@@ -69,7 +80,8 @@ export class WindowMemory {
 
   /** Remembers the picture an agent was given. Returns whether it is another one than the last. */
   recordShot(windowId: number, size: Size, hash: string, bounds: Size | undefined): boolean {
-    const seen = this.seen(windowId);
+    const seen = this.windows.get(windowId);
+    if (!seen) return true;
     const isNew = seen.shot?.hash !== hash;
     if (size.width > 0 && size.height > 0 && bounds) {
       seen.shot = { ...size, hash, of: { width: bounds.width, height: bounds.height } };
@@ -98,7 +110,7 @@ export class WindowMemory {
     const fits = [...seen.refs.values()].filter(
       (node) => (!kind || node.role === kind) && node.label.toLowerCase().includes(wanted),
     );
-    const exact = fits.filter((node) => node.label.toLowerCase() === wanted);
+    const exact = wanted ? fits.filter((node) => node.label.toLowerCase() === wanted) : [];
     // "B" is no short name for every cell of column B.
     return exact.length > 0 ? exact : fits.filter((node) => !node.cell);
   }
@@ -110,6 +122,16 @@ export class WindowMemory {
     return nodes.find(({ role, value }) => /^(combobox|textfield)$/.test(role) && isAddress(value));
   }
 
+  /** Whether the driver still knows the rows of the last read. */
+  isCurrent(windowId: number): boolean {
+    return this.windows.get(windowId)?.snapshot !== undefined;
+  }
+
+  /** The driver was started again and counts its reads from the start. */
+  outdate(): void {
+    for (const seen of this.windows.values()) delete seen.snapshot;
+  }
+
   /** What the driver calls a node of the last read. */
   token(windowId: number, { row }: Node): string | undefined {
     const snapshot = this.windows.get(windowId)?.snapshot;
@@ -118,10 +140,8 @@ export class WindowMemory {
 
   /** The window something with this ref is in. A cell's address says nothing about its window. */
   windowOf(ref: string): number | undefined {
-    return [...this.windows].find(([, seen]) => {
-      const node = seen.refs.get(ref);
-      return node !== undefined && !node.cell;
-    })?.[0];
+    if (ADDRESS.test(ref)) return undefined;
+    return [...this.windows].find(([, seen]) => seen.refs.has(ref))?.[0];
   }
 
   /**
@@ -167,14 +187,11 @@ export class WindowMemory {
     return { ...(at ? { at } : {}), ...(to ? { to } : {}), ...(last ? { last } : {}) };
   }
 
-  forget(windowId: number): void {
-    this.windows.delete(windowId);
-  }
-
-  private seen(windowId: number): Seen {
-    const seen: Seen = this.windows.get(windowId) ?? { refs: new Map() };
-    this.windows.set(windowId, seen);
-    return seen;
+  /** Forgets every window but some. */
+  keep(isOpen: (window: { windowId: number; pid: number }) => boolean): void {
+    for (const [windowId, { pid }] of this.windows) {
+      if (!isOpen({ windowId, pid })) this.windows.delete(windowId);
+    }
   }
 }
 

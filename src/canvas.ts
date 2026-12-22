@@ -1,8 +1,9 @@
 // The draw step: the pen moves along paths given in pixels of the last screenshot, with the cursor on it.
 import { num, type Args, type Desk, type Run } from "./desk.ts";
 import type { Failure } from "./driver/results.ts";
+import type { WindowPoint } from "./overlay.ts";
 import { drawPath } from "./pen.ts";
-import { pause } from "./presence.ts";
+import { orStopped, pause } from "./presence.ts";
 import type { Reader } from "./reader.ts";
 import { strokesOf } from "./tools.ts";
 import type { AppWindow } from "./windows.ts";
@@ -44,9 +45,9 @@ export class Canvas {
     const before = await reader.fingerprint(run, window);
     const drawing = { action: "drag", label: desk.words.drawing } as const;
     await desk.show(run, window, { ...drawing, at: paths[0]![0]! });
-    await pen.draw({ windowId, strokes: paths, ms }, run.signal, (at) =>
-      pointer.follow(windowId, { ...drawing, at, live: true }),
-    );
+    const moved = (at: WindowPoint) => pointer.follow(windowId, { ...drawing, at, live: true });
+    const draw = () => pen.draw({ windowId, strokes: paths, ms }, run.signal, moved);
+    await orStopped(desk.drivers.during(draw), run.signal);
     // The window looks active while the pen is on it, which must not pass for ink; and some apps paint late.
     for (const settle of [100, 300]) {
       if (before === undefined) return undefined;

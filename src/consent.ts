@@ -15,22 +15,11 @@ import type {
   ToolOutcome,
 } from "./protocol.ts";
 
-/** Reasons that never ride on a standing `always` grant: each use asks again. */
+/** Reasons for which each use asks again, in `auto` mode and with a standing grant too. */
 export const ALWAYS_ASK_REASONS: ReadonlySet<ConsentReason> = new Set([
   "clipboard",
   "kill_app",
   "protected_app",
-  "full_screen",
-]);
-
-/**
- * Reasons that still require explicit approval even in `auto` mode.
- * Matches every tool description ("kill always asks", "clipboard always asks", "full_screen always asks").
- */
-export const AUTO_ASK_REASONS: ReadonlySet<ConsentReason> = new Set([
-  "kill_app",
-  "protected_app",
-  "clipboard",
   "full_screen",
 ]);
 
@@ -247,25 +236,30 @@ export class ConsentStore {
     return `${c.threadId}|${c.appId}|*|${c.reason}`;
   }
 
-  /** undefined when allowed; otherwise the outcome the tool returns. Allowing consumes a `once` grant. */
-  check(c: ConsentCheck): ToolOutcome | undefined {
+  /** Undefined when allowed; otherwise the outcome the tool returns. A `once` grant that allows it is used up, into `spent`. */
+  check(c: ConsentCheck, spent?: Set<string>): ToolOutcome | undefined {
     const now = this.now();
-    if (this.once.delete(this.onceKey(c))) return undefined;
-    for (const key of [this.onceKey(c), this.appThreadKey(c)]) {
-      const session = this.sessions.get(key);
-      if (!session) continue;
-      if (now - session.lastUsed > SESSION_IDLE_MS || now - session.createdAt > SESSION_MAX_MS) {
-        this.sessions.delete(key);
-        continue;
-      }
-      if (session.deny)
-        return { status: "blocked", message: `the user declined access to ${c.appId}` };
+    const once = this.onceKey(c);
+    if (this.once.delete(once)) {
+      spent?.add(once);
+      return undefined;
+    }
+    const key = this.appThreadKey(c);
+    const session = this.sessions.get(key);
+    const isOver =
+      session &&
+      (now - session.lastUsed > SESSION_IDLE_MS || now - session.createdAt > SESSION_MAX_MS);
+    if (isOver) this.sessions.delete(key);
+    else if (session?.deny) {
+      return { status: "blocked", message: `the user declined access to ${c.appId}` };
+    } else if (session) {
       session.lastUsed = now;
       return undefined;
     }
     const auto = c.autoApprove ?? this.approvalMode === "auto";
-    if (auto && !AUTO_ASK_REASONS.has(c.reason)) return undefined;
-    if (!ALWAYS_ASK_REASONS.has(c.reason) && this.always.has(this.alwaysKey(c))) return undefined;
+    if (!ALWAYS_ASK_REASONS.has(c.reason) && (auto || this.always.has(this.alwaysKey(c)))) {
+      return undefined;
+    }
     const existing = [...this.pending.values()].find(
       (p) =>
         p.threadId === c.threadId &&
@@ -299,6 +293,12 @@ export class ConsentStore {
       ...(c.operation ? { operation: c.operation } : {}),
       reason: c.reason,
     };
+  }
+
+  /** Returns `once` grants of a call that has not used them after all. */
+  giveBack(spent: Set<string>): void {
+    for (const key of spent) this.once.add(key);
+    spent.clear();
   }
 
   respond(requestId: string, scope: ConsentScope): boolean {

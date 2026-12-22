@@ -116,7 +116,7 @@ Most of what computer use costs is the model reading the screen again and again,
 
 An app that replaces its own process while it starts, as LibreOffice does the first time, leaves macOS with a dead
 accessibility connection to it for as long as the asking process lives. The window then looks empty. The reader recognises the
-error behind that and starts this agent's driver process again; refs outlast it.
+error behind that and starts the driver again, once calls that are under way are done; refs outlast it.
 
 ## 7. macOS permissions stay granted
 

@@ -21,15 +21,21 @@ export class LeaseTable {
     this.ttlMs = options.ttlMs ?? 60_000;
   }
 
-  /** Acquire or renew. Returns the other holder's threadId when busy. */
-  acquire(key: string, threadId: string): { ok: true } | { ok: false; holder: string } {
-    const now = this.now();
+  /** Whether a thread could have it: nobody else does. */
+  isFree(key: string, threadId: string): boolean {
     const current = this.leases.get(key);
-    if (current && current.threadId !== threadId && current.expiresAt > now) {
-      return { ok: false, holder: current.threadId };
+    return !current || current.threadId === threadId || current.expiresAt <= this.now();
+  }
+
+  /** Acquire or renew. */
+  acquire(key: string, threadId: string): boolean {
+    if (!this.isFree(key, threadId)) return false;
+    const now = this.now();
+    for (const lease of this.leases.values()) {
+      if (lease.expiresAt <= now) this.leases.delete(lease.key);
     }
     this.leases.set(key, { key, threadId, expiresAt: now + this.ttlMs });
-    return { ok: true };
+    return true;
   }
 
   release(threadId?: string, key?: string): number {
@@ -96,33 +102,38 @@ export class ForegroundGate {
     this.maxWaitMs = options.maxWaitMs ?? 10_000;
   }
 
-  /** With `stays` the target keeps the front, unless the burst fails. */
+  /** `pids` are the apps the burst puts in front, as far as it has got. With `stays` they keep it, unless the burst fails. */
   run<T>(
     burst: () => Promise<T>,
     signal: AbortSignal,
-    target: Front,
+    pids: ReadonlySet<number>,
     { stays = false } = {},
   ): Promise<T> {
-    const next = this.tail.then(() => this.runOne(burst, signal, target, stays));
+    const next = this.tail.then(() => this.runOne(burst, signal, pids, stays));
     this.tail = next.catch(() => undefined);
     return next;
   }
 
-  private async runOne<T>(
-    burst: () => Promise<T>,
-    signal: AbortSignal,
-    target: Front,
-    stays: boolean,
-  ): Promise<T> {
+  /** Waits for a pause of the user's. */
+  async quiet(signal: AbortSignal): Promise<void> {
     for (let waited = 0; ;) {
       signal.throwIfAborted();
       const idle = await this.hooks.idleMs();
-      if (idle >= this.idleRequiredMs) break;
+      if (idle >= this.idleRequiredMs) return;
       if (waited >= this.maxWaitMs) throw new UserActiveError();
       const pause = Math.max(50, this.idleRequiredMs - idle);
       await this.hooks.wait(pause, signal);
       waited += pause;
     }
+  }
+
+  private async runOne<T>(
+    burst: () => Promise<T>,
+    signal: AbortSignal,
+    pids: ReadonlySet<number>,
+    stays: boolean,
+  ): Promise<T> {
+    await this.quiet(signal);
     const front = await this.hooks.frontmost();
     // Asking took a moment: the user may have come back in it.
     if ((await this.hooks.idleMs()) < this.idleRequiredMs / 3) throw new UserActiveError();
@@ -134,7 +145,7 @@ export class ForegroundGate {
     } finally {
       const now = await this.hooks.frontmost().catch(() => undefined);
       const moved = front && (front.pid !== now?.pid || front.windowId !== now?.windowId);
-      const ours = now === undefined || now.pid === target.pid;
+      const ours = now?.pid === undefined || pids.has(now.pid);
       if (!keep && moved && ours && signal.reason !== TAKEN_OVER) {
         await this.hooks.restore(front).catch(() => undefined);
       }

@@ -155,7 +155,14 @@ export type DaemonRequest =
         readonly name: ComputerToolName;
         readonly args: Record<string, unknown>;
         readonly caller: CallerContext;
+        /** What `tool.cancel` knows the call by. */
+        readonly callId?: string;
       };
+    }
+  | {
+      readonly id: number;
+      readonly method: "tool.cancel";
+      readonly params: { readonly threadId: string; readonly callId: string };
     }
   | { readonly id: number; readonly method: "consent.list" }
   | {

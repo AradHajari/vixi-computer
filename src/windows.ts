@@ -87,22 +87,35 @@ export class WindowDirectory {
   private targets = new Map<number, AppWindow>();
   /** The user's front window at the last listing. */
   front: Front | undefined;
+  /** When that was. */
+  listedAt = 0;
+  onList: () => void = () => undefined;
   private readonly read: (tool: string) => Promise<DriverResult>;
+  private readonly now: () => number;
 
-  constructor(read: (tool: string) => Promise<DriverResult>) {
-    this.read = read;
+  constructor(read: (tool: string) => Promise<DriverResult>, now: () => number = Date.now) {
+    this.read = async (tool) => {
+      const result = await read(tool);
+      // An empty list would mean that every window is gone.
+      if (result.isError) throw new Error(result.text || `${tool} failed`);
+      return result;
+    };
+    this.now = now;
   }
 
-  known(windowId: number): AppWindow | undefined {
-    return this.targets.get(windowId);
+  known(windowId: number | undefined): AppWindow | undefined {
+    return windowId === undefined ? undefined : this.targets.get(windowId);
   }
 
   /** The windows of an app in the last listing, its main window first. */
-  ofApp(pid: number | undefined): AppWindow[] {
-    return [...this.targets.values()].filter((w) => pid !== undefined && w.pid === pid);
+  ofApp(app: Pick<Target, "pid"> | Pick<Target, "appId">): AppWindow[] {
+    return [...this.targets.values()].filter((window) =>
+      "appId" in app ? window.appId === app.appId : window.pid === app.pid,
+    );
   }
 
   async list(): Promise<ComputerApp[]> {
+    const listedAt = this.now();
     const [appsResult, windowsResult] = await Promise.all([
       this.read("list_apps"),
       this.read("list_windows"),
@@ -143,6 +156,8 @@ export class WindowDirectory {
       });
     }
     this.targets = targets;
+    this.listedAt = listedAt;
+    this.onList();
     return [...apps.values()].filter((app) => !isBlockedApp(app));
   }
 
@@ -164,15 +179,21 @@ export class WindowDirectory {
   }
 
   /**
-   * The window a call names, or its app's main window, or the app if it has none. An explicit window_id has to exist and
+   * The windows a call names, or its app's main window, or the app if it has none. An explicit window_id has to exist and
    * belong to the named app.
    */
-  async resolve(args: Args): Promise<Target> {
+  async resolve({ window_ids, ...args }: Args): Promise<Target[]> {
+    const apps = await this.list();
+    const ids = Array.isArray(window_ids) ? [...new Set(window_ids as number[])] : undefined;
+    return (ids?.map((window_id) => ({ window_id })) ?? [args]).map((one) => this.match(apps, one));
+  }
+
+  private match(apps: ReadonlyArray<ComputerApp>, args: Args): Target {
     const named = typeof args.app === "string" ? args.app : undefined;
     const app = named && plainName(named).toLowerCase();
     const windowId = typeof args.window_id === "number" ? args.window_id : undefined;
     if (app && isBlockedApp({ appId: app })) throw new Refused(blocked(named!));
-    const match = (await this.list()).find(
+    const match = apps.find(
       (a) =>
         (!app || a.appId.toLowerCase() === app || a.name.toLowerCase() === app) &&
         (windowId === undefined || a.windows.some((w) => w.windowId === windowId)),
@@ -184,8 +205,7 @@ export class WindowDirectory {
         message: `no running ${what}${windowId !== undefined && named ? ` of ${named}` : ""}: call computer_list`,
       });
     }
-    const window = windowId ?? match.windows[0]?.windowId;
-    return (window === undefined ? undefined : this.targets.get(window)) ?? match;
+    return this.known(windowId ?? match.windows[0]?.windowId) ?? match;
   }
 }
 

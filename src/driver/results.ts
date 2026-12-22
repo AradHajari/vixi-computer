@@ -67,6 +67,10 @@ export const isUntyped = ({ message }: Failure): boolean => /delivered 0 of \d/.
 /** Whether the driver has forgotten the read a token is from. */
 export const isStale = ({ message }: Failure): boolean => /element_token is stale/.test(message);
 
+/** Whether an app took a press and did not answer in time (kAXErrorCannotComplete), as one that is busy with a dialog does. */
+export const isUnanswered = ({ message }: Failure): boolean =>
+  /AXUIElementPerformAction\(\w+\) returned -25204/.test(message);
+
 /** The window that has the app's keyboard, when that is why the driver sent nothing. */
 export function busyWindow(message: string): number | undefined {
   const id = /focused window is Some\((\d+)\)/.exec(message)?.[1];

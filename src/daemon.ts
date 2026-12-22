@@ -28,6 +28,8 @@ import { systemLanguage } from "./words.ts";
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 /** With no agent connected for this long the daemon ends, and the driver, app and overlay with it. */
 const IDLE_EXIT_MS = 10 * 60_000;
+/** An agent that has done nothing for this long gets a new driver session when it goes on. */
+const IDLE_SESSION_MS = 10 * 60_000;
 
 function pidAlive(pid: number): boolean {
   try {
@@ -110,6 +112,9 @@ export function driverPool(
     process.platform === "darwin" ? stopMacApp() : undefined,
 ): Drivers {
   const sessions = new Map<string, Promise<McpStdioDriver>>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const others = new Set<Promise<unknown>>();
+  let generation = 0;
   // The first session installs and starts the app; the others wait for it.
   let starting: Promise<unknown> = Promise.resolve();
   const open = () => {
@@ -117,38 +122,53 @@ export function driverPool(
     starting = next.catch(() => undefined);
     return next;
   };
+  const end = async (session: string, when: "now" | "done") => {
+    clearTimeout(timers.get(session));
+    timers.delete(session);
+    const ending = sessions.get(session);
+    sessions.delete(session);
+    const driver = await ending?.catch(() => undefined);
+    if (when === "done") await driver?.idle();
+    await driver?.close();
+  };
   return {
     get: (session) => {
+      clearTimeout(timers.get(session));
+      timers.set(session, setTimeout(() => void end(session, "done"), IDLE_SESSION_MS).unref());
       const last = sessions.get(session);
       const next = last ? last.then((driver) => (driver.alive ? driver : open()), open) : open();
       // Before anything is awaited, so that two calls at once share one driver.
       sessions.set(session, next);
       return next;
     },
-    restart: () => {
-      const old = [...sessions.values()];
-      sessions.clear();
-      // New sessions wait for this, as they do for each other.
-      const ended = starting.then(async () => {
-        for (const session of old) {
-          const driver = await session.catch(() => undefined);
-          await driver?.idle();
-          await driver?.close();
-        }
-        await stop();
-      });
-      starting = ended.catch(() => undefined);
-      return ended;
+    during: async (work) => {
+      await starting;
+      const running = work();
+      others.add(running);
+      try {
+        return await running;
+      } finally {
+        others.delete(running);
+      }
+    },
+    get generation() {
+      return generation;
+    },
+    restart: async (since) => {
+      if (since === generation) {
+        generation++;
+        const old = [...sessions.keys()].map((session) => end(session, "done"));
+        // New sessions wait for this, as they do for each other.
+        starting = starting
+          .then(() => Promise.allSettled([...old, ...others]))
+          .then(stop)
+          .catch(() => undefined);
+      }
+      await starting;
     },
     close: async (session) => {
       const ending = session === undefined ? [...sessions.keys()] : [session];
-      await Promise.all(
-        ending.map(async (name) => {
-          const driver = sessions.get(name);
-          sessions.delete(name);
-          await driver?.then((d) => d.close()).catch(() => undefined);
-        }),
-      );
+      await Promise.all(ending.map((name) => end(name, "now")));
     },
   };
 }
@@ -225,7 +245,15 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
         return engine.health();
       case "tool.call":
         threads.add(request.params.caller.threadId);
-        return engine.call(request.params.name, request.params.args, request.params.caller);
+        return engine.call(
+          request.params.name,
+          request.params.args,
+          request.params.caller,
+          request.params.callId,
+        );
+      case "tool.cancel":
+        engine.cancel(request.params.threadId, request.params.callId);
+        return { ok: true };
       case "consent.list":
         return consent.list();
       case "consent.respond":

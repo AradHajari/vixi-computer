@@ -8,7 +8,7 @@ JSON-RPC 2.0 on stdin and stdout, MCP `2025-11-25` and older versions.
 
 - `initialize` and `tools/list` answer without starting the daemon.
 - `tools/call` checks the arguments, connects to the daemon (starting it if needed) and forwards the call.
-- `notifications/cancelled` stops that session's work.
+- `notifications/cancelled` stops that call, and leaves the session's other calls alone.
 - `elicitation/create` goes to clients that support it when a call needs your approval. For the others the result contains a
   one-time link to a local page (`http://127.0.0.1:<port>/?t=<token>`) that asks the same question.
 
@@ -19,21 +19,22 @@ JSON-RPC 2.0 on stdin and stdout, MCP `2025-11-25` and older versions.
 
 Requests are `{ id, method, params? }`. Answers are `{ id, ok: true, result }` or `{ id, ok: false, error }`.
 
-| Method               | Params                   | Result                                                               |
-| -------------------- | ------------------------ | -------------------------------------------------------------------- |
-| `version`            |                          | `{ version }`                                                        |
-| `health`             |                          | `{ platform, driverVersion, ok, missing, actions }`                  |
-| `tool.call`          | `{ name, args, caller }` | a tool outcome, see below                                            |
-| `consent.list`       |                          | approvals that wait for an answer                                    |
-| `consent.respond`    | `{ requestId, scope }`   | `{ ok }`; scope is `once`, `session`, `always` or `deny`             |
-| `stop`               | `{ threadId? }`          | `{ cancelled, released }`; without a thread it stops everyone's work |
-| `stream.subscribe`   | `{ windowId, maxFps? }`  | `{ streamId }`                                                       |
-| `stream.ack`         | `{ streamId, seq }`      | `{ ok }`; frames stop until earlier ones are acknowledged            |
-| `stream.unsubscribe` | `{ streamId }`           | `{ ok }`                                                             |
-| `audit.tail`         | `{ limit? }`             | the last entries of `audit.jsonl`                                    |
-| `grants.list`        |                          | apps with a standing approval                                        |
-| `grants.revoke`      | `{ appIds }`             | `{ revoked }`                                                        |
-| `shutdown`           |                          | `{ ok }`                                                             |
+| Method               | Params                            | Result                                                               |
+| -------------------- | --------------------------------- | -------------------------------------------------------------------- |
+| `version`            |                                   | `{ version }`                                                        |
+| `health`             |                                   | `{ platform, driverVersion, ok, missing, actions }`                  |
+| `tool.call`          | `{ name, args, caller, callId? }` | a tool outcome, see below                                            |
+| `tool.cancel`        | `{ threadId, callId }`            | `{ ok }`; stops that one call                                        |
+| `consent.list`       |                                   | approvals that wait for an answer                                    |
+| `consent.respond`    | `{ requestId, scope }`            | `{ ok }`; scope is `once`, `session`, `always` or `deny`             |
+| `stop`               | `{ threadId? }`                   | `{ cancelled, released }`; without a thread it stops everyone's work |
+| `stream.subscribe`   | `{ windowId, maxFps? }`           | `{ streamId }`                                                       |
+| `stream.ack`         | `{ streamId, seq }`               | `{ ok }`; frames stop until earlier ones are acknowledged            |
+| `stream.unsubscribe` | `{ streamId }`                    | `{ ok }`                                                             |
+| `audit.tail`         | `{ limit? }`                      | the last entries of `audit.jsonl`                                    |
+| `grants.list`        |                                   | apps with a standing approval                                        |
+| `grants.revoke`      | `{ appIds }`                      | `{ revoked }`                                                        |
+| `shutdown`           |                                   | `{ ok }`                                                             |
 
 The daemon also sends `{ event: "consent", request }`, `{ event: "frame", frame }` and `{ event: "stream.ended", streamId }`.
 When a connection closes, the work of the threads it called for stops.

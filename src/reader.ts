@@ -4,7 +4,7 @@ import { fail, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import type { DriverResult } from "./driver/mcpStdio.ts";
 import { write, writeChanges, type Outline } from "./outline.ts";
 import { wrapScreenText } from "./policy.ts";
-import { pause } from "./presence.ts";
+import { orStopped, pause } from "./presence.ts";
 import { Refused, type Read } from "./protocol.ts";
 import { frameHash } from "./stream.ts";
 import { imageSize, type Recorded } from "./windowMemory.ts";
@@ -49,7 +49,7 @@ const isBlank = ({ nodes }: Outline) =>
   nodes.every(({ label, children }) => label === "close window" && children.length === 0);
 
 /** macOS keeps a dead line to an app that replaced itself while it was starting, and only a new driver gets another one. */
-const isCutOff = ({ data }: DriverResult) =>
+export const isCutOff = ({ data }: DriverResult) =>
   data.degraded === true && /ax_window_unresolved.*-25204/s.test(String(data.degraded_reason));
 
 /** The window closed before it could be read. */
@@ -81,7 +81,7 @@ export class Reader {
   async read(run: Run, window: AppWindow, look: Look): Promise<Reading> {
     const state = await this.state(run, window, look.screenshot ? pictureArgs(look) : {});
     const memory = this.desk.memory(run);
-    const seen = memory.record(window.windowId, state.data, window.bounds);
+    const seen = memory.record(window, state.data);
     const { before, after } = seen;
     if (before && !isBlank(before) && isBlank(after)) {
       return { text: `window ${window.windowId} is empty now`, changed: true, emptied: true };
@@ -90,7 +90,7 @@ export class Reader {
     const picture = wanted
       ? await this.picture(run, window, look, look.screenshot ? state : undefined)
       : undefined;
-    const written = this.written(run, window, look, seen);
+    const written = this.written(run, window, look, seen, picture?.isNew === true);
     const same = picture !== undefined && !picture.isNew && look.screenshot !== true;
     return {
       text: same ? `${written.text}\nit looks the same as before` : written.text,
@@ -103,7 +103,7 @@ export class Reader {
   async refresh(run: Run, window: AppWindow): Promise<Outline> {
     const state = await this.state(run, window, {});
     const memory = this.desk.memory(run);
-    return memory.record(window.windowId, state.data, window.bounds, false).after;
+    return memory.record(window, state.data, false).after;
   }
 
   /** Whether two looks at a window show the same. */
@@ -116,7 +116,7 @@ export class Reader {
     return image ? frameHash(image.data) : undefined;
   }
 
-  private written(run: Run, window: AppWindow, look: Look, seen: Recorded) {
+  private written(run: Run, window: AppWindow, look: Look, seen: Recorded, isNewPicture: boolean) {
     const { windowId, bounds, name } = window;
     const { before, after, pairs } = seen;
     const shot = this.desk.memory(run).shot(windowId, bounds);
@@ -126,9 +126,13 @@ export class Reader {
     const title = JSON.stringify(after.title || window.title);
     const header = `window ${windowId} ${title} (${name})`;
     const changes = before && writeChanges(before, after, pairs, writing);
-    const changed = !before || changes !== undefined;
+    const isRenamed = before !== undefined && before.title !== after.title;
+    const changed = !before || changes !== undefined || isRenamed;
     if (look.changes && before) {
-      if (!changes) return { text: `${header}: no changes`, changed };
+      if (!changes) {
+        const news = isNewPicture ? "see the picture" : isRenamed ? "only its title" : "no changes";
+        return { text: `${header}: ${news}`, changed };
+      }
       if (changes.length < write(after, writing).length * MOSTLY_NEW) {
         return { text: `${header}, changes:\n${changes}`, changed };
       }
@@ -168,6 +172,8 @@ export class Reader {
   }
 
   private async state(run: Run, window: AppWindow, more: Args): Promise<DriverResult> {
+    const { drivers, memories } = this.desk;
+    const { generation } = drivers;
     const ask = async () => {
       const state = await this.desk.drive(run, "get_window_state", {
         ...windowArgs(window),
@@ -181,14 +187,20 @@ export class Reader {
       throw new Refused(fail("driver_error", state.text));
     };
     const first = await ask();
-    if (!isCutOff(first)) return first;
+    if (!isCutOff(first)) {
+      this.repairs.delete(window.pid);
+      return first;
+    }
     // An app that is only just starting says the same.
     await pause(400, run.signal);
     const second = await ask();
     const repairs = this.repairs.get(window.pid) ?? 0;
     if (!isCutOff(second) || repairs >= REPAIRS) return second;
     this.repairs.set(window.pid, repairs + 1);
-    await this.desk.drivers.restart();
+    const restarted = drivers.restart(generation).then(() => {
+      for (const memory of memories.values()) memory.outdate();
+    });
+    await orStopped(restarted, run.signal);
     return ask();
   }
 }

@@ -85,7 +85,8 @@ describe("finding windows", () => {
 });
 
 describe("dialogs", () => {
-  const dialog = { pid: 100, window_id: 19, title: "Save as", layer: 8 };
+  const bounds = { x: 200, y: 150, width: 400, height: 200 };
+  const dialog = { pid: 100, window_id: 19, title: "Save as", layer: 8, bounds };
   const tooltip = { pid: 100, window_id: 18, title: "", layer: 101 };
   const hint = {
     pid: 100,
@@ -112,23 +113,122 @@ describe("dialogs", () => {
     expect(stepsIn(of("run_steps"))).toEqual([11, 11, 19, 11]);
   });
 
-  it("retries a step in the window beneath when its dialog closed before the step was sent", async () => {
+  it("takes a dialog for the answer of an app that is too busy with it to give one", async () => {
+    let open = false;
+    let opens = true;
+    const { call, of } = world({
+      tools: {
+        list_windows: () => answer({ windows: open ? [main, dialog] : [main] }),
+        run_steps: ({ window_id }) => {
+          if (window_id === 19) return answer({ steps: [] });
+          open = opens;
+          return answer({}, "AX action failed: AXUIElementPerformAction(AXPress) returned -25204", {
+            isError: true,
+          });
+        },
+      },
+    });
+    const steps = [click({ name: "Save" }), { tool: "press", key: "return" }];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(stepsIn(of("run_steps"))).toEqual([11, 19]);
+    [open, opens] = [false, false];
+    expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({
+      code: "driver_error",
+    });
+  });
+
+  it("retries a step in the window beneath when its dialog has closed, but not in place of the one the agent named", async () => {
     let open = true;
     const { call, of } = world({
       tools: {
         list_windows: () => answer({ windows: open ? [main, dialog] : [main] }),
+        run_steps: ({ window_id }) => {
+          if (window_id !== 19) return answer({ steps: [] });
+          const wasOpen = open;
+          open = false;
+          return wasOpen
+            ? answer({ steps: [] })
+            : answer({}, "window_id 19 is not a live window", { isError: true });
+        },
+      },
+    });
+    await call("computer_observe", { window_ids: [11, 19], screenshot: true });
+    const type = { tool: "type", text: "milk" };
+    const closing = [click({ name: "Save" }), type];
+    expect((await call("computer_act", { window_id: 19, steps: closing })).status).toBe("ok");
+    expect(stepsIn(of("run_steps")).at(-1)).toBe(11);
+    // Pixels of the dialog mean something else in the window beneath.
+    for (const next of [
+      click({ x: 10, y: 20 }),
+      {
+        tool: "draw",
+        points: [
+          [1, 1],
+          [9, 9],
+        ],
+      },
+    ]) {
+      open = true;
+      await call("computer_observe", { window_id: 19, screenshot: true });
+      const sent = of("run_steps").length;
+      const steps = [click({ name: "Save" }), next];
+      expect((await call("computer_act", { window_id: 19, steps })).status).toBe("error");
+      expect(stepsIn(of("run_steps")).slice(sent)).toEqual([19]);
+    }
+  });
+
+  it("takes only the first step's word for where the steps begin", async () => {
+    const { call, of } = world();
+    const read = screen(await call("computer_observe", { app: "Calculator" }));
+    const [, ref] = /button (e\d+) "Save"/.exec(read)!;
+    const steps = [{ tool: "type", text: "draft" }, click({ ref })];
+    await call("computer_act", { app: "Notes", steps });
+    expect(stepsIn(of("run_steps"))).toEqual([11, 21]);
+    expect(await call("computer_act", { steps: [click({ ref: "e99" })] })).toMatchObject({
+      code: "stale_observation",
+    });
+  });
+
+  it("keeps out of a window the user has when the dialog on it closes during a wait", async () => {
+    let looks = 0;
+    const { call, of, press } = world({
+      tools: {
+        list_windows: () => answer({ windows: looks < 3 ? [main, dialog] : [main] }),
         get_window_state: ({ window_id }) => {
-          if (window_id === 19) {
-            open = false;
-            return answer({}, "window_id 19 is not a live window", { isError: true });
-          }
+          if (window_id === 19) looks++;
           return answer({ snapshot_id: "s1", elements: ELEMENTS });
         },
       },
     });
-    const steps = [click({ name: "Save" })];
-    expect((await call("computer_act", { window_id: 19, steps })).status).toBe("ok");
-    expect(stepsIn(of("run_steps"))).toEqual([11]);
+    await call("computer_observe", { window_id: 11 });
+    press({ event: "button", windowId: 11, action: "stop" });
+    const steps = [{ tool: "wait", text: "never", timeout_ms: 5000 }];
+    expect(await call("computer_act", { window_id: 19, steps })).toMatchObject({
+      code: "user_stopped",
+    });
+    expect(stepsIn(of("get_window_state"))).toEqual([11, 19, 19, 19]);
+  });
+
+  it("answers for steps that ran, also when their window closes while it is read", async () => {
+    let open = true;
+    const { call } = world({
+      tools: {
+        list_windows: () => answer({ windows: open ? [main, dialog] : [main] }),
+        get_window_state: ({ window_id }) => {
+          if (window_id === 11) return answer({ snapshot_id: "s2", window_title: "Groceries" });
+          if (!open) return answer({}, "window_id 19 is not a live window", { isError: true });
+          return answer({ snapshot_id: "s1", elements: ELEMENTS });
+        },
+        run_steps: () => (setTimeout(() => (open = false), 100), answer({ steps: [] })),
+      },
+    });
+    await call("computer_observe", { window_id: 19 });
+    const outcome = await call("computer_act", {
+      window_id: 19,
+      steps: [click({ name: "Save" })],
+    });
+    expect(outcome.status).toBe("ok");
+    expect(screen(outcome)).toContain('window 11 "Groceries"');
   });
 
   it("waits for text in the dialog that opens meanwhile", async () => {
@@ -186,7 +286,7 @@ describe("dialogs", () => {
     const steps = [click({ name: "Save" })];
     const outcome = await call("computer_act", { window_id: 11, steps });
     const { message } = outcome as { message: string };
-    expect(message).toContain('window 19 "Save as" of the app has its keyboard');
+    expect(message).toContain("window 19 of the app has its keyboard");
     expect(message).not.toMatch(/delivery_mode|deliv/);
     expect(screen(outcome)).toContain('window 19 "Save as" (Notes)\n');
   });
@@ -242,6 +342,37 @@ describe("permission", () => {
     expect((await call("computer_clipboard", { action: "read" })).status).toBe("consent_required");
   });
 
+  it("goes on with one approval for as long as a call takes, and no longer", async () => {
+    const { call, consent, of } = world();
+    const steps = [click({ name: "Save" }), click({ name: "Search" })];
+    const act = () => call("computer_act", { app: "Terminal", steps });
+    const allow = (outcome: Awaited<ReturnType<typeof act>>) => {
+      if (outcome.status !== "consent_required") throw new Error("not asked");
+      consent.respond(outcome.requestId, "once");
+    };
+    allow(await act());
+    expect((await act()).status).toBe("ok");
+    expect(of("run_steps")).toHaveLength(2);
+    expect((await act()).status).toBe("consent_required");
+    // Two apps are two questions, and the first answer is still good after the second.
+    const both = () =>
+      call("computer_observe", { window_ids: [11, 21] }, { threadId: "t2", autoApprove: false });
+    allow(await both());
+    allow(await both());
+    expect((await both()).status).toBe("ok");
+    expect((await both()).status).toBe("consent_required");
+  });
+
+  it("goes by the window an app turns out to have, whatever name it was launched by", async () => {
+    let pid = 300;
+    const { call, of } = world({ tools: { launch_app: () => answer({ pid }) } });
+    const launch = () => call("computer_app", { app: "Sesame", action: "launch" });
+    expect((await launch()).status).toBe("blocked");
+    pid = 400;
+    expect(await launch()).toMatchObject({ reason: "protected_app", appId: "com.apple.Terminal" });
+    expect(of("get_window_state")).toEqual([]);
+  });
+
   it("asks for every app in ask mode, and remembers the answer for the session", async () => {
     const { call, consent } = world();
     const ask = { autoApprove: false };
@@ -258,8 +389,34 @@ describe("permission", () => {
       call("computer_act", { app: "Notes", steps: [click({ name: "Save" })] }, { threadId });
     expect((await act("a")).status).toBe("ok");
     expect(await act("b")).toMatchObject({ status: "error", code: "lease_busy" });
+    // Nor may another one close the app, and a call that is refused holds nothing.
+    const quit = { app: "Notes", window_id: 12, action: "quit" };
+    expect(await call("computer_app", quit, { threadId: "b" })).toMatchObject({
+      code: "lease_busy",
+    });
+    const steps = [21, 11].map((window_id) => click({ name: "Save", window_id }));
+    expect(await call("computer_act", { steps }, { threadId: "b" })).toMatchObject({
+      code: "lease_busy",
+    });
+    const { leases } = result(
+      await call("computer_session", { action: "status" }, { threadId: "b" }),
+    );
+    expect(leases).toEqual([]);
     await call("computer_session", { action: "release" }, { threadId: "a" });
     expect((await act("b")).status).toBe("ok");
+  });
+
+  it("cancels one call and leaves the agent's others alone", async () => {
+    const waits = [{ tool: "wait", ms: 60_000 }];
+    const { engine } = world();
+    const caller = { threadId: "t1", autoApprove: true };
+    const act = (id: string, ms: number) =>
+      engine.call("computer_act", { app: "Notes", steps: [{ ...waits[0], ms }] }, caller, id);
+    const [long, short] = [act("1", 60_000), act("2", 500)];
+    engine.cancel("t1", "1");
+    expect(await long).toMatchObject({ code: "stopped" });
+    expect((await short).status).toBe("ok");
+    expect(engine.leases.heldBy("t1")).toHaveLength(1);
   });
 
   it("says what is missing before it does anything", async () => {
@@ -320,6 +477,46 @@ describe("typing", () => {
     expect((await call("computer_act", { app: "Notes", steps: [tab] })).status).toBe("ok");
   });
 
+  it("lets no name, retry or remembered field lead the keys to a password field", async () => {
+    let password = false;
+    let moves = false;
+    let stale = false;
+    let elements: unknown[] = ELEMENTS;
+    const { call, of } = world({
+      engine: { focus: async () => ({ password, at: { x: 5, y: 5 } }) },
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", elements }),
+        run_steps: () => {
+          if (moves) password = true;
+          if (!stale) return answer({ steps: [] });
+          stale = false;
+          return answer({}, "element_token is stale", { isError: true });
+        },
+      },
+    });
+    const act = (...steps: object[]) => call("computer_act", { app: "Notes", steps });
+    await call("computer_observe", { app: "Notes" });
+    // A paste goes to what has the keyboard, not to the button that is named.
+    password = true;
+    expect((await act({ tool: "press", ref: "e1", key: "cmd+v" })).status).toBe("handoff");
+    expect(of("run_steps")).toEqual([]);
+    // The page has moved on from the field that was clicked.
+    [password, moves] = [false, true];
+    expect((await act(click({ ref: "e2" }), type({}))).status).toBe("handoff");
+    expect(of("run_steps")).toHaveLength(1);
+    [password, moves] = [false, false];
+    // The field has become one for a password, or has gone, by the time the driver looks again.
+    for (const now of [[{ ...ELEMENTS[1], subrole: "AXSecureTextField" }], []]) {
+      elements = ELEMENTS;
+      const read = screen(await call("computer_observe", { app: "Notes" }));
+      const [, ref] = /textfield (e\d+) "Search"/.exec(read)!;
+      const before = of("run_steps").length;
+      [stale, elements] = [true, now];
+      expect((await act(type({ ref }))).status).not.toBe("ok");
+      expect(of("run_steps")).toHaveLength(before + 1);
+    }
+  });
+
   it("types only into fields the agent names when the app does not say what has the keyboard", async () => {
     let elements: unknown[] = ELEMENTS;
     const { call } = world({
@@ -363,6 +560,28 @@ describe("typing", () => {
     await call("computer_act", { app: "Notes", steps: [type({ ref: "F300" })] });
     expect(sent(of("run_steps").slice(calls))).toEqual([
       ["set_value", "s7:9", "F300"],
+      ["type_text", "x"],
+    ]);
+  });
+
+  it("confirms an address that had to be typed, before it types into the cell", async () => {
+    const box = { element_index: 1, role: "AXTextField", label: "Name Box", value: "A1" };
+    const { call, of } = world({
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", elements: [box] }),
+        run_steps: ({ steps }) =>
+          (steps as Array<{ tool: string }>)[0]!.tool === "set_value"
+            ? answer({}, "set_value did not take", { isError: true })
+            : answer({ steps: [] }),
+      },
+    });
+    await call("computer_act", { app: "Notes", steps: [type({ ref: "Z99" })] });
+    expect(sent(of("run_steps"))).toEqual([
+      ["set_value", "s1:1", "Z99"],
+      ["click", "s1:1"],
+      ["hotkey", ["cmd", "a"]],
+      ["type_text", "Z99"],
+      ["press_key", "return"],
       ["type_text", "x"],
     ]);
   });
@@ -434,7 +653,7 @@ describe("steps", () => {
       });
     }
     // Nor does another window get past the question about its app.
-    const terminal = [click({ x: 10, y: 20 }), click({ x: 10, y: 20, window_id: 41 })];
+    const terminal = [click({ x: 10, y: 20 }), click({ name: "Save", window_id: 41 })];
     expect(await call("computer_act", { app: "Notes", steps: terminal })).toMatchObject({
       reason: "protected_app",
     });
@@ -479,9 +698,7 @@ describe("steps", () => {
       call("computer_act", { app: "Notes", steps: [click({ name })] }) as Promise<{
         message: string;
       }>;
-    expect((await click1("e")).message).toContain(
-      '3 things fit, give one\'s ref: e1 button "Save", e2 textfield "Search", e3 textfield "Code"',
-    );
+    expect((await click1("e")).message).toContain("3 things fit, give one's ref: e1, e2, e3");
     expect((await click1("Gone")).message).toContain('"Gone" is not in window 11');
     expect(of("run_steps")).toEqual([]);
   });
@@ -571,6 +788,31 @@ describe("reading", () => {
       status: "setup_required",
       missing: ["screen_recording"],
     });
+  });
+});
+
+describe("what has changed", () => {
+  it("is the title or the picture as well, and is not said to be nothing", async () => {
+    let title = "Untitled";
+    let data = png(1200, 800);
+    const { call } = world({
+      tools: {
+        get_window_state: ({ include_screenshot }) =>
+          answer(
+            { snapshot_id: "s1", window_title: title, elements: [] },
+            "",
+            include_screenshot === false ? {} : { image: { mime: "image/png", data } },
+          ),
+      },
+    });
+    const look = async (args = {}) =>
+      screen(await call("computer_observe", { app: "Notes", changes: true, ...args }));
+    await look();
+    expect(await look()).toContain(": no changes");
+    title = "Budget";
+    expect(await look()).toContain('"Budget" (Notes): only its title');
+    data = png(1200, 800, 1);
+    expect(await look()).toContain(": see the picture");
   });
 });
 

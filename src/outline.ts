@@ -75,6 +75,7 @@ const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
 /** An agent has the scroll step, the menus and the shortcuts for these. */
 const FRAME_BUTTONS = /^AX(Minimize|FullScreen|Zoom)Button$/;
 export const ADDRESS = /^[A-Z]{1,3}[1-9]\d{0,6}$/;
+const isAddress = (label: string) => ADDRESS.test(label);
 /** Fewer than this is a field that happens to be called "A1". */
 const SHEET_CELLS = 4;
 
@@ -151,8 +152,10 @@ function worth(node: Node): Node[] {
   }
   if (node.role === "row") return rowOf(node, children);
   if (HOLDERS.test(node.role)) {
-    // One that cannot be used is known only by what it holds, and that is listed beside it.
-    if (node.row === undefined || !node.label || node.label === node.id) return children;
+    // One that cannot be used is known only by what it holds, and that is listed beside it. The developer's name for it is
+    // no name, but for a cell.
+    const isNamed = node.label && (node.label !== node.id || node.value || isAddress(node.label));
+    if (node.row === undefined || !isNamed) return children;
     if (children.length === 1 && children[0]!.label === node.label) return children;
     const told = (child: Node) =>
       child.row === undefined && (child.role === "image" || says(child) === node.label);
@@ -214,11 +217,8 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
   };
   const roots = (inside.get(undefined) ?? []).flatMap(build);
   // A window's own name is its title.
-  const holder = { ...nodeOf({ role: "group" }, undefined, []), id: "" };
-  const nodes = worth({
-    ...holder,
-    children: roots.flatMap((root) => (root.role === "window" ? root.children : [root])),
-  });
+  const inWindow = roots.flatMap((root) => (root.role === "window" ? root.children : [root]));
+  const nodes = worth(nodeOf({ role: "group" }, undefined, inWindow));
   return { title, menus, nodes, partial: state.truncated === true };
 }
 
@@ -235,14 +235,23 @@ function groupBy(nodes: ReadonlyArray<Node>, keyOf: (node: Node) => string | und
   const groups = new Map<string, Node[]>();
   for (const node of nodes) {
     const key = keyOf(node);
-    if (key !== undefined) groups.set(key, [...(groups.get(key) ?? []), node]);
+    if (key === undefined) continue;
+    const group = groups.get(key);
+    if (group) group.push(node);
+    else groups.set(key, [node]);
   }
   return groups;
 }
 
+/** Known by nothing but its place. */
+const isNameless = ({ role, id, label }: Node) => !id && !label && role !== "text";
+const placeOf = ({ frame }: Node) =>
+  frame && [frame.x, frame.y, frame.width, frame.height].map(Math.round).join();
+
 /**
  * Pairs what was there with what is there now. Things that look alike are paired in order as long as there are as many as
- * before; otherwise nobody can say which is which, and they count as new.
+ * before; otherwise nobody can say which is which, and they count as new. So do nameless things in a new place, unless all of
+ * their kind have moved.
  */
 function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Map<Node, Node>) {
   const match = (keyOf: (node: Node) => string | undefined) => {
@@ -260,10 +269,15 @@ function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Ma
       if (olds?.length === nodes.length) nodes.forEach((node, i) => pairs.set(node, olds[i]!));
     }
   };
-  match(({ role, id, label, value }) => JSON.stringify([role, id, label, value]));
-  match(({ role, id, label }) => JSON.stringify([role, id, label]));
+  const key = (...parts: unknown[]) => JSON.stringify(parts);
+  match((node) => (isNameless(node) ? key(node.role, node.password, placeOf(node)) : undefined));
+  const inPlace = new Set(after.filter((node) => pairs.has(node)).map(({ role }) => role));
+  const isNew = (node: Node) => isNameless(node) && inPlace.has(node.role);
+  const known = (node: Node) => [node.role, node.password, node.id, node.label];
+  match((node) => (isNew(node) ? undefined : key(...known(node), node.value)));
+  match((node) => (isNew(node) ? undefined : key(...known(node))));
   // A button may say "Play" now and "Pause" then.
-  match(({ role, id }) => (id ? JSON.stringify([role, id]) : undefined));
+  match(({ role, password, id }) => (id ? key(role, password, id) : undefined));
   for (const node of after) {
     const old = pairs.get(node);
     if (old) pair(old.children, node.children, pairs);
@@ -277,18 +291,32 @@ export function pairsOf(before: Outline | undefined, after: Outline): Map<Node, 
   return pairs;
 }
 
-/** Gives everything its ref: the one it had, or a new one. Returns what each thing was before. */
+/**
+ * Gives everything its ref: the one it had at any of some earlier reads, or a new one. A cell goes by its address, unless
+ * another table in the window has the same one.
+ */
 export function adopt(
-  before: Outline | undefined,
-  after: Outline,
+  { nodes }: Outline,
+  earlier: ReadonlyArray<ReadonlyMap<Node, Node>>,
   next: () => string,
-): Map<Node, Node> {
-  const pairs = pairsOf(before, after);
-  for (const node of everyNode(after.nodes)) {
-    if (node.row === undefined) continue;
-    node.ref = node.cell ? node.label : (pairs.get(node)?.ref ?? next());
+): void {
+  const usable = [...everyNode(nodes)].filter((node) => node.row !== undefined);
+  const cells = groupBy(usable, ({ cell, label }) => (cell ? label : undefined));
+  const taken = new Set<string>();
+  const give = (node: Node, ref: string | undefined) => {
+    if (!ref || node.ref || taken.has(ref)) return;
+    node.ref = ref;
+    taken.add(ref);
+  };
+  for (const node of usable)
+    if (node.cell && cells.get(node.label)!.length === 1) give(node, node.label);
+  for (const pairs of earlier) {
+    for (const node of usable) {
+      const ref = pairs.get(node)?.ref;
+      if (ref && !isAddress(ref)) give(node, ref);
+    }
   }
-  return pairs;
+  for (const node of usable) if (!node.ref) node.ref = next();
 }
 
 // Writing it down
@@ -328,7 +356,11 @@ function words(node: Node, { maxChars, scale }: Writing, was?: Node): string {
     value && was?.value && value.length > 200 ? changedPart(was.value, value) : (value ?? "");
   const said = value && (role !== "text" || label !== value) ? quote(part, maxChars / 2) : "";
   const name = role === "text" && !label ? said : label ? quote(label, 400) : "";
-  return [ref, node.cell ? "" : name, name === said ? "" : said && (node.cell ? said : `= ${said}`)]
+  return [
+    ref,
+    node.cell && ref === label ? "" : name,
+    name === said ? "" : said && (node.cell ? said : `= ${said}`),
+  ]
     .concat(at, notes.length > 0 ? `(${notes.join(", ")})` : "")
     .filter(Boolean)
     .join(" ");
@@ -408,7 +440,14 @@ export function writeChanges(
   pairs: ReadonlyMap<Node, Node>,
   writing: Writing,
 ): string | undefined {
-  const plain = { ...writing, scale: undefined };
+  const isSame = (was: Node, node: Node) =>
+    was.label === node.label &&
+    was.value === node.value &&
+    was.notes.join() === node.notes.join() &&
+    // What has no name is told apart by the place that is written with it.
+    (!isNameless(node) || !writing.scale || placeOf(was) === placeOf(node));
+  // Something that has another ref now is another thing to the agent.
+  const kept = new Map([...pairs].filter(([node, was]) => node.ref === was.ref));
   const lines: string[] = [];
   let last: { sign: string; node: Node } | undefined;
   const push = (sign: string, node: Node, was?: Node) => {
@@ -419,17 +458,13 @@ export function writeChanges(
     last = { sign, node };
   };
   for (const node of everyNode(after.nodes)) {
-    const was = pairs.get(node);
+    const was = kept.get(node);
     if (!was) {
       if (!node.cell || node.value) push("+", node);
-    } else if (
-      line(was, plain) !== line({ ...node, ...(was.ref ? { ref: was.ref } : {}) }, plain)
-    ) {
-      push("~", node, was);
-    }
+    } else if (!isSame(was, node)) push("~", node, was);
   }
-  const kept = new Set(pairs.values());
-  const gone = [...everyNode(before.nodes)].filter((node) => !kept.has(node));
+  const still = new Set(kept.values());
+  const gone = [...everyNode(before.nodes)].filter((node) => !still.has(node));
   const refs = gone
     .filter((node) => node.ref && (!node.cell || node.value))
     .map((node) => node.ref);

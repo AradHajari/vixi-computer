@@ -5,12 +5,12 @@ import { keysOf, type Step } from "./tools.ts";
 export type RawElement = Readonly<Record<string, unknown>>;
 
 /** By what the system says it is, or by its name where the system only says that it takes text. */
-export function isPasswordField({ role, subrole, label, title, description }: RawElement): boolean {
+export function isPasswordField(raw: RawElement): boolean {
+  const { role, subrole, label, title, description, placeholder } = raw;
   if (/secure|password/i.test(`${role} ${subrole}`)) return true;
   const takesText = /text|edit|entry|input/i.test(String(role));
-  return (
-    takesText && /\b(password|passcode|passphrase|pin)\b/i.test(`${label} ${title} ${description}`)
-  );
+  const names = [label, title, description, placeholder].join(" ");
+  return takesText && /\b(password|passcode|passphrase|pin)\b/i.test(names);
 }
 
 const MODIFIER = /^(cmd|command|meta|super|win|ctrl|control|alt|option|opt|shift|fn)$/i;

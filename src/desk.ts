@@ -1,7 +1,12 @@
 // What every tool works with: the driver, the windows and who may use them, and the cursor the user sees in them.
 import type { ConsentStore } from "./consent.ts";
 import { WindowControl } from "./control.ts";
-import { DriverTransportError, type DriverResult, type Drivers } from "./driver/mcpStdio.ts";
+import {
+  DriverTransportError,
+  type DriverCallOptions,
+  type DriverResult,
+  type Drivers,
+} from "./driver/mcpStdio.ts";
 import {
   ForegroundGate,
   LeaseTable,
@@ -59,9 +64,25 @@ export interface Run {
   readonly abort: (reason?: unknown) => void;
   /** The windows it uses, until it ends. */
   readonly held: Set<number>;
-  /** It already has the foreground gate. */
-  gated?: boolean;
+  /** The apps the user or the settings let it into, asked once for the whole call. */
+  readonly admitted: Set<string>;
+  /** The user's one-time approvals that it has used up. */
+  readonly spent: Set<string>;
+  /** The apps it has brought to the front, while it has the foreground gate. */
+  gated?: Set<number>;
 }
+
+export const newRun = (caller: CallerContext): Run => {
+  const controller = new AbortController();
+  return {
+    caller,
+    signal: controller.signal,
+    abort: (reason) => controller.abort(reason),
+    held: new Set(),
+    admitted: new Set(),
+    spent: new Set(),
+  };
+};
 
 export interface DeskOptions {
   readonly drivers: Drivers;
@@ -108,7 +129,8 @@ export class Desk {
     this.leases = new LeaseTable({ now: this.now });
     this.control = new WindowControl(this.overlay);
     this.pointer = new Pointer(this.overlay, (windowId) => live.isWatching(windowId), this.words);
-    this.windows = new WindowDirectory((tool) => this.system(tool, {}));
+    this.windows = new WindowDirectory((tool) => this.system(tool, {}), this.now);
+    this.windows.onList = () => this.forgetClosed();
     this.hooks = {
       idleMs: macIdleMs,
       wait: pause,
@@ -126,16 +148,24 @@ export class Desk {
 
   async drive(run: Run, tool: string, args: Args): Promise<DriverResult> {
     const { threadId } = run.caller;
-    const driver = await this.drivers.get(threadId);
     const session = threadId.slice(0, 64);
-    const result = await driver.call(tool, { ...args, session }, { signal: run.signal });
+    const result = await this.ask(threadId, tool, { ...args, session }, { signal: run.signal });
     if (run.signal.aborted) throw new DriverTransportError("aborted", "stopped");
     return result;
   }
 
   /** A call of Vixi's own, for no agent in particular. */
-  async system(tool: string, args: Args): Promise<DriverResult> {
-    return (await this.drivers.get(SYSTEM)).call(tool, { ...args, session: SYSTEM });
+  system(tool: string, args: Args): Promise<DriverResult> {
+    return this.ask(SYSTEM, tool, { ...args, session: SYSTEM });
+  }
+
+  private async ask(session: string, tool: string, args: Args, options?: DriverCallOptions) {
+    const call = async () => (await this.drivers.get(session)).call(tool, args, options);
+    return call().catch((error: unknown) => {
+      // The driver was started again between getting hold of it and calling it.
+      if (error instanceof DriverTransportError && error.code === "unsent") return call();
+      throw error;
+    });
   }
 
   // Windows and permission
@@ -146,21 +176,35 @@ export class Desk {
     return memory;
   }
 
-  /** The window a call names, or its app's main window. */
-  async window(args: Args): Promise<AppWindow> {
-    const target = await this.windows.resolve(args);
-    const window = target.windowId === undefined ? undefined : this.windows.known(target.windowId);
-    if (window) return window;
-    throw new Refused({
-      status: "not_found",
-      message: `${target.name} has no window: computer_app launch opens one`,
+  /** The windows a call names, or its app's main window. */
+  async windowsOf(args: Args): Promise<AppWindow[]> {
+    const targets = await this.windows.resolve(args);
+    return targets.map((target) => {
+      const window = this.windows.known(target.windowId);
+      if (window) return window;
+      throw new Refused({
+        status: "not_found",
+        message: `${target.name} has no window: computer_app launch opens one`,
+      });
     });
   }
 
+  async window(args: Args): Promise<AppWindow> {
+    return (await this.windowsOf(args))[0]!;
+  }
+
+  /** Window ids are used again, and what was known of a closed window must not pass for the next one with its id. */
+  private forgetClosed(): void {
+    for (const memory of this.memories.values()) {
+      memory.keep(({ windowId, pid }) => this.windows.known(windowId)?.pid === pid);
+    }
+    this.pointer.keep((windowId) => this.windows.known(windowId) !== undefined);
+  }
+
   /** Asks the user where that is needed, and throws the question. */
-  ask(run: Run, target: Target, operation: string, reason: ConsentReason): void {
+  requireConsent(run: Run, target: Target, operation: string, reason: ConsentReason): void {
     const { threadId, autoApprove } = run.caller;
-    const asked = this.consent.check({
+    const check = {
       threadId,
       appId: target.appId,
       appName: target.name,
@@ -168,35 +212,49 @@ export class Desk {
       operation,
       reason,
       ...(autoApprove === undefined ? {} : { autoApprove }),
-    });
-    if (asked) throw new Refused(asked);
+    };
+    const asked = this.consent.check(check, run.spent);
+    if (!asked) return;
+    // A call that has to ask once more has not used what the user allowed before.
+    this.consent.giveBack(run.spent);
+    throw new Refused(asked);
   }
 
-  /** Whether an agent may touch the app, and for writes whether nobody else is writing to the window. */
-  permit(run: Run, target: Target, operation: string, write: boolean): void {
+  /** Whether the call may touch an app. That goes for all of the app's windows, which may open on the way. */
+  admit(run: Run, target: Target, operation: string): void {
     if (isBlockedApp(target)) throw new Refused(blocked(target.name));
-    this.ask(run, target, operation, isProtectedApp(target) ? "protected_app" : "control_app");
-    if (!write) return;
-    const key = leaseKey(target.appId, target.windowId);
-    if (!this.leases.acquire(key, run.caller.threadId).ok) {
-      throw new Refused(
-        fail("lease_busy", "another agent is using this window: pick another one, or try later"),
-      );
+    if (run.admitted.has(target.appId)) return;
+    const reason = isProtectedApp(target) ? "protected_app" : "control_app";
+    this.requireConsent(run, target, operation, reason);
+    run.admitted.add(target.appId);
+  }
+
+  /** Whether the user has some window, or for writes another agent. */
+  checkFree(run: Run, { appId, windowId }: AppWindow, write: boolean): void {
+    const refusal = this.control.refusal(windowId);
+    if (refusal) throw new Refused(refusal);
+    if (!write || this.leases.isFree(leaseKey(appId, windowId), run.caller.threadId)) return;
+    throw new Refused(
+      fail("lease_busy", "another agent is using this window: pick another one, or try later"),
+    );
+  }
+
+  /** Takes windows for a call, all or none: Vixi's outline and controls are on them until it ends. */
+  take(run: Run, windows: ReadonlyArray<AppWindow>, operation: string, write: boolean): void {
+    for (const window of windows) {
+      this.admit(run, window, operation);
+      this.checkFree(run, window, write);
+    }
+    for (const { appId, name, windowId } of windows) {
+      if (write) this.leases.acquire(leaseKey(appId, windowId), run.caller.threadId);
+      if (run.held.has(windowId)) continue;
+      run.held.add(windowId);
+      this.control.enter(windowId, name, run);
     }
   }
 
-  /** Takes a window for a call: Vixi's outline and controls are on it until the call ends. Not if the user holds it. */
-  take(run: Run, window: AppWindow, operation: string, write: boolean): void {
-    this.permit(run, window, operation, write);
-    const refusal = this.control.refusal(window.windowId);
-    if (refusal) throw new Refused(refusal);
-    if (run.held.has(window.windowId)) return;
-    run.held.add(window.windowId);
-    this.control.enter(window.windowId, window.name, run.caller.threadId);
-  }
-
   release(run: Run): void {
-    for (const windowId of run.held) this.control.leave(windowId, run.caller.threadId);
+    for (const windowId of run.held) this.control.leave(windowId, run);
   }
 
   audit(run: Run, target: Target, entry: { type: string } & Args): void {
@@ -219,22 +277,28 @@ export class Desk {
   }
 
   /** Runs something that needs the front, in a pause of the user's. With `stays` the front is not given back. */
-  inForeground<T>(
+  async inForeground<T>(
     run: Run,
-    target: Front,
+    { pid }: Front,
     burst: () => Promise<T>,
     options: { stays?: boolean } = {},
   ): Promise<T> {
-    if (run.gated) return burst();
+    if (run.gated) {
+      // The user may have come back since the gate opened.
+      await this.gate.quiet(run.signal);
+      if (pid !== undefined) run.gated.add(pid);
+      return burst();
+    }
+    const pids = new Set(pid === undefined ? [] : [pid]);
     const gated = async () => {
-      run.gated = true;
+      run.gated = pids;
       try {
         return await burst();
       } finally {
-        run.gated = false;
+        delete run.gated;
       }
     };
-    return this.gate.run(gated, run.signal, target, options);
+    return this.gate.run(gated, run.signal, pids, options);
   }
 
   /**

@@ -21,7 +21,7 @@ const saying = (value: string, more: Raw = {}): Raw => ({ role: "AXStaticText", 
 const outline = (elements: Raw[], observations: Raw[] = [], more: Raw = {}): Outline => {
   const made = outlineOf({ elements, observations, ...more }, bounds);
   let refs = 0;
-  adopt(undefined, made, () => `e${++refs}`);
+  adopt(made, [], () => `e${++refs}`);
   return made;
 };
 const lines = (elements: Raw[], observations?: Raw[], more?: Raw) =>
@@ -105,6 +105,43 @@ describe("the outline", () => {
     expect(lines([box, ...choices])).toEqual(['combobox e1 "Blend" (one of "Normal", "Burn")']);
   });
 
+  it("gives the cells of two tables in one window refs of their own", () => {
+    const table = (name: string) => {
+      const holder = usable("AXTable", name);
+      const parent_index = holder.element_index;
+      const cells = ["A1", "B1", "A2", "B2"].map((label) =>
+        usable("AXCell", label, { parent_index, automation_id: label, value: `${name} ${label}` }),
+      );
+      return [holder, ...cells];
+    };
+    expect(lines([...table("One"), ...table("Two")]).slice(0, 2)).toEqual([
+      'table e1 "One"',
+      '  e2 "A1" "One A1" | e3 "B1" "One B1"',
+    ]);
+    expect(lines(table("One"))[1]).toBe('  A1 "One A1" | B1 "One B1"');
+  });
+
+  it("knows nameless things by their place, and says when they are elsewhere", () => {
+    const icons = (...places: number[]) =>
+      outlineOf(
+        { elements: places.map((x) => usable("AXButton", "", { frame: at(x, 10) })) },
+        bounds,
+      );
+    let refs = 0;
+    const next = () => `e${++refs}`;
+    const change = (before: Outline, after: Outline) => {
+      const pairs = pairsOf(before, after);
+      adopt(after, [pairs], next);
+      return writeChanges(before, after, pairs, { ...plain, scale: { x: 1, y: 1 } });
+    };
+    const before = icons(10, 60);
+    adopt(before, [], next);
+    // The first is gone, the second is where it was, and there is another one.
+    const other = icons(60, 110);
+    expect(change(before, other)).toBe("+ button e3 at 130,20\n- e1");
+    expect(change(other, icons(70, 120))).toBe("~ button e2 at 90,20, e3 at 140,20");
+  });
+
   it("puts text that cannot be used where it is read", () => {
     const elements = [
       usable("AXButton", "Top", { frame: at(10, 10) }),
@@ -152,7 +189,7 @@ describe("the outline", () => {
     );
     let refs = 0;
     const next = () => `e${++refs}`;
-    adopt(undefined, before, next);
+    adopt(before, [], next);
     const after = outlineOf(
       {
         elements: [
@@ -163,7 +200,7 @@ describe("the outline", () => {
       },
       bounds,
     );
-    adopt(before, after, next);
+    adopt(after, [pairsOf(before, after)], next);
     const changes = writeChanges(before, after, pairsOf(before, after), plain)!.split("\n");
     expect(changes).toEqual([
       '~ button e1 "Pause"',
@@ -172,5 +209,7 @@ describe("the outline", () => {
       "- e2",
     ]);
     expect(writeChanges(after, after, pairsOf(after, after), plain)).toBeUndefined();
+    // Also where the text is too long to be written out as far as that.
+    expect(writeChanges(before, after, pairsOf(before, after), { maxChars: 200 })).toContain("e3");
   });
 });

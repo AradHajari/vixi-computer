@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { IDLE_MS, RELEASE_MS, STOP_MS, TAKEOVER_MS } from "../src/control.ts";
+import { IDLE_MS, RELEASE_MS, STOP_MS, TAKEOVER_MS, WindowControl } from "../src/control.ts";
 import { noOverlay } from "../src/overlay.ts";
 import { answer, result, settle, world } from "./helpers.ts";
 
+type Call = Parameters<WindowControl["leave"]>[1];
 const save = { app: "Notes", steps: [{ tool: "click", name: "Save" }] };
 const two = { app: "Notes", steps: [...save.steps, ...save.steps] };
 const button = (action: "stop" | "takeover" | "handback" | "dismiss" | "handoff_continue") =>
@@ -118,6 +119,22 @@ describe("the outline", () => {
     await reading;
     await call("computer_session", { action: "release" }, { threadId: "a" });
     expect(log.at(-1)).toBe("remove 11");
+  });
+
+  it("stays for a call that began after the agent let go during another one", async () => {
+    const control = new WindowControl({ ...noOverlay, remove: () => log.push("remove") });
+    const log: string[] = [];
+    const call = (): Call => ({ caller: { threadId: "a" } });
+    const [one, two] = [call(), call()];
+    control.enter(11, "Notes", one);
+    control.releaseThread("a");
+    control.enter(11, "Notes", two);
+    control.leave(11, one);
+    await vi.advanceTimersByTimeAsync(RELEASE_MS);
+    expect(log).toEqual(["remove"]);
+    control.leave(11, two);
+    await vi.advanceTimersByTimeAsync(RELEASE_MS);
+    expect(log).toEqual(["remove", "remove"]);
   });
 
   it("comes back in the state it had when the overlay dies", async () => {

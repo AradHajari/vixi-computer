@@ -1,11 +1,11 @@
 // The windows there are, and computer_app: starting an app, bringing a window to the front, quitting and killing.
 import { fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import { safeName } from "./labels.ts";
-import { isBlockedApp, isProtectedApp, wrapScreenText } from "./policy.ts";
+import { wrapScreenText } from "./policy.ts";
 import { pause } from "./presence.ts";
 import { Refused, type ToolOutcome } from "./protocol.ts";
 import { together, type Reader } from "./reader.ts";
-import { blocked, mainFirst, type AppWindow, type Target } from "./windows.ts";
+import { mainFirst, type AppWindow, type Target } from "./windows.ts";
 
 const LAUNCH_WAIT_MS = 15_000;
 /** An app without a window after this long is not going to show one by itself. */
@@ -43,15 +43,12 @@ export class Apps {
   async act(run: Run, args: Args): Promise<ToolOutcome> {
     if (args.action === "launch") return this.launch(run, args.app as string);
     const { desk } = this;
-    const target = await desk.windows.resolve(args);
+    const target = (await desk.windows.resolve(args))[0]!;
     const action = args.action as "focus" | "quit" | "kill";
-    for (const { windowId } of desk.windows.ofApp(target.pid)) {
-      const refusal = desk.control.refusal(windowId);
-      if (refusal) return refusal;
-    }
-    if (isBlockedApp(target)) return blocked(target.name);
-    if (action === "kill") desk.ask(run, target, "app:kill", "kill_app");
-    else desk.permit(run, target, `app:${action}`, true);
+    // The whole app goes, and with it what other agents are doing in it.
+    for (const window of desk.windows.ofApp(target)) desk.checkFree(run, window, action === "quit");
+    if (action === "kill") desk.requireConsent(run, target, "app:kill", "kill_app");
+    else desk.admit(run, target, `app:${action}`);
     const result = await {
       focus: () => this.focus(run, target),
       quit: () => {
@@ -78,8 +75,8 @@ export class Apps {
     const { desk } = this;
     // Its name may be a translation or a path, so what it may do is decided by what the system knows it as.
     const app = await desk.windows.installed(wanted);
-    if (isBlockedApp(app)) return blocked(app.name);
-    desk.ask(run, app, "app:launch", isProtectedApp(app) ? "protected_app" : "control_app");
+    desk.admit(run, app, "app:launch");
+    for (const window of desk.windows.ofApp(app)) desk.checkFree(run, window, false);
     const byId = /^[\w-]+(\.[\w-]+)+$/.test(app.appId);
     const started = await desk.drive(
       run,
@@ -90,12 +87,13 @@ export class Apps {
     if (started.isError) return fail("driver_error", started.text);
 
     const pid = num(started.data.pid);
-    const window = pid === undefined ? undefined : await this.firstWindow(run, app, pid);
+    const window = pid === undefined ? undefined : await this.firstWindow(run, pid);
     if (!window) {
       const next = 'try {"tool":"press","key":"cmd+n"} or computer_list';
       return { status: "ok", result: { note: `${app.name} runs but has no window yet: ${next}` } };
     }
-    desk.take(run, window, "app:launch", true);
+    // Known by its window now, which may be of another app than its name said.
+    desk.take(run, [window], "app:launch", true);
     const label = desk.words.open.replace("{0}", () => safeName(app.name));
     await desk.show(run, window, { action: "move", label });
     return { status: "ok", result: together([await this.reader.read(run, window, {})]) };
@@ -105,7 +103,7 @@ export class Apps {
    * The app's main window, once it stays the same for a moment: while an app starts, its splash screen and the windows of a
    * first process it replaces come and go.
    */
-  private async firstWindow(run: Run, app: Target, pid: number): Promise<AppWindow | undefined> {
+  private async firstWindow(run: Run, pid: number): Promise<AppWindow | undefined> {
     const { desk } = this;
     const start = desk.now();
     let last: number | undefined;
@@ -114,7 +112,7 @@ export class Apps {
       if (main?.window_id !== undefined && main.window_id === last) {
         await desk.windows.list();
         const window = desk.windows.known(last);
-        if (window) return { ...window, appId: app.appId, name: app.name };
+        if (window) return window;
       }
       last = main?.window_id;
       if (last === undefined && desk.now() - start > NO_WINDOW_MS) return undefined;

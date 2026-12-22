@@ -35,8 +35,15 @@ export interface Drivers {
   get(session: string): Promise<Driver>;
   /** Ends one session, or all of them. */
   close(session?: string): Promise<void>;
-  /** Starts the driver itself again, once the calls under way are done. Sessions go on, but it has forgotten its reads. */
-  restart(): Promise<void>;
+  /** Runs something that uses the driver's app in another way than a session. A restart waits for it, and it for a restart. */
+  during<T>(work: () => Promise<T>): Promise<T>;
+  /** How many times the driver has been started again. */
+  readonly generation: number;
+  /**
+   * Starts the driver itself again, once the calls under way are done, unless that has happened since the given generation.
+   * Sessions go on, but it has forgotten its reads.
+   */
+  restart(generation: number): Promise<void>;
 }
 
 /** What the engine needs of one session. The stdio client implements it; tests use a fake. */
@@ -203,7 +210,7 @@ export class McpStdioDriver implements Driver {
 
   private send(message: unknown): void {
     if (this.closed || !this.child?.stdin) {
-      throw new DriverTransportError("transport_closed", "the driver connection is closed");
+      throw new DriverTransportError("unsent", "the driver connection is closed");
     }
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
@@ -270,9 +277,9 @@ export class McpStdioDriver implements Driver {
     });
   }
 
-  /** When every call made so far has been answered. */
+  /** When every call has been answered, those included that are made meanwhile. */
   async idle(): Promise<void> {
-    await this.tail;
+    for (let last; last !== this.tail;) await (last = this.tail);
   }
 
   /** Close stdin (the driver exits on EOF), SIGTERM after a grace period. Idempotent. */

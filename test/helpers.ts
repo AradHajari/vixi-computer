@@ -114,9 +114,9 @@ export function world(options: WorldOptions = {}): World {
   const tools: Record<string, Handler> = {
     health_report: () => answer({ driver_version: "0.83.0", checks: [] }),
     list_apps: () => answer({ apps: APPS }),
-    list_windows: () =>
+    list_windows: ({ pid }) =>
       answer({
-        windows: WINDOWS.map((w) => ({
+        windows: WINDOWS.filter((w) => pid === undefined || w.pid === pid).map((w) => ({
           app_name: APPS.find((app) => app.pid === w.pid)?.name,
           layer: 0,
           ...w,
@@ -148,6 +148,8 @@ export function world(options: WorldOptions = {}): World {
   const drivers: Drivers = {
     get: async () => driver,
     close: async () => undefined,
+    during: (work) => work(),
+    generation: 0,
     restart: async () => void log.push("restart"),
   };
 

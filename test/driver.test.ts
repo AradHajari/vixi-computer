@@ -109,6 +109,56 @@ describe("a driver session", () => {
   });
 });
 
+describe("starting the driver again", () => {
+  const pool = () => {
+    const log: string[] = [];
+    const sessions: Array<Awaited<ReturnType<typeof session>>> = [];
+    const drivers = driverPool(
+      async () => {
+        log.push("start");
+        sessions.push(await session());
+        return sessions.at(-1)!.driver;
+      },
+      async () => void log.push("stop"),
+    );
+    return { drivers, sessions, log };
+  };
+
+  it("happens once for two agents who ask for the same reason, and new sessions wait for it", async () => {
+    const { drivers, log } = pool();
+    await drivers.get("a");
+    const { generation } = drivers;
+    await Promise.all([drivers.restart(generation), drivers.restart(generation), drivers.get("b")]);
+    expect(log).toEqual(["start", "stop", "start"]);
+    await drivers.restart(generation);
+    expect(log).toHaveLength(3);
+  });
+
+  it("waits for calls and strokes under way", async () => {
+    const { drivers, sessions, log } = pool();
+    const driver = await drivers.get("a");
+    const call = driver.call("click", {});
+    let lift = () => {};
+    const stroke = drivers.during(() => new Promise<void>((resolve) => (lift = resolve)));
+    await later();
+    const restarted = drivers.restart(drivers.generation);
+    // Made by somebody who got hold of the session just before.
+    const next = driver.call("scroll", {});
+    const { calls, reply } = sessions[0]!;
+    for (let answered = 0; answered < 2; answered++) {
+      await later();
+      reply(calls.at(-1)!.id!, {});
+    }
+    await Promise.all([call, next]);
+    await later();
+    expect(log).toEqual(["start"]);
+    lift();
+    await Promise.all([stroke, restarted]);
+    expect(log).toEqual(["start", "stop"]);
+    await expect(driver.call("click", {})).rejects.toMatchObject({ code: "unsent" });
+  });
+});
+
 describe("the driver's download", () => {
   afterEach(() => {
     vi.unstubAllGlobals();

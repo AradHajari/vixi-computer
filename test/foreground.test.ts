@@ -95,6 +95,32 @@ describe("an app that only takes input in front", () => {
 });
 
 describe("another window of the app the user is in", () => {
+  it("asks for a pause again for an app that has to come to the front on the way", async () => {
+    const front = { pid: 100, windowId: 11 };
+    const steps = [52, 11].map((window_id) => ({ ...click("Save"), window_id }));
+    const act = async (comesBack: boolean) => {
+      const made = user(safari, 2000, {
+        tools: {
+          run_steps: (args) => {
+            if (args.window_id === 52) {
+              if (comesBack) made.at.idle = 100;
+              return answer({ steps: [] });
+            }
+            if (args.foreground_fallback) made.at.front = front;
+            return refused(args);
+          },
+        },
+      });
+      return { ...made, outcome: await made.call("computer_act", { steps }) };
+    };
+    const typing = await act(true);
+    expect(typing.outcome).toMatchObject({ code: "user_active" });
+    expect(typing.at.restored).toEqual([]);
+    const away = await act(false);
+    expect(away.outcome.status).toBe("ok");
+    expect(away.at.restored).toEqual([safari]);
+  });
+
   const downloads = { app: "Safari", window_id: 52, steps: [click("Save")] };
 
   it("waits for a pause, because the user's keys would follow", async () => {

@@ -28,7 +28,7 @@ const STEP_ARGS = {
   press: [...NAMED, "key", "times"],
   set_value: [...NAMED, "value"],
   menu: ["path"],
-  scroll: [...WHERE, "direction", "amount", "by"],
+  scroll: [...WHERE, "direction", "amount"],
   drag: ["x", "y", "to_x", "to_y", "duration_ms", "modifiers"],
   hover: ["x", "y"],
   draw: ["points", "strokes", "smooth", "duration_ms"],
@@ -137,7 +137,7 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
 Steps, all flat like {"tool":"click","ref":"e12"}:
 click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers; "B2:D9" as a ref of click selects these cells
 type: text, ref; a tab or line break in it goes to the next cell or line, so one step fills a table
-press: key ("cmd+s", "return"), times
+press: key ("cmd+s", "return"), times, ref
 set_value: ref, value; replaces and confirms a field's text, moves a slider, picks from a pop-up
 menu: path (["File","Export…"])
 scroll: direction, amount, ref or x, y
@@ -313,9 +313,10 @@ function checkStep({ tool, args }: Step): string | undefined {
         ? undefined
         : 'path must list menu labels, e.g. ["File", "Save"]';
     case "scroll":
-      return isOneOf(args.direction, ["up", "down", "left", "right"])
-        ? "direction must be up, down, left or right"
-        : undefined;
+      if (isOneOf(args.direction, ["up", "down", "left", "right"])) {
+        return "direction must be up, down, left or right";
+      }
+      return whole || given.length === 0 ? undefined : "give both x and y";
     case "draw":
       return checkStrokes(args);
     case "wait":

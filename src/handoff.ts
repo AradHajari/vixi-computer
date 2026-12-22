@@ -1,11 +1,12 @@
 // computer_handoff: the user does their part in a window and presses Continue on it.
 import { AWAY_MS, fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
-import { pause } from "./presence.ts";
+import { UserActiveError } from "./leases.ts";
+import { orStopped } from "./presence.ts";
 import type { ToolOutcome } from "./protocol.ts";
 
 const HANDOFF_MS = 300_000;
 
-type End = "continued" | "window_closed";
+type End = "continued" | "window_closed" | "timed_out";
 
 export class Handoffs {
   private readonly desk: Desk;
@@ -31,23 +32,30 @@ export class Handoffs {
     if (this.waiting.has(windowId)) {
       return fail("invalid", "a handoff is already waiting for the user on this window");
     }
-    desk.take(run, window, "handoff", true);
+    desk.take(run, [window], "handoff", true);
     desk.audit(run, window, { type: "handoff", message });
     // The user has to see the window to do their part, but not in the middle of a sentence elsewhere.
     if ((await desk.hooks.idleMs()) > AWAY_MS) {
-      await desk.drive(run, "bring_to_front", windowArgs(window));
+      const bring = () => desk.drive(run, "bring_to_front", windowArgs(window));
+      await desk.inForeground(run, window, bring, { stays: true }).catch((error: unknown) => {
+        if (!(error instanceof UserActiveError)) throw error;
+      });
     }
     // Without a banner to press Continue on, the agent has to ask the user itself.
     if (!desk.overlay.handoff(windowId, message)) return { status: "handoff", message };
     const ended = new Promise<End>((resolve) => this.waiting.set(windowId, resolve));
+    const timer = setTimeout(
+      () => this.end(windowId, "timed_out"),
+      num(args.timeout_ms) ?? HANDOFF_MS,
+    );
     try {
-      const timeout = pause(num(args.timeout_ms) ?? HANDOFF_MS, run.signal);
-      const end = (await Promise.race([ended, timeout])) ?? "timed_out";
+      const end = await orStopped(ended, run.signal);
       return {
         status: "ok",
         result: end === "continued" ? { continued: true } : { continued: false, [end]: true },
       };
     } finally {
+      clearTimeout(timer);
       this.waiting.delete(windowId);
       desk.overlay.handoff(windowId);
     }

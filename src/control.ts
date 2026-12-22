@@ -23,12 +23,17 @@ const REFUSALS = {
   },
 } as const satisfies Record<string, ToolOutcome>;
 
+/** A tool call, told from others by being itself. */
+interface Call {
+  readonly caller: { readonly threadId: string };
+}
+
 interface Hold {
   readonly windowId: number;
   app: string;
   state: OverlayState;
   /** The agents using the window, with their calls running on it: it neither idles nor lets go while there are any. */
-  readonly calls: Map<string, number>;
+  readonly calls: Map<string, Set<Call>>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -47,25 +52,23 @@ export class WindowControl {
   }
 
   /** A call starts on the window: the outline and bar appear, or wake up. */
-  enter(windowId: number, app: string, threadId: string): void {
+  enter(windowId: number, app: string, call: Call): void {
     const fresh: Hold = { windowId, app, state: "idle", calls: new Map() };
     const hold = this.holds.get(windowId) ?? fresh;
     // The window used last is the last one.
     this.holds.delete(windowId);
     this.holds.set(windowId, hold);
     hold.app = app;
-    hold.calls.set(threadId, (hold.calls.get(threadId) ?? 0) + 1);
+    const { threadId } = call.caller;
+    hold.calls.set(threadId, (hold.calls.get(threadId) ?? new Set()).add(call));
     clearTimeout(hold.timer);
     if (hold.state !== "active") this.become(hold, "active");
   }
 
-  leave(windowId: number, threadId: string): void {
+  leave(windowId: number, call: Call): void {
     const hold = this.holds.get(windowId);
-    const calls = hold?.calls.get(threadId);
     // The agent may have let go of the window while its call was ending.
-    if (!hold || calls === undefined) return;
-    hold.calls.set(threadId, calls - 1);
-    this.schedule(hold);
+    if (hold?.calls.get(call.caller.threadId)?.delete(call)) this.schedule(hold);
   }
 
   /** The user pressed Stop or Take over. */
@@ -122,7 +125,7 @@ export class WindowControl {
   private schedule(hold: Hold): void {
     clearTimeout(hold.timer);
     if (hold.state === "active") {
-      if ([...hold.calls.values()].some((calls) => calls > 0)) return;
+      if ([...hold.calls.values()].some((calls) => calls.size > 0)) return;
       hold.timer = setTimeout(() => {
         this.become(hold, "idle");
         this.schedule(hold);

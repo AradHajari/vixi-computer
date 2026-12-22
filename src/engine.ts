@@ -7,6 +7,7 @@ import {
   Desk,
   SYSTEM,
   fail,
+  newRun,
   num,
   str,
   windowArgs,
@@ -39,6 +40,8 @@ import type { AppWindow } from "./windows.ts";
 const HEALTH_OK_TTL_MS = 60_000;
 /** How long a step without a visible effect gets to have one after all. */
 const LATE_MS = 250;
+/** How old a list of windows may be for the live view to know what it must not show. */
+const LIST_MS = 3000;
 
 export interface EngineOptions extends DeskOptions {
   readonly streamScheduler?: ConstructorParameters<typeof StreamHub>[0]["scheduler"];
@@ -51,7 +54,8 @@ export class ComputerEngine {
   private readonly apps: Apps;
   private readonly steps: StepRunner;
   private readonly handoffs: Handoffs;
-  private readonly runs = new Set<Run>();
+  /** The calls under way, with their ids. */
+  private readonly runs = new Map<Run, string | undefined>();
   private healthyUntil = 0;
 
   constructor(options: EngineOptions) {
@@ -87,13 +91,17 @@ export class ComputerEngine {
     return { ...report, actions: setupActions(report.platform, report.missing) };
   }
 
-  async call(name: ComputerToolName, args: Args, caller: CallerContext): Promise<ToolOutcome> {
+  /** `id` is what `cancel` knows the call by. */
+  async call(
+    name: ComputerToolName,
+    args: Args,
+    caller: CallerContext,
+    id?: string,
+  ): Promise<ToolOutcome> {
     const problem = validateToolArgs(name, args);
     if (problem) return fail("invalid", problem);
-    const controller = new AbortController();
-    const abort = (reason?: unknown) => controller.abort(reason);
-    const run: Run = { caller, signal: controller.signal, abort, held: new Set() };
-    this.runs.add(run);
+    const run = newRun(caller);
+    this.runs.set(run, id);
     try {
       return await this.dispatch(run, name, args);
     } catch (error) {
@@ -132,10 +140,19 @@ export class ComputerEngine {
     }
   }
 
+  /** Cancels one call of a thread, which goes on otherwise. */
+  cancel(threadId: string, id: string): void {
+    for (const [run, own] of this.runs) {
+      if (run.caller.threadId === threadId && own === id) run.abort();
+    }
+  }
+
   /** Cancels a thread's calls, or everyone's, and lets go of its windows, leases and grants. */
   async stop(threadId?: string): Promise<{ cancelled: number; released: number }> {
     const { consent, control, leases, memories, drivers } = this.desk;
-    const mine = [...this.runs].filter((run) => !threadId || run.caller.threadId === threadId);
+    const mine = [...this.runs.keys()].filter(
+      (run) => !threadId || run.caller.threadId === threadId,
+    );
     for (const run of mine) run.abort();
     const released = leases.release(threadId);
     control.releaseThread(threadId);
@@ -155,12 +172,8 @@ export class ComputerEngine {
 
   private async observe(run: Run, args: Args): Promise<ToolOutcome> {
     const { desk } = this;
-    const ids = args.window_ids as ReadonlyArray<number> | undefined;
-    const windows: AppWindow[] = [];
-    for (const target of ids?.map((window_id) => ({ window_id })) ?? [args]) {
-      windows.push(await desk.window(target));
-    }
-    for (const window of windows) desk.take(run, window, "observe", false);
+    const windows = await desk.windowsOf(args);
+    desk.take(run, windows, "observe", false);
     const readings: Reading[] = [];
     for (const window of windows) {
       readings.push(await this.reader.look(run, window, lookOf(args)));
@@ -171,7 +184,8 @@ export class ComputerEngine {
 
   private async observeScreen(run: Run, args: Args): Promise<ToolOutcome> {
     const { desk } = this;
-    desk.ask(run, { appId: "desktop", name: "desktop" }, "full_screen", "full_screen");
+    const desktop = { appId: "desktop", name: "desktop" };
+    desk.requireConsent(run, desktop, "full_screen", "full_screen");
     const size = args.high_res === true ? 0 : 1280;
     const { isError, text, image } = await desk.drive(run, "get_desktop_state", {
       screenshot_format: args.high_res === true ? "png" : "jpeg",
@@ -185,17 +199,19 @@ export class ComputerEngine {
   private async act(run: Run, args: Args): Promise<ToolOutcome> {
     const { desk } = this;
     const steps = stepsOf(args.steps);
-    const [first] = this.steps.windowsOf(run, steps);
     // An agent that names something in a dialog means that dialog, not the app's main window.
+    const first = this.steps.windowOf(run, steps[0]!);
     const isNamed = args.window_id !== undefined || first === undefined;
+    if (isNamed && args.window_id === undefined && args.app === undefined) {
+      const gone = `${String(steps[0]!.args.ref)} is not in any window you have read`;
+      return fail("stale_observation", `${gone}: call computer_observe`);
+    }
     const start = await desk.window(isNamed ? args : { window_id: first });
-    const windows = [
-      start,
-      ...this.steps.windowsOf(run, steps).flatMap((id) => desk.windows.known(id) ?? []),
-    ];
-    for (const window of windows) desk.take(run, window, "act", true);
     const problem = this.steps.problem(run, start, steps);
     if (problem) return refusal(problem);
+    const named = this.steps.windowsOf(run, steps).flatMap((id) => desk.windows.known(id) ?? []);
+    const windows = [...new Set([start, ...named])];
+    desk.take(run, windows, "act", true);
 
     const outcome = await desk.besideUser(run, windows, () =>
       this.steps.run(run, start, steps, num(args.delay_ms) ?? 0),
@@ -234,34 +250,39 @@ export class ComputerEngine {
     const still = used.filter(
       ({ windowId, pid }) => desk.windows.known(windowId) && pid !== top?.pid,
     );
-    const busy = failure && desk.windows.known(busyWindow(failure.message) ?? -1);
+    const busy = failure && desk.windows.known(busyWindow(failure.message));
     const windows = busy ? [busy] : [...still, ...opened];
     if (windows.length === 0) {
-      const main = desk.windows.ofApp(start.pid)[0];
+      const main = desk.windows.ofApp(start)[0];
       if (!main) return together([{ text: `${start.name} has no window any more`, changed: true }]);
       windows.push(main);
     }
     const look = { ...lookOf(args), changes: true };
+    // The steps have run, so nothing that is wrong with a window they led to may take their answer away.
+    const read = async (window: AppWindow): Promise<Reading> => {
+      try {
+        desk.take(run, [window], "act", true);
+        return await reader.read(run, window, look);
+      } catch (error) {
+        if (error instanceof WindowGone) {
+          return { text: `window ${window.windowId} has closed`, changed: true, emptied: true };
+        }
+        if (!(error instanceof Refused) || !("message" in error.outcome)) throw error;
+        return { text: `window ${window.windowId}: ${error.outcome.message}`, changed: true };
+      }
+    };
     const readings: Reading[] = [];
     for (const window of windows) {
-      desk.take(run, window, "act", true);
-      let reading = await reader.read(run, window, look).catch(closed);
+      let reading = await read(window);
       if (!reading.changed && !failure) {
         await pause(LATE_MS, run.signal);
-        reading = await reader.read(run, window, look);
+        reading = await read(window);
       }
       const under = reading.emptied ? await outcome.under() : undefined;
-      if (under) {
-        desk.take(run, under, "act", true);
-        reading = await reader.read(run, under, look);
-      }
-      readings.push(reading);
+      readings.push(under ? await read(under) : reading);
     }
     // A dialog may take longer to appear than the steps and the reading took.
-    for (const late of failure || top ? [] : await outcome.later()) {
-      desk.take(run, late, "act", true);
-      readings.push(await reader.read(run, late, look));
-    }
+    for (const late of failure || top ? [] : await outcome.later()) readings.push(await read(late));
     return together(readings);
   }
 
@@ -269,7 +290,7 @@ export class ComputerEngine {
     const { desk } = this;
     const action = args.action as "read" | "write";
     const clipboard = { appId: "clipboard", name: "clipboard" };
-    desk.ask(run, clipboard, `clipboard:${action}`, "clipboard");
+    desk.requireConsent(run, clipboard, `clipboard:${action}`, "clipboard");
     const { isError, text } =
       action === "write"
         ? await desk.drive(run, "clipboard_write", { text: args.text })
@@ -303,21 +324,18 @@ export class ComputerEngine {
   // The user's buttons
 
   private onOverlay(event: OverlayEvent): void {
-    const { control, pointer, memories } = this.desk;
+    const { control } = this.desk;
     if (event.event === "disconnected") return control.redraw();
     const { windowId } = event;
     if (event.event === "window_closed") {
       this.handoffs.end(windowId, "window_closed");
-      control.release(windowId);
-      pointer.forget(windowId);
-      for (const memory of memories.values()) memory.forget(windowId);
-      return;
+      return control.release(windowId);
     }
     switch (event.action) {
       case "stop":
       case "takeover":
         control.take(windowId, event.action === "stop" ? "stopped" : "takeover");
-        for (const run of this.runs) {
+        for (const run of this.runs.keys()) {
           if (run.held.has(windowId)) run.abort(event.action === "takeover" && TAKEN_OVER);
         }
         if (event.action === "takeover") this.desk.bringForward(windowId);
@@ -334,8 +352,10 @@ export class ComputerEngine {
   // Live view
 
   private async captureWindow(windowId: number): Promise<CapturedFrame | undefined> {
-    const { windows } = this.desk;
-    if (!windows.known(windowId)) await windows.list().catch(() => undefined);
+    const { windows, now } = this.desk;
+    if (!windows.known(windowId) || now() - windows.listedAt > LIST_MS) {
+      await windows.list().catch(() => undefined);
+    }
     const window = windows.known(windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;
     const { image } = await this.desk.system("get_window_state", {
@@ -369,12 +389,6 @@ export class ComputerEngine {
   }
 }
 
-/** A window that closed as the steps ended is one with nothing in it any more. */
-function closed(error: unknown): Reading {
-  if (error instanceof WindowGone) return { text: "", changed: true, emptied: true };
-  throw error;
-}
-
 const lookOf = (args: Args) => ({
   screenshot: args.high_res === true || (args.screenshot as boolean | undefined),
   highRes: args.high_res === true,
@@ -391,4 +405,8 @@ const CODES: ReadonlySet<string> = new Set<ErrorCode>([
 const codeOf = (code: string) => (CODES.has(code) ? (code as ErrorCode) : "driver_error");
 
 const refusal = ({ code, message }: { code: string; message: string }): ToolOutcome =>
-  code === PASSWORD_FIELD ? { status: "handoff", message } : fail(codeOf(code), message);
+  code === PASSWORD_FIELD
+    ? { status: "handoff", message }
+    : code === "not_found"
+      ? { status: "not_found", message }
+      : fail(codeOf(code), message);

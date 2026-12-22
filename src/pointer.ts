@@ -64,8 +64,9 @@ export class Pointer {
     return this.last.get(windowId);
   }
 
-  forget(windowId: number): void {
-    this.last.delete(windowId);
+  /** Forgets every window but some. */
+  keep(isOpen: (windowId: number) => boolean): void {
+    for (const windowId of this.last.keys()) if (!isOpen(windowId)) this.last.delete(windowId);
   }
 
   private remember(windowId: number, message: CursorMessage): void {

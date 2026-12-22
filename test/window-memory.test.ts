@@ -4,6 +4,11 @@ import { WindowMemory, imageSize } from "../src/windowMemory.ts";
 import { png } from "./helpers.ts";
 
 const bounds = { x: 100, y: 50, width: 600, height: 400 };
+const [first, second] = [1, 2].map((windowId) => ({ windowId, pid: 100, bounds })) as [
+  Place,
+  Place,
+];
+type Place = Parameters<WindowMemory["record"]>[0];
 const element = (index: number, label: string, x: number, role = "AXButton") => ({
   element_index: index,
   label,
@@ -15,7 +20,7 @@ const read = (snapshot: string, elements: object[]) => ({ snapshot_id: snapshot,
 describe("window memory", () => {
   it("knows where something is, by ref or by role and name, exact names first", () => {
     const memory = new WindowMemory();
-    memory.record(1, read("s1", [element(4, "Save as", 200), element(5, "Save", 300)]), bounds);
+    memory.record(first, read("s1", [element(4, "Save as", 200), element(5, "Save", 300)]));
     const at = (args: object) => memory.target(1, "click", args as never, bounds).at;
     expect(at({ ref: "e2" })).toEqual({ x: 220, y: 20 });
     expect(at({ name: "save" })).toEqual({ x: 220, y: 20 });
@@ -30,10 +35,10 @@ describe("window memory", () => {
       const [node] = memory.find(1, { ref });
       return node && memory.token(1, node);
     };
-    memory.record(1, read("s1", [element(1, "Save", 200), element(2, "Name", 300)]), bounds);
-    memory.record(1, read("s2", [element(1, "New", 100), element(2, "Name", 300)]), bounds);
+    memory.record(first, read("s1", [element(1, "Save", 200), element(2, "Name", 300)]));
+    memory.record(first, read("s2", [element(1, "New", 100), element(2, "Name", 300)]));
     expect([token("e1"), token("e2"), token("e3")]).toEqual([undefined, "s2:2", "s2:1"]);
-    memory.record(2, read("s3", [element(1, "Save", 200)]), bounds);
+    memory.record(second, read("s3", [element(1, "Save", 200)]));
     expect([memory.windowOf("e2"), memory.windowOf("e4"), memory.windowOf("e1")]).toEqual([
       1,
       2,
@@ -43,10 +48,33 @@ describe("window memory", () => {
 
   it("tells changes from what the agent was told, not from what Vixi read in between", () => {
     const memory = new WindowMemory();
-    memory.record(1, read("s1", [element(1, "Save", 200)]), bounds);
-    memory.record(1, read("s2", [element(1, "Saving", 200)]), bounds, false);
-    const { before, after } = memory.record(1, read("s3", [element(1, "Saved", 200)]), bounds);
+    memory.record(first, read("s1", [element(1, "Save", 200)]));
+    memory.record(first, read("s2", [element(1, "Saving", 200)]), false);
+    const { before, after } = memory.record(first, read("s3", [element(1, "Saved", 200)]));
     expect([before, after].map((outline) => outline?.nodes[0]?.label)).toEqual(["Save", "Saved"]);
+  });
+
+  it("gives a ref back that the agent still knows when Vixi saw something else in between", () => {
+    const memory = new WindowMemory();
+    memory.record(first, read("s1", [element(1, "Save", 200)]));
+    memory.record(first, read("s2", [element(1, "Saving", 200)]), false);
+    const { after } = memory.record(first, read("s3", [element(1, "Save", 200)]));
+    expect(after.nodes[0]!.ref).toBe("e1");
+  });
+
+  it("knows nothing of a closed window when its id is used again", () => {
+    const memory = new WindowMemory();
+    memory.record(first, read("s1", [element(1, "Save", 200)]));
+    memory.recordShot(1, { width: 1200, height: 800 }, "a", bounds);
+    memory.record({ ...first, pid: 200 }, read("s2", [element(1, "Save", 200)]));
+    expect(memory.shot(1, bounds)).toBeUndefined();
+    expect([memory.windowOf("e1"), memory.windowOf("e2")]).toEqual([undefined, 1]);
+  });
+
+  it("does not take a role for the name of the one thing that has none", () => {
+    const memory = new WindowMemory();
+    memory.record(first, read("s1", [element(1, "Save", 200), element(2, "", 300)]));
+    expect(memory.find(1, { role: "button" })).toHaveLength(2);
   });
 
   it("knows the password fields, by what the system says before what they are called", () => {
@@ -54,7 +82,7 @@ describe("window memory", () => {
     const secure = { ...element(2, "Code", 300, "AXTextField"), subrole: "AXSecureTextField" };
     const plain = [element(1, "Code", 200, "AXTextField"), element(3, "Name", 400, "AXTextField")];
     const pin = element(4, "Your PIN", 500, "Edit");
-    memory.record(1, read("s1", [...plain, secure, pin]), bounds);
+    memory.record(first, read("s1", [...plain, secure, pin]));
     const is = (args: object) => memory.isPassword(1, args as never);
     expect(["e1", "e2", "e3", "e4"].map((ref) => is({ ref }))).toEqual([false, false, true, true]);
     expect([is({ name: "Code" }), is({ name: "Name" }), is({ name: "Other" })]).toEqual([
@@ -66,6 +94,7 @@ describe("window memory", () => {
 
   it("remembers where the last click was for typing, until a key or menu may have moved the focus", () => {
     const memory = new WindowMemory();
+    memory.record(first, {});
     memory.recordShot(1, { width: 1200, height: 800 }, "a", bounds);
     const at = (tool: string, args = {}) => memory.target(1, tool, args, bounds).last;
     at("click", { x: 20, y: 40 });
@@ -78,6 +107,7 @@ describe("window memory", () => {
   it("forgets the size of a screenshot when the window has another one", () => {
     const memory = new WindowMemory();
     const size = { width: 1200, height: 800 };
+    memory.record(first, {});
     expect(memory.recordShot(1, size, "a", bounds)).toBe(true);
     expect(memory.recordShot(1, size, "a", bounds)).toBe(false);
     expect(memory.toPoint(1, 100, 100, bounds)).toEqual({ x: 50, y: 50 });

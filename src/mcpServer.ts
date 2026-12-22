@@ -23,6 +23,8 @@ const CLI_PATH = NodeURL.fileURLToPath(
 );
 
 const MAX_STDIN_BYTES = 4 * 1024 * 1024;
+/** The most questions one call asks the user. */
+const MAX_QUESTIONS = 6;
 const VALID_SCOPES: ReadonlySet<string> = new Set<ConsentScope>([
   "once",
   "session",
@@ -280,6 +282,7 @@ export async function runMcpServer(): Promise<void> {
   const callTool = async (
     name: ComputerToolName,
     args: Record<string, unknown>,
+    callId: string,
     signal: AbortSignal,
   ) => {
     const validationError = validateToolArgs(name, args);
@@ -299,13 +302,15 @@ export async function runMcpServer(): Promise<void> {
       signal.throwIfAborted();
       return client.request(call);
     };
-    const params = { name, args, caller: caller() };
+    const params = { name, args, caller: caller(), callId };
     const run = () => request({ method: "tool.call", params }) as Promise<ToolOutcome>;
 
     let outcome: ToolOutcome;
     try {
       outcome = await run();
-      if (outcome.status === "consent_required" && elicitation && !signal.aborted) {
+      // A call may need the user's word for several apps.
+      for (let asked = 0; asked < MAX_QUESTIONS; asked++) {
+        if (outcome.status !== "consent_required" || !elicitation || signal.aborted) break;
         const { requestId } = outcome;
         const scope = await elicit(outcome, signal);
         await (
@@ -358,7 +363,7 @@ export async function runMcpServer(): Promise<void> {
         if (!params?.name || !COMPUTER_TOOLS.some((t) => t.name === params.name)) {
           throw Object.assign(new Error(`unknown tool ${String(params?.name)}`), { code: -32602 });
         }
-        return callTool(params.name, params.arguments ?? {}, signal);
+        return callTool(params.name, params.arguments ?? {}, String(message.id), signal);
       }
       default:
         throw Object.assign(new Error(`method not found: ${message.method}`), { code: -32601 });
@@ -397,9 +402,8 @@ export async function runMcpServer(): Promise<void> {
         const running = reqId === undefined ? undefined : inFlight.get(reqId);
         if (running) {
           running.abort();
-          void daemon
-            ?.request({ method: "stop", params: { threadId: caller().threadId } })
-            .catch(() => undefined);
+          const params = { threadId: caller().threadId, callId: String(reqId) };
+          void daemon?.request({ method: "tool.cancel", params }).catch(() => undefined);
         }
         continue;
       }

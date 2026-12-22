@@ -31,7 +31,8 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   is refused. What else the driver can do, such as running scripts, has no tool at all.
 - **You can always stop it.** Stop and Take over on the window end the call at once and lift the pen. After Stop, further calls
   on that window are refused for two minutes, or until you dismiss it. After Take over, until you hand the window back, or for
-  15 minutes. Quitting the app counts as a call on its windows. Cancelling in your MCP client ends the whole session's work.
+  15 minutes. Quitting the app counts as a call on its windows. Cancelling in your MCP client ends the call you cancel; closing
+  the client ends all of its work.
 - **A record.** Every action is a line in `~/.vixi-computer/audit.jsonl`: which session, app, window and steps, without the text
   that was typed.
 
