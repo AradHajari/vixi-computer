@@ -271,7 +271,9 @@ class Trail {
 
   /** Whether the keyboard is still in a window: what has opened then is no dialog, but suggestions under a field. */
   private async hasKeyboard({ pid, windowId }: AppWindow): Promise<boolean> {
-    return (await this.desk.focus({ pid, windowId })).here === true;
+    // An Open or Save dialog in the window belongs to another process.
+    const { here, fileDialog } = await this.desk.focus({ pid, windowId });
+    return here === true || fileDialog === true;
   }
 
   async updateWithin(ms: number, signal: AbortSignal): Promise<boolean> {

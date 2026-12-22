@@ -164,12 +164,17 @@ describe("dialogs", () => {
   });
 
   it("takes an untitled window for a dialog if it gets the keyboard, not if it suggests something under a field", async () => {
-    for (const isDialog of [false, true]) {
+    const field = { password: false, here: true };
+    // An Open or Save dialog is another process: its fields are not "here", and Vixi types there itself.
+    for (const { under, over, driver, byVixi } of [
+      { under: field, over: {}, driver: [11, 11], byVixi: [] },
+      { under: { fileDialog: true }, over: {}, driver: [11], byVixi: ["11 m i l k"] },
+      { under: {}, over: field, driver: [11, 19], byVixi: [] },
+    ]) {
       let open = false;
-      const { call, of } = world({
+      const { call, of, byHand } = world({
         engine: {
-          focus: async ({ windowId }) =>
-            open && isDialog === (windowId === 11) ? {} : { password: false, here: true },
+          focus: async ({ windowId }) => (!open ? field : windowId === 11 ? under : over),
         },
         tools: {
           list_windows: () =>
@@ -179,7 +184,8 @@ describe("dialogs", () => {
       });
       const steps = [click({ name: "Save" }), { tool: "type", text: "milk" }];
       expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
-      expect(stepsIn(of("run_steps"))).toEqual([11, isDialog ? 19 : 11]);
+      expect(stepsIn(of("run_steps"))).toEqual(driver);
+      expect(byHand).toEqual(byVixi);
     }
   });
 
