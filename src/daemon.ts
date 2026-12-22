@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 
 import { defaultSocketPath } from "./client.ts";
 import { ConsentStore } from "./consent.ts";
+import { SYSTEM } from "./desk.ts";
 import { driverRoot } from "./driver/fetch.ts";
 import {
   driverBinary,
@@ -117,10 +118,22 @@ export function driverPool(
   let generation = 0;
   // The first session installs and starts the app; the others wait for it.
   let starting: Promise<unknown> = Promise.resolve();
-  const open = () => {
-    const next = starting.then(start);
-    starting = next.catch(() => undefined);
-    return next;
+  const open = (session: string) => {
+    const driver = starting.then(start);
+    starting = driver.catch(() => undefined);
+    // Before anything is awaited, so that two calls at once share one driver.
+    sessions.set(session, driver);
+    return driver;
+  };
+  const get = async (session: string): Promise<McpStdioDriver> => {
+    clearTimeout(timers.get(session));
+    timers.set(session, setTimeout(() => void end(session, "done"), IDLE_SESSION_MS).unref());
+    const last = sessions.get(session) ?? open(session);
+    const driver = await last.catch(() => undefined);
+    if (driver?.alive) return driver;
+    // Of several calls that find it dead, or not started, the first one starts another.
+    const next = sessions.get(session);
+    return next === undefined || next === last ? open(session) : next;
   };
   const end = async (session: string, when: "now" | "done") => {
     clearTimeout(timers.get(session));
@@ -132,17 +145,10 @@ export function driverPool(
     await driver?.close();
   };
   return {
-    get: (session) => {
-      clearTimeout(timers.get(session));
-      timers.set(session, setTimeout(() => void end(session, "done"), IDLE_SESSION_MS).unref());
-      const last = sessions.get(session);
-      const next = last ? last.then((driver) => (driver.alive ? driver : open()), open) : open();
-      // Before anything is awaited, so that two calls at once share one driver.
-      sessions.set(session, next);
-      return next;
-    },
+    get,
     during: async (work) => {
-      await starting;
+      // Whoever has a session has the app running.
+      await get(SYSTEM);
       const running = work();
       others.add(running);
       try {

@@ -66,8 +66,6 @@ export interface Run {
   readonly held: Set<number>;
   /** The apps the user or the settings let it into, asked once for the whole call. */
   readonly admitted: Set<string>;
-  /** The user's one-time approvals that it has used up. */
-  readonly spent: Set<string>;
   /** The apps it has brought to the front, while it has the foreground gate. */
   gated?: Set<number>;
 }
@@ -80,7 +78,6 @@ export const newRun = (caller: CallerContext): Run => {
     abort: (reason) => controller.abort(reason),
     held: new Set(),
     admitted: new Set(),
-    spent: new Set(),
   };
 };
 
@@ -201,8 +198,14 @@ export class Desk {
     this.pointer.keep((windowId) => this.windows.known(windowId) !== undefined);
   }
 
-  /** Asks the user where that is needed, and throws the question. */
-  requireConsent(run: Run, target: Target, operation: string, reason: ConsentReason): void {
+  /** Asks the user where that is needed, and throws the question. One-time approvals that it uses up go into `spent`. */
+  requireConsent(
+    run: Run,
+    target: Target,
+    operation: string,
+    reason: ConsentReason,
+    spent?: Map<string, number>,
+  ): void {
     const { threadId, autoApprove } = run.caller;
     const check = {
       threadId,
@@ -213,24 +216,29 @@ export class Desk {
       reason,
       ...(autoApprove === undefined ? {} : { autoApprove }),
     };
-    const asked = this.consent.check(check, run.spent);
-    if (!asked) return;
-    // A call that has to ask once more has not used what the user allowed before.
-    this.consent.giveBack(run.spent);
-    throw new Refused(asked);
+    const asked = this.consent.check(check, spent);
+    if (asked) throw new Refused(asked);
   }
 
   /** Whether the call may touch an app. That goes for all of the app's windows, which may open on the way. */
-  admit(run: Run, target: Target, operation: string): void {
+  admit(run: Run, target: Target, operation: string, spent?: Map<string, number>): void {
     if (isBlockedApp(target)) throw new Refused(blocked(target.name));
     if (run.admitted.has(target.appId)) return;
     const reason = isProtectedApp(target) ? "protected_app" : "control_app";
-    this.requireConsent(run, target, operation, reason);
+    this.requireConsent(run, target, operation, reason, spent);
     run.admitted.add(target.appId);
   }
 
+  /** Makes sure that nobody else has a window of an app that a call is about to do something to, and lets Stop end the call. */
+  claimApp(run: Run, app: Target, write: boolean): void {
+    for (const window of this.windows.ofApp(app)) {
+      this.checkFree(run, window, write);
+      run.held.add(window.windowId);
+    }
+  }
+
   /** Whether the user has some window, or for writes another agent. */
-  checkFree(run: Run, { appId, windowId }: AppWindow, write: boolean): void {
+  private checkFree(run: Run, { appId, windowId }: AppWindow, write: boolean): void {
     const refusal = this.control.refusal(windowId);
     if (refusal) throw new Refused(refusal);
     if (!write || this.leases.isFree(leaseKey(appId, windowId), run.caller.threadId)) return;
@@ -242,12 +250,19 @@ export class Desk {
   /** Takes windows for a call, all or none: Vixi's outline and controls are on them until it ends. */
   take(run: Run, windows: ReadonlyArray<AppWindow>, operation: string, write: boolean): void {
     for (const window of windows) {
-      this.admit(run, window, operation);
+      if (isBlockedApp(window)) throw new Refused(blocked(window.name));
       this.checkFree(run, window, write);
+    }
+    const spent = new Map<string, number>();
+    try {
+      for (const window of windows) this.admit(run, window, operation, spent);
+    } catch (error) {
+      // A call that has to ask once more has not used what the user allowed before.
+      this.consent.giveBack(spent);
+      throw error;
     }
     for (const { appId, name, windowId } of windows) {
       if (write) this.leases.acquire(leaseKey(appId, windowId), run.caller.threadId);
-      if (run.held.has(windowId)) continue;
       run.held.add(windowId);
       this.control.enter(windowId, name, run);
     }

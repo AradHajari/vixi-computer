@@ -7,11 +7,13 @@ import {
   busyWindow,
   failureOf,
   isAddressRefused,
+  isElsewhere,
   isIgnored,
   isStale,
   isUnanswered,
   isUntyped,
   menuItems,
+  missOf,
   needsForeground,
   notSent,
   tidy,
@@ -23,7 +25,7 @@ import type { CursorMessage } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
 import { pause } from "./presence.ts";
 import { Refused } from "./protocol.ts";
-import { WindowGone, isCutOff, type Reader } from "./reader.ts";
+import { WindowGone, isUnread, type Reader } from "./reader.ts";
 import { keysOf, rangeOf, type Step } from "./tools.ts";
 import { isDialog, type AppWindow } from "./windows.ts";
 
@@ -90,13 +92,26 @@ const byPixel = ({ args }: Step) => args.x !== undefined || args.y !== undefined
 const onPicture = (step: Step) => byPixel(step) || step.tool === "draw";
 const named = ({ args }: Step) => (args.ref ?? args.name ?? args.role) !== undefined;
 
+const KEPT =
+  "the keyboard did not go there: something else in the app keeps it. In a sheet that is a chart being edited: click an empty cell in the picture first";
+
 const IS_REF = /^e\d+$/;
 const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
 const MOST_TIMES = 50;
 
-/** Cells are selected from the first one on, with the keys any spreadsheet has for it. */
+/**
+ * A spreadsheet takes text into the cell that is selected, and no other way. More cells are selected from the first one on,
+ * with the keys any spreadsheet has for it.
+ */
 function selecting(step: Step): Step[] {
-  const cells = step.tool === "click" ? rangeOf(step.args.ref) : undefined;
+  const { ref, ...args } = step.args;
+  if (step.tool === "type" && ref !== undefined) {
+    return [
+      { tool: "click", args: { ref } },
+      { ...step, args },
+    ];
+  }
+  const cells = step.tool === "click" ? rangeOf(ref) : undefined;
   if (!cells) return [step];
   const keys = (key: string, times: number): Step[] =>
     times > 0
@@ -106,7 +121,7 @@ function selecting(step: Step): Step[] {
         ]
       : [];
   return [
-    { ...step, args: { ...step.args, ref: cells.first } },
+    { ...step, args: { ...args, ref: cells.first } },
     ...keys("shift+right", cells.right),
     ...keys("shift+down", cells.down),
   ];
@@ -116,13 +131,14 @@ function selecting(step: Step): Step[] {
  * What the steps come down to. Text for a cell is entered, unless more keys for that cell come next: while a formula is
  * open, a click on another cell writes that cell's address into it.
  */
-function partsOf(steps: ReadonlyArray<Step>): Array<{ index: number; step: Step }> {
+function partsOf(
+  steps: ReadonlyArray<Step>,
+  isCell: (step: Step) => boolean,
+): Array<{ index: number; step: Step }> {
   let inCell = false;
   return steps.flatMap((step, index) => {
     const { tool, args } = step;
-    if (named(step) || byPixel(step)) {
-      inCell = ADDRESS.test(rangeOf(args.ref)?.first ?? String(args.ref));
-    }
+    if (named(step) || byPixel(step)) inCell = isCell(step);
     const next = steps[index + 1];
     const goesOn =
       next !== undefined &&
@@ -131,7 +147,7 @@ function partsOf(steps: ReadonlyArray<Step>): Array<{ index: number; step: Step 
       (next.args.window_id ?? args.window_id) === args.window_id;
     const isOpen = inCell && !goesOn && tool === "type" && /[^\t\n]$/.test(String(args.text));
     const whole = isOpen ? { tool, args: { ...args, text: `${args.text}\n` } } : step;
-    return selecting(whole).map((part) => ({ index, step: part }));
+    return (inCell ? selecting(whole) : [whole]).map((part) => ({ index, step: part }));
   });
 }
 
@@ -300,7 +316,12 @@ export class StepRunner {
       return done.failure;
     };
 
-    const todo = partsOf(steps);
+    const todo = partsOf(steps, (step) => {
+      const { ref } = step.args;
+      if (ADDRESS.test(rangeOf(ref)?.first ?? String(ref))) return true;
+      const windowId = this.windowOf(run, step) ?? start.windowId;
+      return this.desk.memory(run).find(windowId, step.args)[0]?.cell === true;
+    });
     for (let at = 0; at < todo.length; at++) {
       const { index, step } = todo[at]!;
       const next = todo[at + 1];
@@ -308,6 +329,9 @@ export class StepRunner {
       const last = !next;
       const wanted = this.windowOf(run, step);
       if (wanted !== undefined) trail.goTo(wanted);
+      if (await this.isKeptFromSheet(run, trail.top(step), step)) {
+        return outcome({ code: "", message: KEPT, index });
+      }
       // What a click, a key or a menu opens has had the time of the cursor's way here to appear.
       const still = async () => !moves || wanted !== undefined || !(await trail.update());
       let failure = await attempt(step, { last, still });
@@ -378,6 +402,21 @@ export class StepRunner {
     return { ...step, args: { ...step.args, ref: field.ref } };
   }
 
+  /**
+   * Whether a step goes to a cell while something else in the sheet, such as a chart that is being edited, has the keyboard:
+   * that would get the cell's address and all that is typed after it. An app says what has the keyboard as long as that is a
+   * cell.
+   */
+  private async isKeptFromSheet(run: Run, window: AppWindow | undefined, { tool, args }: Step) {
+    if (!window || this.desk.platform !== "darwin") return false;
+    const memory = this.desk.memory(run);
+    const [node] = memory.find(window.windowId, args);
+    const box = memory.nameBox(window.windowId);
+    if (!node || !box) return false;
+    const goes = tool === "click" ? node.cell : tool === "set_value" && node === box;
+    return goes === true && (await this.desk.focus(window)).password === undefined;
+  }
+
   /** Another way to do what a step could not, where nothing has happened yet. */
   private instead(
     run: Run,
@@ -389,21 +428,19 @@ export class StepRunner {
     if (!window) return undefined;
     const memory = this.desk.memory(run);
     const [node] = memory.find(window.windowId, args);
-    if (tool === "set_value" && node && TAKES_TEXT.test(node.role) && isIgnored(failure)) {
+    const isUnset = isIgnored(failure) || isAddressRefused(failure);
+    if (tool === "set_value" && node && TAKES_TEXT.test(node.role) && isUnset) {
       const all = this.desk.platform === "darwin" ? "cmd+a" : "ctrl+a";
-      const isNameBox = this.nameBox(run, window, args.value) === node.ref;
+      const cell = rangeOf(args.value)?.first ?? args.value;
+      const isNameBox = this.nameBox(run, window, cell) === node.ref;
+      // Each names the field: where the keyboard does not go there, nothing is sent to what has it instead.
+      const { ref } = node;
       return [
-        { tool: "click", args: { ref: node.ref } },
-        { tool: "press", args: { key: all } },
-        { tool: "type", args: { text: String(args.value) } },
-        ...(isNameBox ? [{ tool: "press", args: { key: "return" } } as const] : []),
+        { tool: "click", args: { ref } },
+        { tool: "press", args: { ref, key: all } },
+        { tool: "type", args: { ref, text: String(args.value) } },
+        ...(isNameBox ? [{ tool: "press", args: { ref, key: "return" } } as const] : []),
       ];
-    }
-    if (tool === "set_value" && isAddressRefused(failure)) {
-      const isInView = memory.find(window.windowId, { ref: args.value }).length > 0;
-      return isInView || rangeOf(args.value)
-        ? selecting({ tool: "click", args: { ref: args.value } })
-        : undefined;
     }
     if (tool === "menu") {
       const path = args.path as string[];
@@ -413,13 +450,9 @@ export class StepRunner {
         ? undefined
         : [{ tool, args: { ...args, path: path.with(at, item) } }];
     }
-    const box = failure.code === NOT_THERE && this.nameBox(run, window, args.ref);
-    if (box && (tool === "click" || tool === "type")) {
-      return [
-        { tool: "set_value", args: { ref: box, value: args.ref } },
-        ...(tool === "type" ? [{ tool, args: { ...args, ref: undefined } }] : []),
-      ];
-    }
+    const box = (failure.code === NOT_THERE || isUnset) && this.nameBox(run, window, args.ref);
+    if (box && tool === "click")
+      return [{ tool: "set_value", args: { ref: box, value: args.ref } }];
     const isInField = field?.windowId === window.windowId;
     if (tool === "type" && isInField && !named({ tool, args }) && isUntyped(failure)) {
       return [{ tool, args: { ...args, ref: field.ref } }];
@@ -428,11 +461,13 @@ export class StepRunner {
   }
 
   /** What went wrong, in words an agent can act on. */
-  reason({ code, message }: Failure, window: AppWindow | undefined): string {
+  reason(failure: Failure, window: AppWindow | undefined): string {
+    const { code, message } = failure;
     const busy = busyWindow(message);
     if (busy !== undefined && busy !== window?.windowId) {
       return `window ${busy} of the app has its keyboard: finish or close that one first`;
     }
+    if (isElsewhere(failure)) return KEPT;
     const others = (window ? this.desk.windows.ofApp(window) : [])
       .map(({ windowId }) => windowId)
       .filter((windowId) => windowId !== window?.windowId);
@@ -450,26 +485,30 @@ export class StepRunner {
     const { desk } = this;
     const done = (failure?: Failure, foreground = false) => ({ failure, foreground });
     if (step.tool === "wait") return done(await this.wait(run, latest, step.args));
+    // The step before may have changed the window's size, and then the pixels of its picture mean nothing.
+    const now = () => desk.windows.known(window.windowId) ?? window;
     if (step.tool === "draw") {
       if (!(await still())) return done(MOVED);
-      return done(await this.canvas.draw(run, window, step.args));
+      return done(await this.canvas.draw(run, now(), step.args));
     }
-    const memory = desk.memory(run);
-    if (byPixel(step) && !memory.shot(window.windowId, window.bounds)) return done(NO_SCREENSHOT);
     const missing = await this.locate(run, window, step);
     if (missing) return done(missing);
 
     const message = await this.message(run, window, step);
     const seen = await desk.show(run, window, message);
     if (!(await still())) return done(MOVED);
+    const isBlind = () => !desk.memory(run).shot(window.windowId, now().bounds);
+    if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
     const watch = seen ? this.accompany(window, message, step) : undefined;
     try {
       const failure = await this.send(run, window, step, { last });
-      if (!failure || !needsForeground(failure)) return done(failure);
+      const isKept = failure !== undefined && isElsewhere(failure);
+      if (!failure || !(isKept || needsForeground(failure))) return done(failure);
       const again = await desk.inForeground(run, window, async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
+          if (isKept) await desk.drive(run, "bring_to_front", windowArgs(window));
           return await this.send(run, window, step, { last, inForeground: true });
         } finally {
           desk.overlay.interactive(true);
@@ -488,7 +527,8 @@ export class StepRunner {
     const { args } = step;
     const memory = this.desk.memory(run);
     const find = () => memory.find(window.windowId, args);
-    if (!memory.isCurrent(window.windowId)) await this.reader.refresh(run, window);
+    const isCurrent = memory.isCurrent(window.windowId, this.desk.drivers.generation);
+    if (!isCurrent) await this.reader.refresh(run, window);
     // Something that had a ref and is gone does not come back with the same one.
     const isGone = IS_REF.test(String(args.ref));
     let found = find();
@@ -534,13 +574,14 @@ export class StepRunner {
       const args = { ...windowArgs(window), path: step.args.path, delivery_mode };
       return failureOf(await desk.drive(run, "invoke_menu", args));
     }
-    const failure = failureOf(
-      await desk.drive(run, "run_steps", {
-        ...windowArgs(window),
-        steps: this.driverSteps(run, window, step, how.last),
-        ...(inForeground ? { foreground_fallback: true } : {}),
-      }),
-    );
+    const result = await desk.drive(run, "run_steps", {
+      ...windowArgs(window),
+      steps: this.driverSteps(run, window, step, how.last),
+      ...(inForeground ? { foreground_fallback: true } : {}),
+    });
+    const [node] = desk.memory(run).find(window.windowId, step.args);
+    const failure =
+      failureOf(result) ?? (step.tool === "click" && node?.cell ? missOf(result) : undefined);
     if (!failure || isRetry || !isStale(failure)) return failure;
     // The driver has read the window since. The refs outlast that, if what they mean is still there.
     await this.reader.refresh(run, window);
@@ -553,7 +594,7 @@ export class StepRunner {
   private driverSteps(run: Run, { windowId }: AppWindow, { tool, args }: Step, last: boolean) {
     const memory = this.desk.memory(run);
     const node = memory.find(windowId, args)[0];
-    const token = node && memory.token(windowId, node);
+    const token = node && memory.token(windowId, node, tool !== "set_value");
     const { ref, name, role, window_id, modifiers, ...rest } = args;
     const where: Args = token ? { element_token: token } : {};
     const held = modifiers === undefined ? {} : { modifier: modifiers };
@@ -565,10 +606,7 @@ export class StepRunner {
     });
     switch (tool) {
       case "type":
-        // A spreadsheet takes text into the cell that is selected, and no other way.
-        return node?.cell
-          ? [one("click", where, false), one("type_text", rest)]
-          : [one("type_text", { ...where, ...rest })];
+        return [one("type_text", { ...where, ...rest })];
       case "press": {
         const keys = keysOf(String(args.key));
         const press = keys.length > 1 ? { keys } : { key: keys[0] };
@@ -587,8 +625,15 @@ export class StepRunner {
       }
       case "hover":
         return [one("move_cursor", rest)];
-      default:
-        return [one(tool, { ...where, ...rest, ...held })];
+      default: {
+        // The driver clicks on a cell by giving it the keyboard, which leaves a range that was selected as it is.
+        const isPlain =
+          tool === "click" && node?.cell && Object.keys({ ...rest, ...held }).length === 0;
+        const box = isPlain ? memory.nameBox(windowId) : undefined;
+        return box
+          ? [one("set_value", { element_token: memory.token(windowId, box), value: node!.label })]
+          : [one(tool, { ...where, ...rest, ...held })];
+      }
     }
   }
 
@@ -684,8 +729,10 @@ export class StepRunner {
     if (!spansFields(step)) {
       // The driver moves the keyboard to a field that is named, and to nothing else.
       if (node && TAKES_TEXT.test(node.role)) return false;
-      const { password } = await this.desk.focus({ pid, windowId });
-      if (password !== undefined) return password;
+      const { password, at } = await this.desk.focus({ pid, windowId });
+      if (password !== undefined) {
+        return password || this.desk.memory(run).isPasswordAt(windowId, at);
+      }
       // Nobody knows what has the keyboard, and a menu command that pastes is rare.
       if (step.tool === "menu") return false;
     }
@@ -697,7 +744,7 @@ export class StepRunner {
       max_elements: 2000,
     });
     if (look.isError) throw new Refused(fail("driver_error", look.text));
-    if (isCutOff(look)) {
+    if (isUnread(look)) {
       throw new Refused(fail("driver_error", "the window cannot be read now: observe it first"));
     }
     return ((look.data.elements ?? []) as RawElement[]).some(isPasswordField);

@@ -34,7 +34,7 @@ struct Focus: Encodable {
     else { return }
     var number: CGWindowID = 0
     guard windowNumber(home, &number) == .success, number == window else { return }
-    password = password ?? false
+    password = password ?? (role.hasPrefix("AXText") && focused.isNamedAsSecret)
     if let box = focused.insertionPoint ?? focused.frame, let origin = home.frame?.origin {
       frame = [box.minX - origin.x, box.minY - origin.y, box.width, box.height]
     }
@@ -59,6 +59,17 @@ extension AXUIElement {
     var value: CFTypeRef?
     AXUIElementCopyAttributeValue(self, "AXFrame" as CFString, &value)
     return CGRect(value)
+  }
+
+  /// Some password fields are ordinary text fields with a telling name. As in src/passwords.ts.
+  var isNamedAsSecret: Bool {
+    let title = element(kAXTitleUIElementAttribute)
+    let names: [String?] = [
+      value(kAXTitleAttribute), value(kAXDescriptionAttribute), value(kAXPlaceholderValueAttribute),
+      title?.value(kAXValueAttribute), title?.value(kAXTitleAttribute),
+    ]
+    let secret = #"(?i)\b(password|passcode|passphrase|pin)\b"#
+    return names.contains { $0?.range(of: secret, options: .regularExpression) != nil }
   }
 
   /// Of a text area, unless it is scrolled out of view. In a field of one line the field itself is close enough.

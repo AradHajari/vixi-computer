@@ -90,6 +90,13 @@ export class Refused extends Error {
     super(outcome.status);
     this.outcome = outcome;
   }
+
+  /** In words, for a call that has done its work and cannot end with a question to the user any more. */
+  get reason(): string {
+    const { outcome } = this;
+    const said = "message" in outcome ? outcome.message : undefined;
+    return said ?? "the user has to allow it first, call computer_observe for that";
+  }
 }
 
 export type ConsentReason =

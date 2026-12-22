@@ -61,9 +61,9 @@ export const notSent = ({ code, message }: Failure): boolean =>
 /** Whether an app kept what a field had, though it said that it would take another text. */
 export const isIgnored = ({ message }: Failure): boolean => /set_value did not take/.test(message);
 
-/** Whether a sheet's address field did not lead to the cells: it takes no range, and cannot be reached from a chart. */
+/** Whether the driver did not go to some cells by a sheet's address field, because it only does so for one. */
 export const isAddressRefused = ({ message }: Failure): boolean =>
-  /set_value on (the .* takes one cell address|Calc \S+ did not complete)/.test(message);
+  /set_value on the .* takes one cell address/.test(message);
 
 /** What a menu has instead of the item asked for, and which part of the path that is. */
 export function menuItems({ message }: Failure): { at: number; items: string[] } | undefined {
@@ -78,6 +78,18 @@ export function menuItems({ message }: Failure): { at: number; items: string[] }
 
 /** Whether the keyboard was not where text is wanted, and none of it was typed. */
 export const isUntyped = ({ message }: Failure): boolean => /delivered 0 of \d/.test(message);
+
+/** Whether something did not get the keyboard, so that the keys for it were not sent. Some apps only move it in the front. */
+export const isElsewhere = ({ message }: Failure): boolean =>
+  /did not become focused|did not take focus|neither that click nor .* gave it keyboard focus/.test(
+    message,
+  );
+
+/** Of a click that ran: that what was clicked on did not get the keyboard, if the driver says so. */
+export function missOf(result: DriverResult): Failure | undefined {
+  const [message = ""] = steps(result).map((step) => step.message);
+  return isElsewhere({ code: "", message }) ? { code: "", message } : undefined;
+}
 
 /** Whether the driver has forgotten the read a token is from. */
 export const isStale = ({ message }: Failure): boolean => /element_token is stale/.test(message);

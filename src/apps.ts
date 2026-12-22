@@ -46,7 +46,7 @@ export class Apps {
     const target = (await desk.windows.resolve(args))[0]!;
     const action = args.action as "focus" | "quit" | "kill";
     // The whole app goes, and with it what other agents are doing in it.
-    for (const window of desk.windows.ofApp(target)) desk.checkFree(run, window, action === "quit");
+    desk.claimApp(run, target, action === "quit");
     if (action === "kill") desk.requireConsent(run, target, "app:kill", "kill_app");
     else desk.admit(run, target, `app:${action}`);
     const result = await {
@@ -75,8 +75,9 @@ export class Apps {
     const { desk } = this;
     // Its name may be a translation or a path, so what it may do is decided by what the system knows it as.
     const app = await desk.windows.installed(wanted);
+    await desk.windows.list();
+    desk.claimApp(run, app, false);
     desk.admit(run, app, "app:launch");
-    for (const window of desk.windows.ofApp(app)) desk.checkFree(run, window, false);
     const byId = /^[\w-]+(\.[\w-]+)+$/.test(app.appId);
     const started = await desk.drive(
       run,
@@ -93,7 +94,16 @@ export class Apps {
       return { status: "ok", result: { note: `${app.name} runs but has no window yet: ${next}` } };
     }
     // Known by its window now, which may be of another app than its name said.
-    desk.take(run, [window], "app:launch", true);
+    try {
+      desk.take(run, [window], "app:launch", true);
+    } catch (error) {
+      // With a question for an answer the app would be launched again.
+      if (!(error instanceof Refused) || error.outcome.status !== "consent_required") throw error;
+      return {
+        status: "ok",
+        result: { note: `window ${window.windowId} is open: ${error.reason}` },
+      };
+    }
     const label = desk.words.open.replace("{0}", () => safeName(app.name));
     await desk.show(run, window, { action: "move", label });
     return { status: "ok", result: together([await this.reader.read(run, window, {})]) };

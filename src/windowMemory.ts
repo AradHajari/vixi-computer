@@ -4,6 +4,7 @@
 import {
   ADDRESS,
   adopt,
+  contains,
   everyNode,
   outlineOf,
   pairsOf,
@@ -31,8 +32,8 @@ interface Seen {
   /** The outline the agent was given last. Vixi reads for itself in between. */
   told?: Outline;
   refs: Map<string, Node>;
-  /** The last read. The driver no longer knows the rows of any read before it. */
-  snapshot?: string;
+  /** The last read, and the run of the driver that made it. The driver no longer knows the rows of any read before it. */
+  snapshot?: { readonly id: string; readonly generation: number };
   shot?: Shot;
   /** Where the last click or typing went: text typed next probably goes to the same place. */
   focus?: WindowPoint | undefined;
@@ -62,7 +63,11 @@ export class WindowMemory {
    * Remembers a `get_window_state` result, which the agent is told or not. Only a read with a screenshot says where the
    * window is, so `bounds` does too.
    */
-  record({ windowId, pid, bounds }: Place, state: Json, told = true): Recorded {
+  record(
+    { windowId, pid, bounds }: Place,
+    { data: state, generation }: { readonly data: Json; readonly generation: number },
+    told = true,
+  ): Recorded {
     const known = this.windows.get(windowId);
     const seen: Seen = known?.pid === pid ? known : { pid, refs: new Map() };
     this.windows.set(windowId, seen);
@@ -74,7 +79,8 @@ export class WindowMemory {
     seen.outline = after;
     if (told) seen.told = after;
     seen.refs = new Map([...everyNode(after.nodes)].flatMap((n) => (n.ref ? [[n.ref, n]] : [])));
-    if (typeof state.snapshot_id === "string") seen.snapshot = state.snapshot_id;
+    const id = state.snapshot_id;
+    if (typeof id === "string") seen.snapshot = { id, generation };
     return { before, after, pairs };
   }
 
@@ -122,20 +128,16 @@ export class WindowMemory {
     return nodes.find(({ role, value }) => /^(combobox|textfield)$/.test(role) && isAddress(value));
   }
 
-  /** Whether the driver still knows the rows of the last read. */
-  isCurrent(windowId: number): boolean {
-    return this.windows.get(windowId)?.snapshot !== undefined;
+  /** Whether the driver still knows the rows of the last read. One that was started again does not. */
+  isCurrent(windowId: number, generation: number): boolean {
+    return this.windows.get(windowId)?.snapshot?.generation === generation;
   }
 
-  /** The driver was started again and counts its reads from the start. */
-  outdate(): void {
-    for (const seen of this.windows.values()) delete seen.snapshot;
-  }
-
-  /** What the driver calls a node of the last read. */
-  token(windowId: number, { row }: Node): string | undefined {
+  /** What the driver calls a node of the last read, or the part of it that takes the keyboard. */
+  token(windowId: number, node: Node, forKeys = false): string | undefined {
+    const row = (forKeys ? node.field : undefined) ?? node.row;
     const snapshot = this.windows.get(windowId)?.snapshot;
-    return snapshot === undefined || row === undefined ? undefined : `${snapshot}:${row}`;
+    return snapshot === undefined || row === undefined ? undefined : `${snapshot.id}:${row}`;
   }
 
   /** The window something with this ref is in. A cell's address says nothing about its window. */
@@ -151,6 +153,14 @@ export class WindowMemory {
   isPassword(windowId: number, args: Json): boolean | undefined {
     const named = this.find(windowId, args);
     return named.length > 0 ? named.some(({ password }) => password === true) : undefined;
+  }
+
+  /** Whether a point is in what the last read said is a password field. */
+  isPasswordAt(windowId: number, at: WindowPoint | undefined): boolean {
+    if (!at) return false;
+    return [...(this.windows.get(windowId)?.refs.values() ?? [])].some(
+      ({ password, frame }) => password && frame !== undefined && contains(frame, at),
+    );
   }
 
   /** A pixel of the last screenshot as a point in the window. */

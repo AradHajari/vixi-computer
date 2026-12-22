@@ -250,7 +250,7 @@ export async function runMcpServer(): Promise<void> {
     autoApprove: approvalMode === "auto",
   });
   const write = (message: JsonRpc) => process.stdout.write(`${JSON.stringify(message)}\n`);
-  /** Asks the user through the client. A cancelled call takes its question back, which counts as a no. */
+  /** Asks the user through the client. A cancelled call takes its question back. */
   const elicit = async (
     outcome: Extract<ToolOutcome, { status: "consent_required" }>,
     signal: AbortSignal,
@@ -313,6 +313,8 @@ export async function runMcpServer(): Promise<void> {
         if (outcome.status !== "consent_required" || !elicitation || signal.aborted) break;
         const { requestId } = outcome;
         const scope = await elicit(outcome, signal);
+        // Not an answer of the user's.
+        signal.throwIfAborted();
         await (
           await getDaemon()
         ).request({ method: "consent.respond", params: { requestId, scope } });

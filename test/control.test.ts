@@ -137,6 +137,30 @@ describe("the outline", () => {
     expect(log).toEqual(["remove", "remove"]);
   });
 
+  it("goes to rest when the agent at work lets go and another one was there before", async () => {
+    const states: string[] = [];
+    const control = new WindowControl({ ...noOverlay, set: (_, state) => states.push(state) });
+    const [a, b] = ["a", "b"].map((threadId): Call => ({ caller: { threadId } })) as [Call, Call];
+    control.enter(11, "Notes", b);
+    control.leave(11, b);
+    control.enter(11, "Notes", a);
+    control.releaseThread("a");
+    control.leave(11, a);
+    await vi.advanceTimersByTimeAsync(IDLE_MS);
+    expect(states.at(-1)).toBe("idle");
+  });
+
+  it("ends what waits to be done to an app when the user presses Stop on a window of it", async () => {
+    const { call, press, of } = world();
+    await call("computer_act", save);
+    const focusing = call("computer_app", { app: "Notes", action: "focus" });
+    await settle();
+    press(button("stop"));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await focusing).toMatchObject({ code: "user_stopped" });
+    expect(of("bring_to_front")).toEqual([]);
+  });
+
   it("comes back in the state it had when the overlay dies", async () => {
     const { call, log, press } = world();
     await call("computer_act", save);

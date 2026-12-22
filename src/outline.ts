@@ -4,6 +4,7 @@
 import type { Named } from "./labels.ts";
 import type { WindowPoint } from "./overlay.ts";
 import { isPasswordField, type RawElement } from "./passwords.ts";
+import { redactSecrets } from "./redact.ts";
 
 type Json = Readonly<Record<string, unknown>>;
 
@@ -22,6 +23,8 @@ export interface Node extends Named {
   ref?: string;
   /** Its row in the driver's read. Plain text has none. */
   readonly row?: number;
+  /** The row of the text field in it, when it is a box around one: that is what takes a click and the keyboard. */
+  readonly field?: number;
   /** The developer's name for it, which does not change with the language or the content. */
   readonly id: string;
   readonly value?: string;
@@ -79,12 +82,14 @@ const isAddress = (label: string) => ADDRESS.test(label);
 /** Fewer than this is a field that happens to be called "A1". */
 const SHEET_CELLS = 4;
 
-const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+/** Without secrets from the start: nothing is searched, compared or cut that the agent may not see. */
+const told = (value: unknown) => (typeof value === "string" ? redactSecrets(value) : undefined);
+const text = (value: unknown) => told(value)?.trim() ?? "";
 
 function nodeOf(raw: RawElement, origin: Rect | undefined, children: Node[]): Node {
   const role = plainRole(String(raw.role ?? "")).replace(/^statictext$/, "text");
   const box = parseRect(raw.frame);
-  const value = typeof raw.value === "string" ? raw.value : undefined;
+  const value = told(raw.value);
   const named = [raw.label, raw.title, raw.description].map(text).filter(Boolean);
   // Without a name, a field is listed by the text in it, which is no name to call it by.
   const label = named.find((name) => name !== value?.trim()) ?? text(raw.placeholder);
@@ -179,7 +184,15 @@ function worth(node: Node): Node[] {
   }
   // The text field inside a combo box is the combo box.
   const own = (child: Node) => child.row !== undefined && says(child) !== says({ ...node, label });
-  return [{ ...node, label: label.slice(0, 400), children: children.filter(own) }];
+  const field = children.find((child) => /^text(field|area)$/.test(child.role) && !own(child))?.row;
+  return [
+    {
+      ...node,
+      ...(field === undefined ? {} : { field }),
+      label: label.slice(0, 400),
+      children: children.filter(own),
+    },
+  ];
 }
 
 /** The outline of a `get_window_state` result. `bounds` is where the window is, as elements say where they are on the screen. */

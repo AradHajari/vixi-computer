@@ -101,8 +101,9 @@ export class WindowControl {
   releaseThread(threadId?: string): void {
     for (const hold of this.holds.values()) {
       if (threadId === undefined) this.release(hold.windowId);
-      else if (hold.calls.delete(threadId) && hold.calls.size === 0) {
-        if (!this.refusal(hold.windowId)) this.release(hold.windowId);
+      else if (hold.calls.delete(threadId) && !this.refusal(hold.windowId)) {
+        if (hold.calls.size === 0) this.release(hold.windowId);
+        else this.schedule(hold);
       }
     }
   }

@@ -48,9 +48,19 @@ export const together = (readings: ReadonlyArray<Reading>): Read => {
 const isBlank = ({ nodes }: Outline) =>
   nodes.every(({ label, children }) => label === "close window" && children.length === 0);
 
+/** What a window was like, and which run of the driver says so. */
+interface DriverState extends DriverResult {
+  readonly generation: number;
+}
+
 /** macOS keeps a dead line to an app that replaced itself while it was starting, and only a new driver gets another one. */
-export const isCutOff = ({ data }: DriverResult) =>
-  data.degraded === true && /ax_window_unresolved.*-25204/s.test(String(data.degraded_reason));
+const isCutOff = (result: DriverResult) => isUnread(result) && /-25204/.test(whyUnread(result));
+
+const whyUnread = ({ data }: DriverResult) => String(data.degraded_reason);
+
+/** The driver did not get to what is in a window, which is not the same as an app that says nothing about it. */
+export const isUnread = (result: DriverResult) =>
+  result.data.degraded === true && whyUnread(result).includes("ax_window_unresolved");
 
 /** The window closed before it could be read. */
 export class WindowGone extends Refused {
@@ -81,7 +91,7 @@ export class Reader {
   async read(run: Run, window: AppWindow, look: Look): Promise<Reading> {
     const state = await this.state(run, window, look.screenshot ? pictureArgs(look) : {});
     const memory = this.desk.memory(run);
-    const seen = memory.record(window, state.data);
+    const seen = memory.record(window, state);
     const { before, after } = seen;
     if (before && !isBlank(before) && isBlank(after)) {
       return { text: `window ${window.windowId} is empty now`, changed: true, emptied: true };
@@ -103,7 +113,7 @@ export class Reader {
   async refresh(run: Run, window: AppWindow): Promise<Outline> {
     const state = await this.state(run, window, {});
     const memory = this.desk.memory(run);
-    return memory.record(window, state.data, false).after;
+    return memory.record(window, state, false).after;
   }
 
   /** Whether two looks at a window show the same. */
@@ -171,10 +181,10 @@ export class Reader {
     return undefined;
   }
 
-  private async state(run: Run, window: AppWindow, more: Args): Promise<DriverResult> {
-    const { drivers, memories } = this.desk;
-    const { generation } = drivers;
+  private async state(run: Run, window: AppWindow, more: Args): Promise<DriverState> {
+    const { drivers, windows } = this.desk;
     const ask = async () => {
+      const { generation } = drivers;
       const state = await this.desk.drive(run, "get_window_state", {
         ...windowArgs(window),
         tree_format: "elements",
@@ -182,7 +192,7 @@ export class Reader {
         include_screenshot: false,
         ...more,
       });
-      if (!state.isError) return state;
+      if (!state.isError) return { ...state, generation };
       if (/is not a live window|window_id_not_found/.test(state.text)) throw new WindowGone(window);
       throw new Refused(fail("driver_error", state.text));
     };
@@ -196,11 +206,11 @@ export class Reader {
     const second = await ask();
     const repairs = this.repairs.get(window.pid) ?? 0;
     if (!isCutOff(second) || repairs >= REPAIRS) return second;
+    for (const pid of this.repairs.keys()) {
+      if (windows.ofApp({ pid }).length === 0) this.repairs.delete(pid);
+    }
     this.repairs.set(window.pid, repairs + 1);
-    const restarted = drivers.restart(generation).then(() => {
-      for (const memory of memories.values()) memory.outdate();
-    });
-    await orStopped(restarted, run.signal);
+    await orStopped(drivers.restart(second.generation), run.signal);
     return ask();
   }
 }

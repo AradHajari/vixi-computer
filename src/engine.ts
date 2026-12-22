@@ -261,14 +261,14 @@ export class ComputerEngine {
     // The steps have run, so nothing that is wrong with a window they led to may take their answer away.
     const read = async (window: AppWindow): Promise<Reading> => {
       try {
-        desk.take(run, [window], "act", true);
+        desk.take(run, [window], "act", false);
         return await reader.read(run, window, look);
       } catch (error) {
         if (error instanceof WindowGone) {
           return { text: `window ${window.windowId} has closed`, changed: true, emptied: true };
         }
-        if (!(error instanceof Refused) || !("message" in error.outcome)) throw error;
-        return { text: `window ${window.windowId}: ${error.outcome.message}`, changed: true };
+        if (!(error instanceof Refused)) throw error;
+        return { text: `window ${window.windowId}: ${error.reason}`, changed: true };
       }
     };
     const readings: Reading[] = [];

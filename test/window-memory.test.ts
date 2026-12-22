@@ -15,7 +15,11 @@ const element = (index: number, label: string, x: number, role = "AXButton") => 
   role,
   frame: { x, y: 60, w: 40, h: 20 },
 });
-const read = (snapshot: string, elements: object[]) => ({ snapshot_id: snapshot, elements });
+const read = (snapshot: string, elements: object[], generation = 0) => ({
+  data: { snapshot_id: snapshot, elements },
+  generation,
+});
+const nothing = { data: {}, generation: 0 };
 
 describe("window memory", () => {
   it("knows where something is, by ref or by role and name, exact names first", () => {
@@ -62,6 +66,15 @@ describe("window memory", () => {
     expect(after.nodes[0]!.ref).toBe("e1");
   });
 
+  it("does not hand the driver a row it counted before it was started again", () => {
+    const memory = new WindowMemory();
+    memory.record(first, read("s1", [element(1, "Save", 200)]));
+    expect([memory.isCurrent(1, 0), memory.isCurrent(1, 1)]).toEqual([true, false]);
+    // From a read that was still under way when the driver was started again.
+    memory.record(first, read("s2", [element(1, "Save", 200)], 0));
+    expect(memory.isCurrent(1, 1)).toBe(false);
+  });
+
   it("knows nothing of a closed window when its id is used again", () => {
     const memory = new WindowMemory();
     memory.record(first, read("s1", [element(1, "Save", 200)]));
@@ -94,7 +107,7 @@ describe("window memory", () => {
 
   it("remembers where the last click was for typing, until a key or menu may have moved the focus", () => {
     const memory = new WindowMemory();
-    memory.record(first, {});
+    memory.record(first, nothing);
     memory.recordShot(1, { width: 1200, height: 800 }, "a", bounds);
     const at = (tool: string, args = {}) => memory.target(1, tool, args, bounds).last;
     at("click", { x: 20, y: 40 });
@@ -107,7 +120,7 @@ describe("window memory", () => {
   it("forgets the size of a screenshot when the window has another one", () => {
     const memory = new WindowMemory();
     const size = { width: 1200, height: 800 };
-    memory.record(first, {});
+    memory.record(first, nothing);
     expect(memory.recordShot(1, size, "a", bounds)).toBe(true);
     expect(memory.recordShot(1, size, "a", bounds)).toBe(false);
     expect(memory.toPoint(1, 100, 100, bounds)).toEqual({ x: 50, y: 50 });

@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { driverPool } from "../src/daemon.ts";
+import { SYSTEM } from "../src/desk.ts";
 import { fetchDriver } from "../src/driver/fetch.ts";
 import { McpStdioDriver } from "../src/driver/mcpStdio.ts";
 import { failureOf, needsForeground } from "../src/driver/results.ts";
@@ -134,9 +135,35 @@ describe("starting the driver again", () => {
     expect(log).toHaveLength(3);
   });
 
+  it("does not wait for itself when a session fails to start in between", async () => {
+    let fail = (_: Error) => {};
+    const failing = new Promise<never>((_, reject) => (fail = reject));
+    let starts = 0;
+    const drivers = driverPool(
+      async () => (starts++ === 0 ? failing : (await session()).driver),
+      async () => undefined,
+    );
+    const both = Promise.all([drivers.get("a"), drivers.get("a")]);
+    await later();
+    const restarted = drivers.restart(0);
+    fail(new Error("no display"));
+    await restarted;
+    const [one, other] = await both;
+    expect(one).toBe(other);
+  });
+
+  it("has the app running for a stroke", async () => {
+    const { drivers, log } = pool();
+    await drivers.get(SYSTEM);
+    const restarted = drivers.restart(0);
+    await drivers.during(async () => void log.push("stroke"));
+    await restarted;
+    expect(log).toEqual(["start", "stop", "start", "stroke"]);
+  });
+
   it("waits for calls and strokes under way", async () => {
     const { drivers, sessions, log } = pool();
-    const driver = await drivers.get("a");
+    const driver = await drivers.get(SYSTEM);
     const call = driver.call("click", {});
     let lift = () => {};
     const stroke = drivers.during(() => new Promise<void>((resolve) => (lift = resolve)));

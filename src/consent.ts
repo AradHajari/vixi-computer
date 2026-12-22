@@ -34,6 +34,7 @@ export function isAlwaysAskReason(reason: ConsentReason): boolean {
   return ALWAYS_ASK_REASONS.has(reason);
 }
 
+const ONCE_MS = 5 * 60_000;
 const SESSION_IDLE_MS = 30 * 60_000;
 const SESSION_MAX_MS = 8 * 60 * 60_000;
 
@@ -157,7 +158,8 @@ export class ConsentStore {
   private readonly now: () => number;
   private readonly emit: (request: ConsentRequest) => void;
   private readonly pending = new Map<string, ConsentRequest>();
-  private readonly once = new Set<string>();
+  /** One-time approvals, and when they were given. */
+  private readonly once = new Map<string, number>();
   private readonly sessions = new Map<string, SessionGrant>();
   private always: Set<string>;
 
@@ -237,11 +239,13 @@ export class ConsentStore {
   }
 
   /** Undefined when allowed; otherwise the outcome the tool returns. A `once` grant that allows it is used up, into `spent`. */
-  check(c: ConsentCheck, spent?: Set<string>): ToolOutcome | undefined {
+  check(c: ConsentCheck, spent?: Map<string, number>): ToolOutcome | undefined {
     const now = this.now();
     const once = this.onceKey(c);
-    if (this.once.delete(once)) {
-      spent?.add(once);
+    const givenAt = this.once.get(once);
+    this.once.delete(once);
+    if (givenAt !== undefined && now - givenAt < ONCE_MS) {
+      spent?.set(once, givenAt);
       return undefined;
     }
     const key = this.appThreadKey(c);
@@ -296,9 +300,8 @@ export class ConsentStore {
   }
 
   /** Returns `once` grants of a call that has not used them after all. */
-  giveBack(spent: Set<string>): void {
-    for (const key of spent) this.once.add(key);
-    spent.clear();
+  giveBack(spent: ReadonlyMap<string, number>): void {
+    for (const [key, givenAt] of spent) this.once.set(key, givenAt);
   }
 
   respond(requestId: string, scope: ConsentScope): boolean {
@@ -310,7 +313,7 @@ export class ConsentStore {
     const effective: ConsentScope = alwaysAsk && scope !== "deny" ? "once" : scope;
     const now = this.now();
     if (effective === "once") {
-      this.once.add(this.onceKey(request));
+      this.once.set(this.onceKey(request), now);
     } else if (effective === "session") {
       this.sessions.set(this.appThreadKey(request), { createdAt: now, lastUsed: now, deny: false });
     } else if (effective === "deny") {
@@ -338,7 +341,7 @@ export class ConsentStore {
   /** Forget one thread's pending requests and once/session grants. */
   dropThread(threadId: string): void {
     for (const [id, p] of this.pending) if (p.threadId === threadId) this.pending.delete(id);
-    for (const key of this.once) if (key.startsWith(`${threadId}|`)) this.once.delete(key);
+    for (const key of this.once.keys()) if (key.startsWith(`${threadId}|`)) this.once.delete(key);
     for (const key of this.sessions.keys())
       if (key.startsWith(`${threadId}|`)) this.sessions.delete(key);
   }
