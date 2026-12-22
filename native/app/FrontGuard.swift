@@ -1,6 +1,6 @@
 // Keeps the keyboard with the user. An app that an agent works in may put itself in front, most of all when it opens a window,
 // and what the user types would go on there. It goes back behind the user's app at once. The user can still get to it: by a
-// click, the app switcher or another Space.
+// click, the app switcher, another Space or Spotlight.
 import AppKit
 
 @MainActor final class FrontGuard {
@@ -18,6 +18,8 @@ import AppKit
 
   /// How long after a click or a key the app it asked for may take to come.
   private static let choiceTime = 1.0
+  /// Whose panel Spotlight is, by version of macOS.
+  private static let spotlight = ["com.apple.Spotlight", "com.apple.campo"]
 
   private var kept: [App] = []
   /// The app the user is in.
@@ -72,7 +74,8 @@ import AppKit
 
   private func cameToFront(_ app: NSRunningApplication) {
     // The app switcher shows an app as Command comes up, before that key's event gets here.
-    let isChosen = !held.isEmpty || -choseAt.timeIntervalSinceNow < Self.choiceTime
+    let isChosen =
+      !held.isEmpty || -choseAt.timeIntervalSinceNow < Self.choiceTime || isSpotlightOpen
     held = []
     guard let users, users != app, !users.isTerminated, !isChosen,
       kept.contains(where: { $0.isSame(as: app) })
@@ -91,6 +94,12 @@ import AppKit
     {
       choseAt = Date()
     }
+  }
+
+  /// It still is while the app that was picked there comes to the front.
+  private var isSpotlightOpen: Bool {
+    let pids = Self.spotlight.flatMap(NSRunningApplication.runningApplications).map(\.processIdentifier)
+    return pids.contains { SkyLight.topWindow(of: $0) != nil }
   }
 
   private func owner(at point: CGPoint) -> pid_t? {

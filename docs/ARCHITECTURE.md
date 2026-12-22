@@ -86,9 +86,10 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
   them and otherwise posts events to one process and one window. The system pointer does not move.
 - **An app that puts itself in front is sent back** ([`FrontGuard.swift`](../native/app/FrontGuard.swift)). Some do so when they
   open a window, seconds after the click that asked for it, and what you are typing would go on in there. From an agent's first
-  step in an app until five seconds after its last, macOS tells Vixi when that app comes to the front, and Vixi gives the front
-  back within a few milliseconds. Unless it was you: a click, the app switcher or a change of Space right before counts as your
-  choice. Opening the app by name in Spotlight does not, so it goes back until you click its window or press Take over.
+  step in an app until a minute after its last, macOS tells Vixi when that app comes to the front, and Vixi gives the front
+  back within a few milliseconds. Unless it was you: a click, the app switcher, another Space or Spotlight
+  right before counts as your choice. An app opened in another way, such as by a launcher you installed, goes back until you
+  click its window or press Take over.
 - **One keyboard per app** ([`KeyWindow.swift`](../native/app/KeyWindow.swift)). Text that is sent to an app goes to the app's
   key window, whichever window it was meant for. So before a step types in another window of the same app, Vixi tells the app
   that it has stopped being active, waits until it says so itself, and makes the other window the key one. You see none of it.

@@ -1,6 +1,9 @@
 // Write leases (one thread per window at a time) and the per-desktop foreground mutex.
 export type Clock = () => number;
 
+/** How long an agent keeps what it works in after its last step: it needs time to think of the next one. */
+export const HOLD_MS = 60_000;
+
 export interface Lease {
   readonly key: string;
   readonly threadId: string;
@@ -18,7 +21,7 @@ export class LeaseTable {
 
   constructor(options: { readonly now?: Clock; readonly ttlMs?: number } = {}) {
     this.now = options.now ?? Date.now;
-    this.ttlMs = options.ttlMs ?? 60_000;
+    this.ttlMs = options.ttlMs ?? HOLD_MS;
   }
 
   /** Whether a thread could have it: nobody else does. */

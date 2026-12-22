@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { Front } from "../src/leases.ts";
+import { HOLD_MS, type Front } from "../src/leases.ts";
 import { answer, world, type WorldOptions } from "./helpers.ts";
 
 const click = (name: string) => ({ tool: "click", name });
@@ -143,9 +143,9 @@ describe("an app that an agent works in", () => {
     vi.useFakeTimers();
     const { call, happened } = guarded();
     await call("computer_act", save);
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(HOLD_MS - 1000);
     await call("computer_act", save);
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(HOLD_MS - 1000);
     expect(happened()).toEqual([KEPT, "run_steps", "run_steps"]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(happened()).toEqual([KEPT, "run_steps", "run_steps", "let go 100"]);

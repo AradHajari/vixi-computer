@@ -1,8 +1,6 @@
 // Keeps the apps agents work in behind the user's: one that opens a window may put itself in front, and what the user types
 // would go on there. The native app does it (native/app/FrontGuard.swift), for as long as it is asked to.
-
-/** How long after a call its app may still be opening something. */
-const LINGER_MS = 5000;
+import { HOLD_MS } from "./leases.ts";
 
 export interface GuardedApp {
   readonly appId: string;
@@ -48,7 +46,7 @@ export class FrontGuard {
       kept.timer = setTimeout(() => {
         this.kept.delete(key);
         void this.stop(kept);
-      }, LINGER_MS);
+      }, HOLD_MS);
       kept.timer.unref();
     };
   }
