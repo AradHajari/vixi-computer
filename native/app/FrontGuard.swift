@@ -1,6 +1,7 @@
 // Keeps the keyboard with the user. An app that an agent works in may put itself in front, most of all when it opens a window,
 // and what the user types would go on there. It goes back behind the user's app at once. The user can still get to it: by a
-// click, the app switcher, another Space or Spotlight.
+// click, the app switcher, another Space or Spotlight. An app also takes the keyboard for a menu that it opens in the back.
+// Without it the menu closes, so what the user types makes a detour then (KeyDetour.swift).
 import AppKit
 
 @MainActor final class FrontGuard {
@@ -18,6 +19,8 @@ import AppKit
 
   /// How long an app that was asked for may take to come, after the click or the key that did so.
   private static let choiceTime = 1.0
+  /// macOS does not say when an app takes the user's keys, so this asks. It costs 0.03 ms.
+  private static let keyCheck = 0.01
   /// Whose panel Spotlight is, by version of macOS.
   private static let spotlight = ["com.apple.Spotlight", "com.apple.campo"]
 
@@ -26,9 +29,16 @@ import AppKit
   /// The app the user is in.
   private var users: NSRunningApplication?
   private var choseAt = Date.distantPast
+  /// When the user last clicked on something that is not the app they are in.
+  private var clickedAt = Date.distantPast
+  /// The process that has their keys for a menu, and whether that is an agent's.
+  private var taker: pid_t?
+  private var isAgentsMenu = false
+  private var detour: KeyDetour?
   private var held: NSEvent.ModifierFlags = []
   private var observers: [NSObjectProtocol] = []
   private var monitor: Any?
+  private var timer: Timer?
 
   func keep(_ app: App) {
     if kept.isEmpty { start() }
@@ -47,8 +57,12 @@ import AppKit
 
   /// Whether an agent works in an app.
   nonisolated static func keeps(_ pid: pid_t) -> Bool {
+    onMain { shared.keeps(pid) }
+  }
+
+  private func keeps(_ pid: pid_t) -> Bool {
     guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
-    return onMain { shared.kept.contains { $0.isSame(as: app) } }
+    return kept.contains { $0.isSame(as: app) }
   }
 
   /// For a step that needs the front: until it is over, any app may have it.
@@ -77,9 +91,14 @@ import AppKit
       observe(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in choseAt = Date() },
     ]
     // Clicks and modifier keys only: what the user types is none of its business.
-    monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .flagsChanged]) {
-      [unowned self] event in
+    monitor = NSEvent.addGlobalMonitorForEvents(
+      matching: [.leftMouseDown, .rightMouseDown, .flagsChanged]
+    ) { [unowned self] event in
       MainActor.assumeIsolated { saw(event) }
+    }
+    KeyDetour.learnShortcuts()
+    timer = .scheduledTimer(withTimeInterval: Self.keyCheck, repeats: true) { [unowned self] _ in
+      MainActor.assumeIsolated { keepKeys() }
     }
   }
 
@@ -88,7 +107,38 @@ import AppKit
     observers = []
     monitor.map(NSEvent.removeMonitor)
     monitor = nil
+    timer?.invalidate()
+    timer = nil
+    detour?.end()
+    detour = nil
   }
+
+  /// Sends the user's keys on to their app while a menu has them that an agent opened. One that the user opened may have them.
+  private func keepKeys() {
+    if case let now = SkyLight.keyTaker, now != taker {
+      taker = now
+      isAgentsMenu = now.map(isAgents) == true && -clickedAt.timeIntervalSinceNow > Self.choiceTime
+    }
+    if let taker, isAgentsMenu, lifts == 0 {
+      detour = detour ?? KeyDetour(from: taker) { [unowned self] in users?.processIdentifier }
+    } else {
+      detour?.end()
+      detour = nil
+    }
+  }
+
+  /// Whether a process is an app that an agent works in, or shows something for one that the user is not in: the menus in an
+  /// Open or Save dialog are those of another process.
+  private func isAgents(_ pid: pid_t) -> Bool {
+    if keeps(pid) { return true }
+    guard let app = Self.responsible?(pid), app != users?.processIdentifier else { return false }
+    return keeps(app)
+  }
+
+  /// The app that a process works for.
+  private static let responsible = dlsym(
+    UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid"
+  ).map { unsafeBitCast($0, to: (@convention(c) (pid_t) -> pid_t).self) }
 
   private func cameToFront(_ app: NSRunningApplication) {
     // The app switcher shows an app as Command comes up, before that key's event gets here.
@@ -110,7 +160,8 @@ import AppKit
     } else if owner(at: NSEvent.mouseLocation) != users?.processIdentifier
       || users?.bundleIdentifier == "com.apple.finder"
     {
-      choseAt = Date()
+      clickedAt = Date()
+      if event.type == .leftMouseDown { choseAt = clickedAt }
     }
   }
 

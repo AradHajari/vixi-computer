@@ -121,6 +121,23 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     expect(tools.map((tool) => tool.name)).toHaveLength(7);
   });
 
+  // Before any step of the driver's. For 3 seconds after one, the driver takes the keyboard back from a menu of the app's own
+  // process, which closes it. The menus this is about are those of the Save dialog's process, which it does not know.
+  it("keeps what the user types out of a menu that it has opened", async () => {
+    const { text } = await agent.call("computer_list", { app: APP });
+    const window_id = Number(/(\d+) .* "Scene"/.exec(text)![1]);
+    const press = (...keys: string[]) =>
+      agent.call("computer_act", { window_id, steps: keys.map((key) => ({ tool: "press", key })) });
+    const got = await during(async () => {
+      expect(await press("m")).toMatchObject({ status: "ok" });
+      await vi.waitFor(() => expect(events().at(-1)).toBe("typed m"), 3000);
+      expect(await press("down", "return")).toMatchObject({ status: "ok" });
+      await vi.waitFor(() => expect(events().join()).toContain("chose"), 3000);
+    });
+    // Had the menu got the user's key, it would have gone to Medium, and one down from there.
+    expect(got).toEqual(["key 46 m", "typed m", "chose Small"]);
+  });
+
   it("types and clicks in a window that is not in front, which stays that way", async () => {
     const before = front();
     const seen = await agent.call("computer_observe", { app: APP });

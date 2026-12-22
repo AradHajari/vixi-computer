@@ -36,6 +36,19 @@ enum SkyLight {
     "_SLPSSetFrontProcessWithOptions",
     as: (@convention(c) (UnsafeRawPointer, UInt32, UInt32) -> Int32).self)
 
+  private static let front = symbol(
+    "SLPSGetFrontProcess", as: (@convention(c) (UnsafeMutableRawPointer) -> Int32).self)
+  private static let keyFocus = symbol(
+    "SLPSGetKeyFocusProcess",
+    as: (@convention(c) (UnsafeMutableRawPointer, UnsafeMutableRawPointer) -> Int32).self)
+  private static let stealKeyFocus = symbol(
+    "SLPSStealKeyFocus", as: (@convention(c) (UnsafeMutableRawPointer, UInt32) -> Int32).self)
+  private static let releaseKeyFocus = symbol(
+    "SLPSReleaseKeyFocus", as: (@convention(c) (UnsafeMutableRawPointer, UInt32) -> Int32).self)
+  private static let connectionOfProcess = symbol(
+    "SLSGetConnectionIDForPSN",
+    as: (@convention(c) (Int32, UnsafeRawPointer, UnsafeMutablePointer<Int32>) -> Int32).self)
+
   private static func connection(of window: UInt32) -> Int32? {
     var owner: Int32 = 0
     guard let mainConnection, let windowOwner, windowOwner(mainConnection(), window, &owner) == 0
@@ -69,6 +82,14 @@ enum SkyLight {
     return top?[kCGWindowNumber as String] as? CGWindowID
   }
 
+  static func showsMenu(of pid: pid_t) -> Bool {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
+    return all.contains {
+      $0[kCGWindowOwnerPID as String] as? pid_t == pid
+        && $0[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow))
+    }
+  }
+
   static func owner(of window: CGWindowID) -> pid_t? {
     let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]]
     return info?.first?[kCGWindowOwnerPID as String] as? pid_t
@@ -85,6 +106,26 @@ enum SkyLight {
   static func bringForward(window: CGWindowID) {
     let asTheUser: UInt32 = 0x200
     _ = process(of: window)?.withUnsafeBytes { setFront?($0.baseAddress!, window, asTheUser) }
+  }
+
+  /// The process that has taken the user's keys from the app in front, if one has: an app does so for each menu it opens.
+  static var keyTaker: pid_t? {
+    guard let front, let keyFocus, let mainConnection, let connectionOfProcess, let connectionPID
+    else { return nil }
+    var (first, taker) = ([UInt8](repeating: 0, count: 8), [UInt8](repeating: 0, count: 8))
+    var (more, connection, pid): (UInt64, Int32, pid_t) = (0, 0, 0)
+    guard keyFocus(&taker, &more) == 0, front(&first) == 0, taker != first,
+      connectionOfProcess(mainConnection(), taker, &connection) == 0,
+      connectionPID(connection, &pid) == 0, pid > 0
+    else { return nil }
+    return pid
+  }
+
+  /// Gives the user's keys back to the app in front, which closes the menu that had them.
+  static func takeKeysBack() {
+    var process: UInt64 = 0
+    guard let stealKeyFocus, let releaseKeyFocus, stealKeyFocus(&process, 0) == 0 else { return }
+    _ = releaseKeyFocus(&process, 0)
   }
 
   /// Tells an app that it is active with `window` key, or that it no longer is, without raising it or taking the user's

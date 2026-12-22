@@ -1,8 +1,9 @@
 // The app under test: a window with a field, a password field, two buttons and a canvas that draws, and one that the app draws
 // itself and says nothing about. To the file given as the first argument it writes one line for every mouse event on the
 // canvas, every submit, every change of the password, every app that comes to the front, and all that the other window gets.
-// The button "Front" puts it in front, as LibreOffice does by itself when it opens a document. On SIGUSR1 it replaces itself
-// with a new process of the same id, as LibreOffice does the first time it starts.
+// The button "Front" puts it in front, as LibreOffice does by itself when it opens a document. The key M opens a menu in the
+// other window and takes the user's keyboard for it, as the menus in macOS's own Save dialog do. Then the same key is typed as
+// a person would. On SIGUSR1 it replaces itself with a new process of the same id, as LibreOffice does the first time it starts.
 import AppKit
 
 signal(SIGUSR1) { _ in execv(CommandLine.unsafeArgv[0]!, CommandLine.unsafeArgv) }
@@ -40,6 +41,15 @@ final class Canvas: NSView {
   }
 }
 
+/// Takes the user's keyboard from the app in front, or lets go of it.
+func keyboard(take: Bool) {
+  typealias Change = @convention(c) (UnsafeRawPointer, UInt32) -> Int32
+  let library = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
+  let change = dlsym(library, take ? "SLPSStealKeyFocus" : "SLPSReleaseKeyFocus")!
+  var process: UInt64 = 0
+  _ = unsafeBitCast(change, to: Change.self)(&process, 0)
+}
+
 /// Reads its input the way 3D programs and games do: every move of the mouse, and which modifiers are down from their own events.
 final class Scene: NSView {
   private var held: NSEvent.ModifierFlags = []
@@ -55,7 +65,25 @@ final class Scene: NSView {
   override func flagsChanged(with event: NSEvent) { held = event.modifierFlags }
   override func keyDown(with event: NSEvent) {
     note("key \(held.contains(.shift) ? "shift+" : "")\(event.keyCode) \(event.characters ?? "")")
+    if event.characters == "m" { openMenu() }
   }
+  private func openMenu() {
+    let menu = NSMenu()
+    for title in ["Small", "Medium", "Large"] {
+      menu.addItem(withTitle: title, action: #selector(choose), keyEquivalent: "").target = self
+    }
+    keyboard(take: true)
+    let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+      for down in [true, false] {
+        CGEvent(keyboardEventSource: nil, virtualKey: 46, keyDown: down)?.post(tap: .cghidEventTap)
+      }
+      note(CGPreflightPostEventAccess() ? "typed m" : "may not type")
+    }
+    RunLoop.main.add(timer, forMode: .common)
+    menu.popUp(positioning: nil, at: NSPoint(x: 100, y: 100), in: self)
+    keyboard(take: false)
+  }
+  @objc private func choose(_ item: NSMenuItem) { note("chose \(item.title)") }
   override func mouseDown(with event: NSEvent) { log("left", event) }
   override func rightMouseDown(with event: NSEvent) { log("right", event) }
   override func mouseMoved(with event: NSEvent) {

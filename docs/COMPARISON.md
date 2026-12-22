@@ -119,8 +119,11 @@ what is missing. The other servers take the front right away and finish, and 21 
 the window they type in. Which of the two is better depends on whether you are at the Mac.
 
 Of Vixi's 12 lost keys, 10 are from the one trial in which the agent had a menu open behind the person's window for a few seconds.
-An open menu takes the keyboard, as a separate test confirmed ([SECURITY.md](../SECURITY.md#what-it-cant-protect)). The other two are the last key of a trial, which the script that types
-may not see arrive as it is stopped. That can happen once in each trial, with every server.
+The menus in macOS's Save dialog take the keyboard. The other two are the last key of a trial, which the script that types may not
+see arrive as it is stopped. That can happen once in each trial, with every server.
+
+**2.0.1 fixes the menus.** In a separate test somebody types while an agent opens such a menu again and again. 2.0.0 lost 56 of 111
+keys. 2.0.1 lost 6 of 521 over 24 menus: one as a menu opened, and five at the end, as the script was stopped.
 
 ## Reading a window
 

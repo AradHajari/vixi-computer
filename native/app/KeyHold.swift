@@ -19,31 +19,19 @@ import Carbon.HIToolbox
     return IsSecureEventInputEnabled() && idle < longPause ? 0 : idle
   }
 
-  private var tap: CFMachPort?
+  private var tap: KeyTap?
   private var held: [CGEvent] = []
   /// None is held back any more, though all of them still go through the tap.
   private var isThrough = false
   private var whenDone: (() -> Void)?
-  private var passedAt = 0.0
   /// What an event that it sends itself carries: a key that was held back, or the end of them. Its own, as the next hold may
   /// begin before the last one is gone.
   private let handedOver = Int64.random(in: 1...Int64.max)
   private let last = -Int64.random(in: 1...Int64.max)
 
   init() {
-    let keys: [CGEventType] = [.keyDown, .keyUp, .flagsChanged]
-    tap = CGEvent.tapCreate(
-      tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-      eventsOfInterest: keys.reduce(0) { $0 | 1 << $1.rawValue },
-      callback: { _, type, event, hold in
-        // On the main run loop, which it was added to.
-        let passes = MainActor.assumeIsolated {
-          Unmanaged<KeyHold>.fromOpaque(hold!).takeUnretainedValue().passes(event, type)
-        }
-        return passes ? Unmanaged.passUnretained(event) : nil
-      }, userInfo: Unmanaged.passUnretained(self).toOpaque())
-    guard let tap else { return }
-    CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+    tap = KeyTap(.cgSessionEventTap) { [weak self] in self?.passes($0) ?? true }
+    guard tap != nil else { return }
     Self.latest = self
     after(Self.limit) { self.isThrough = true }
   }
@@ -64,25 +52,9 @@ import Carbon.HIToolbox
     self.whenDone = nil
     for event in held { event.post(tap: .cgSessionEventTap) }
     held = []
-    close()
-    whenDone()
-  }
-
-  /// In a gap between two keys, as one on its way through the tap could be lost with it, or be overtaken by the next.
-  private func close() {
     isThrough = true
-    after(0.05) { [self] in
-      guard let tap else { return }
-      if ProcessInfo.processInfo.systemUptime - passedAt < 0.05 { return close() }
-      CGEvent.tapEnable(tap: tap, enable: false)
-      self.tap = nil
-      // What is on its way to the callback still arrives, and finds this here.
-      after(0.5) { withExtendedLifetime(self) { CFMachPortInvalidate(tap) } }
-    }
-  }
-
-  private func after(_ seconds: Double, _ work: @escaping @MainActor () -> Void) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { MainActor.assumeIsolated(work) }
+    tap?.close()
+    whenDone()
   }
 
   /// Sends it through the tap once more, with an event behind it that says when all of it is through. Until then other keys are
@@ -100,17 +72,12 @@ import Carbon.HIToolbox
     send(end, last)
   }
 
-  private func passes(_ event: CGEvent, _ type: CGEventType) -> Bool {
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-      tap.map { CGEvent.tapEnable(tap: $0, enable: true) }
-      return true
-    }
+  private func passes(_ event: CGEvent) -> Bool {
     let mark = event.getIntegerValueField(.eventSourceUserData)
     if mark == last {
       if held.isEmpty { finish() } else { handOver() }
       return false
     }
-    passedAt = ProcessInfo.processInfo.systemUptime
     if isThrough || mark == handedOver { return true }
     // The driver's own keys are for the window in front. A keyboard has no process.
     let sender = pid_t(event.getIntegerValueField(.eventSourceUnixProcessID))
