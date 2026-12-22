@@ -246,6 +246,10 @@ export function rangeOf(ref: unknown) {
   };
 }
 
+/** Whether a range is small enough to be selected with keys, from its first cell on. */
+export const isWithinReach = ({ right, down }: { right: number; down: number }) =>
+  isUpTo(right, MAX_RANGE) && isUpTo(down, MAX_RANGE);
+
 const pointOf = (p: unknown): WindowPoint | undefined => {
   const [x, y] = Array.isArray(p) ? p : isObject(p) ? [p.x, p.y] : [];
   return isNumber(x) && isNumber(y) && x >= 0 && y >= 0 ? { x, y } : undefined;
@@ -288,7 +292,7 @@ function checkStep({ tool, args }: Step): string | undefined {
   }
   const cells = rangeOf(args.ref);
   if (cells && tool !== "click") return `${tool} takes one cell: click the range, then go on`;
-  if (cells && !(isUpTo(cells.right, MAX_RANGE) && isUpTo(cells.down, MAX_RANGE))) {
+  if (cells && !isWithinReach(cells)) {
     return `a range goes to the right and down, by at most ${MAX_RANGE} cells`;
   }
   const whole = given.length === pixels.length;

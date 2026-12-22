@@ -2,20 +2,16 @@
 // one release. Clicks and keys are for windows whose app does not say what is in them.
 import type { WindowPoint } from "./overlay.ts";
 
-const MAX_MOVES = 2000;
-/** One point per this many pixels of path: closer than an app can tell apart, and still smooth. */
+const MAX_POINTS = 2000;
+/** One point per this many pixels of path: closer than an app can tell apart. The pen leaves out what makes no difference. */
 const SPACING = 4;
-/** On a curve no two are further apart, however little time it has: a fast circle would become a polygon. */
-const CURVE_SPACING = 8;
-/** How often the pen moves: as often as a good mouse. */
-const MOVE_MS = 1000 / 120;
 
 export interface PenJob {
   readonly windowId: number;
   /** In the window's own points. */
   readonly strokes: ReadonlyArray<ReadonlyArray<WindowPoint>>;
-  /** From press to release of each stroke. One of more moves than fit in takes longer. */
-  readonly ms: number;
+  /** From press to release of each stroke, by default as long as its length asks for. An app that is slow to follow takes longer. */
+  readonly ms?: number | undefined;
 }
 
 /** A click, or without a count only a move of the mouse. */
@@ -54,25 +50,22 @@ export class PenError extends Error {
   }
 }
 
-/**
- * The points a stroke of `ms` passes through, those given included. Linear: straight segments. Smooth: a Catmull-Rom spline
- * through every point.
- */
-export function drawPath(
-  points: ReadonlyArray<WindowPoint>,
-  { smooth = false, ms = Infinity } = {},
-): WindowPoint[] {
+/** The points a stroke passes through, those given included. Smooth: on a Catmull-Rom spline through every one of them. */
+export function drawPath(points: ReadonlyArray<WindowPoint>, smooth = false): WindowPoint[] {
   const lengths = points.slice(1).map((p, i) => Math.hypot(p.x - points[i]!.x, p.y - points[i]!.y));
   const total = lengths.reduce((a, b) => a + b, 0);
-  const inTime = Math.max(ms / MOVE_MS, smooth && lengths.length > 1 ? total / CURVE_SPACING : 0);
-  const moves = Math.max(lengths.length, Math.min(MAX_MOVES, total / SPACING, inTime));
+  const count = Math.max(lengths.length, Math.min(MAX_POINTS, total / SPACING));
+  const last = points.length - 1;
+  // A stroke that ends where it began has no corner there: a circle goes round.
+  const isClosed =
+    last > 2 && Math.hypot(points[last]!.x - points[0]!.x, points[last]!.y - points[0]!.y) < 1;
   const out: WindowPoint[] = [points[0]!];
   for (const [i, length] of lengths.entries()) {
     const p1 = points[i]!;
     const p2 = points[i + 1]!;
-    const p0 = points[i - 1] ?? p1;
-    const p3 = points[i + 2] ?? p2;
-    const n = Math.max(1, Math.round(total > 0 ? (moves * length) / total : 1));
+    const p0 = points[i - 1] ?? (isClosed ? points[last - 1]! : p1);
+    const p3 = points[i + 2] ?? (isClosed ? points[1]! : p2);
+    const n = Math.max(1, Math.round(total > 0 ? (count * length) / total : 1));
     for (let k = 1; k < n; k++) {
       const t = k / n;
       const at = (a: number, b: number, c: number, d: number) =>

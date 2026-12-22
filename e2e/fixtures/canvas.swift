@@ -33,6 +33,8 @@ final class Canvas: NSView {
   override func draw(_ dirtyRect: NSRect) {
     NSColor.white.setFill()
     bounds.fill()
+    // As slow as a paint program with a large brush, which must not cost it any of the moves.
+    Thread.sleep(forTimeInterval: 0.02)
     path.lineWidth = 4
     path.stroke()
   }

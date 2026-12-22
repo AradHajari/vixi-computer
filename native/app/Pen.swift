@@ -4,13 +4,13 @@ import AppKit
 struct PenJob {
   let window: UInt32
   let strokes: [[CGPoint]]
-  /// Seconds from press to release of each stroke.
-  let duration: Double
+  /// Seconds from press to release of each stroke. Without it, the pen goes at its own speed.
+  let duration: Double?
 
   private static let maxPoints = 100_000
 
   /// Each stroke as x, y, x, y and so on.
-  init(window: UInt32, strokes flat: [[Double]], ms: Double) throws {
+  init(window: UInt32, strokes flat: [[Double]], ms: Double?) throws {
     strokes = flat.map { flat in
       stride(from: 0, to: flat.count - 1, by: 2).map { CGPoint(x: flat[$0], y: flat[$0 + 1]) }
     }
@@ -18,16 +18,15 @@ struct PenJob {
       strokes.reduce(0, { $0 + $1.count }) <= Self.maxPoints
     else { throw PenError(code: "invalid", message: "a stroke needs at least two points") }
     self.window = window
-    duration = min(max(ms, 0), 10_000) / 1000
+    duration = ms.map { min(max($0, 0), 10_000) / 1000 }
   }
 }
 
 final class Pen {
-  /// Time between two moves of the pen: apps that read input once per frame still see every point.
-  private static let step = 1.0 / 120
-  private static let gap = 0.03
-  /// What an app takes to show a move. The cursor is told that much later, so that it stays with the ink and not ahead.
-  private static let redraw = 0.025
+  /// Points per second.
+  private static let speed = 1200.0
+  /// Before the first move and after the last one, for apps that look at the button once per frame.
+  private static let rest = 0.016
   private let job: PenJob
   private let stopped: () -> Bool
   private let moved: (CGPoint) -> Void
@@ -46,35 +45,42 @@ final class Pen {
       if stopped() { throw PenError(code: "stopped", message: "stopped") }
       target = try find()
       try draw(stroke, in: target)
-      Thread.sleep(forTimeInterval: Self.gap)
     }
   }
 
   private func draw(_ stroke: [CGPoint], in target: Target) throws {
-    guard let first = stroke.first, let last = stroke.last else { return }
+    guard let first = stroke.first else { return }
     target.mouse(.mouseMoved, at: first, phase: 2, clicks: 0)
     moved(first)
     var at = first
     target.mouse(.leftMouseDown, at: first, phase: 3)
     // Whatever happens, the pen comes up: a button left down would turn the app's next move into a drag.
-    defer { target.mouse(.leftMouseUp, at: at, phase: 3) }
-    Thread.sleep(forTimeInterval: 0.016)
+    defer {
+      target.mouse(.leftMouseUp, at: at, phase: 3)
+      Thread.sleep(forTimeInterval: Self.rest)
+    }
+    Thread.sleep(forTimeInterval: Self.rest)
 
     let start = CACurrentMediaTime()
-    let pace = max(Self.step, job.duration / Double(max(1, stroke.count - 1)))
-    let behind = Int((Self.redraw / pace).rounded())
-    for (i, point) in stroke.dropFirst().enumerated() {
-      if stopped() { throw PenError(code: "stopped", message: "stopped") }
-      target.mouse(.leftMouseDragged, at: point, phase: 3)
-      moved(stroke[max(0, i + 1 - behind)])
-      at = point
-      // Against the clock, so that a late wake-up does not slow the whole stroke down.
-      Thread.sleep(
-        until: Date(timeIntervalSinceNow: start + Double(i + 1) * pace - CACurrentMediaTime()))
+    let length = zip(stroke, stroke.dropFirst()).reduce(0) {
+      $0 + hypot($1.0.x - $1.1.x, $1.0.y - $1.1.y)
     }
-    at = last
-    Thread.sleep(forTimeInterval: Self.redraw)
-    moved(last)
+    let pace = (job.duration ?? length / Self.speed) / Double(stroke.count - 1)
+    var i = 0
+    while i < stroke.count - 1 {
+      if stopped() { throw PenError(code: "stopped", message: "stopped") }
+      // As far as the clock says, but around a bend no further than a straight line can stand for.
+      let due = Int((CACurrentMediaTime() - start) / max(pace, 1e-6))
+      var next = i + 1
+      while next < min(due, stroke.count - 1), stroke[i...(next + 1)].isStraight { next += 1 }
+      i = next
+      at = stroke[i]
+      target.mouse(.leftMouseDragged, at: at, phase: 3)
+      target.endMove()
+      target.waitForApp()
+      moved(at)
+      Thread.sleep(forTimeInterval: max(0, start + Double(i) * pace - CACurrentMediaTime()))
+    }
   }
 
   /// The window as it is now: it may have moved since the last stroke.
@@ -85,5 +91,19 @@ final class Pen {
       throw PenError(code: "invalid", message: "a point lies outside the window")
     }
     return target
+  }
+}
+
+extension ArraySlice<CGPoint> {
+  /// Whether nobody could tell the line from the first point to the last one from the way through all of them.
+  fileprivate var isStraight: Bool {
+    guard let a = first, let b = last else { return true }
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let length = hypot(dx, dy)
+    return allSatisfy { p in
+      let across = length > 0 ? abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / length : 0
+      let along = dx * (p.x - a.x) + dy * (p.y - a.y)
+      return across < 0.3 && along >= 0 && along <= length * length
+    }
   }
 }

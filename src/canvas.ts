@@ -8,8 +8,6 @@ import type { Reader } from "./reader.ts";
 import { strokesOf } from "./tools.ts";
 import type { AppWindow } from "./windows.ts";
 
-const DRAW_MS = 400;
-
 export class Canvas {
   private readonly desk: Desk;
   private readonly reader: Reader;
@@ -34,10 +32,10 @@ export class Canvas {
       const message = `(${outside.x}, ${outside.y}) is outside the ${shot.width}×${shot.height} screenshot`;
       return { code: "invalid", message };
     }
-    const ms = num(args.duration_ms) ?? DRAW_MS;
+    const ms = num(args.duration_ms);
     const within = (value: number, most: number) => Math.min(Math.max(value, 0), most - 1);
     const paths = strokes.map((stroke) =>
-      drawPath(stroke, { smooth: args.smooth === true, ms }).map((p) => ({
+      drawPath(stroke, args.smooth === true).map((p) => ({
         x: within((p.x * bounds.width) / shot.width, bounds.width),
         y: within((p.y * bounds.height) / shot.height, bounds.height),
       })),

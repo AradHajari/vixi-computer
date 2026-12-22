@@ -241,7 +241,7 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     });
     expect(got.filter((line) => line.startsWith("down"))).toHaveLength(1);
     expect(got.filter((line) => line.startsWith("up"))).toHaveLength(1);
-    expect(got.filter((line) => line.startsWith("drag")).length).toBeGreaterThan(10);
+    expect(got.filter((line) => line.startsWith("drag")).length).toBeGreaterThan(60);
     const [, x] = got[0]!.split(" ").map(Number);
     expect(Math.abs(x! - 100)).toBeLessThanOrEqual(1);
     expect(Number(got.at(-1)!.split(" ")[1])).toBeCloseTo(250, -1);

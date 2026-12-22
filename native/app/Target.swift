@@ -157,6 +157,26 @@ struct Target {
 
   func post(_ event: CGEvent) { SkyLight.post?(pid, event) }
 
+  /// Keeps the next move of the mouse apart from the last one. macOS makes one out of all those an app has not got to yet, and a
+  /// circle would become a polygon, unless something else is in between: a scroll by nothing, in no window.
+  func endMove() {
+    let nowhere = CGPoint(x: -1, y: -1)
+    let scroll = CGEvent(
+      scrollWheelEvent2Source: Self.source, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0,
+      wheel3: 0)
+    guard let scroll else { return }
+    scroll.location = nowhere
+    SkyLight.setWindowLocation?(scroll, nowhere)
+    post(scroll)
+  }
+
+  /// Returns once the app has caught up with what it was sent, or is too busy to say so.
+  func waitForApp() {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    let _: Bool? = app.value(kAXFrontmostAttribute)
+  }
+
   /// Holds keys such as "shift" while something else happens. Many apps go by the events these keys send themselves.
   func holding(_ names: [String], _ work: (CGEventFlags) throws -> Void) throws {
     let held = try names.map { name in

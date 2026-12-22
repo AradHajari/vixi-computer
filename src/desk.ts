@@ -92,7 +92,7 @@ export interface DeskOptions {
   readonly overlay?: Overlay;
   readonly pen?: Pen;
   readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
-  readonly makeKey?: (window: { pid: number; windowId: number }) => Promise<void>;
+  readonly makeKey?: (window: { pid: number; windowId: number; again?: boolean }) => Promise<void>;
   readonly keepBack?: KeepBack;
   readonly platform?: HealthReport["platform"];
   /** What the cursor says, in the user's language. */
@@ -107,6 +107,8 @@ export class Desk {
   readonly overlay: Overlay;
   readonly pen: Pen | undefined;
   readonly focus: NonNullable<DeskOptions["focus"]>;
+  /** The processes that have said what has their keyboard. Some never do. */
+  readonly telling = new Set<number>();
   readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
@@ -128,7 +130,11 @@ export class Desk {
     this.consent = options.consent;
     this.overlay = options.overlay ?? noOverlay;
     this.pen = options.pen;
-    this.focus = options.focus ?? (async () => ({}));
+    this.focus = async (window) => {
+      const focus = (await options.focus?.(window)) ?? {};
+      if (focus.password !== undefined) this.telling.add(window.pid);
+      return focus;
+    };
     this.makeKey = options.makeKey ?? (async () => undefined);
     this.guard = options.keepBack && new FrontGuard(options.keepBack);
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);

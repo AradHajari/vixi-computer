@@ -668,6 +668,7 @@ describe("typing", () => {
             : answer({ steps: [] }),
       },
     });
+    await call("computer_observe", { app: "Notes" });
     const formula = type({ ref: "A1", text: "=B1" });
     const escape = { tool: "press", key: "escape" };
     const select = { tool: "set_value", name: "Name Box", value: "A1:B1" };
@@ -679,14 +680,9 @@ describe("typing", () => {
       ["type_text", "=B1"],
       ["type_text", "=B1"],
       ["type_text", "*2\n"],
-      ["set_value", "s1:9", "A1:B1"],
-      ["click", "s1:9"],
-      ["hotkey", "s1:9", ["cmd", "a"]],
-      ["type_text", "s1:9", "A1:B1"],
-      ["press_key", "s1:9", "return"],
-      ["type_text", "x"],
+      ["type_text", "x\n"],
     ]);
-    expect(byHand).toEqual(["11 escape at 25,20"]);
+    expect(byHand).toEqual(["11 escape at 25,20", expect.stringMatching(/^11 shift\+right at/)]);
   });
 
   it("shows a sheet that does not take a click on a cell in the background, and only then types", async () => {
@@ -825,7 +821,7 @@ describe("typing", () => {
     expect(of("run_steps")).toHaveLength(1);
   });
 
-  it("types a range, which the driver does not go to, into the field in the box", async () => {
+  it("types a long range, which the driver does not go to, into the field in the box", async () => {
     const box = { element_index: 1, role: "AXComboBox", label: "A1", value: "A1" };
     const inner = { ...box, element_index: 2, parent_index: 1, role: "AXTextArea" };
     const { call, of } = world({
@@ -840,13 +836,13 @@ describe("typing", () => {
     const { ref } = /combobox (?<ref>e\d+)/.exec(
       screen(await call("computer_observe", { app: "Notes" })),
     )!.groups!;
-    const steps = [{ tool: "set_value", ref, value: "B1:C9" }];
+    const steps = [{ tool: "set_value", ref, value: "B1:C999" }];
     expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
     expect(sent(of("run_steps"))).toEqual([
-      ["set_value", "s1:1", "B1:C9"],
+      ["set_value", "s1:1", "B1:C999"],
       ["click", "s1:2"],
       ["hotkey", "s1:2", ["cmd", "a"]],
-      ["type_text", "s1:2", "B1:C9"],
+      ["type_text", "s1:2", "B1:C999"],
       ["press_key", "s1:2", "return"],
     ]);
   });

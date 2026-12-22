@@ -47,7 +47,7 @@ describe("the path of a stroke", () => {
 
   it("goes through every given point, straight or smooth", () => {
     for (const smooth of [false, true]) {
-      const path = drawPath(corner, { smooth });
+      const path = drawPath(corner, smooth);
       for (const point of corner) expect(path).toContainEqual(point);
       expect(path[0]).toEqual(corner[0]);
       expect(path.at(-1)).toEqual(corner[2]);
@@ -60,17 +60,17 @@ describe("the path of a stroke", () => {
     expect(Math.max(...gaps)).toBeLessThan(5);
   });
 
-  it("has as many points as fit in its time", () => {
-    expect(drawPath([corner[0]!, { x: 4000, y: 0 }], { ms: 100 }).length).toBeLessThanOrEqual(13);
+  it("has no more points than one message can hold", () => {
+    expect(drawPath([corner[0]!, { x: 40_000, y: 0 }]).length).toBeLessThanOrEqual(2001);
   });
 
-  it("stays round in however little time", () => {
+  it("makes a circle of a few points round", () => {
     const circle = Array.from({ length: 9 }, (_, i) => ({
       x: 40 * Math.cos((i * Math.PI) / 4),
       y: 40 * Math.sin((i * Math.PI) / 4),
     }));
-    expect(drawPath(circle, { smooth: true, ms: 20 }).length).toBeGreaterThan(25);
-    expect(drawPath(circle, { ms: 20 })).toHaveLength(9);
+    for (const { x, y } of drawPath(circle, true))
+      expect(Math.abs(Math.hypot(x, y) - 40)).toBeLessThan(1.5);
   });
 
   it("copes with points that are all the same", () => {

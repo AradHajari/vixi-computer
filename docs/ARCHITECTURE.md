@@ -106,8 +106,12 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
 ## 5. The pen, the keys, and apps that say nothing
 
 cua-driver drags in straight lines, so a curve would be many short strokes with visible joints. A `draw` step sends the
-whole path to the app's pen instead: one press, a move for every point at up to 120 a second, one release. Points in between
-come from a Catmull-Rom spline when `smooth` is on. The pen reports its position as it moves, and the cursor follows it.
+whole path to the app's pen instead: one press, a move for every 4 pixels, one release. Points in between come from a
+Catmull-Rom spline when `smooth` is on. An app that is still busy with one move gets only the last of those that came
+meanwhile, because macOS makes them one, and its circles become polygons. So the pen puts an event of another kind between
+two moves, a scroll by nothing in no window, which keeps them apart. After each it waits until the app answers again and only
+then reports its position, so the cursor is where the ink is. In a slow app it leaves out points on straight parts and none
+around a bend.
 
 Keys that name no field also go straight to the app ([`Keys.swift`](../native/app/Keys.swift)): the driver takes about 0.3
 seconds for each and Vixi 0.03, and the driver turns a shortcut such as cmd+A into the menu command, which may act on something

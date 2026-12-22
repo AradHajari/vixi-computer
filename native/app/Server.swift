@@ -6,6 +6,7 @@ private struct Request: Decodable {
   struct Window: Decodable {
     let pid: pid_t
     let windowId: CGWindowID?
+    let again: Bool?
   }
   let user: Bool?
   let focus: Window?
@@ -106,7 +107,7 @@ final class Server {
 
   private func input(_ request: Request, from peer: Peer) throws {
     if let window = request.makeKey, let number = window.windowId {
-      KeyWindow.move(in: window.pid, to: number)
+      KeyWindow.move(in: window.pid, to: number, again: window.again ?? false)
       return
     }
     guard let window = request.windowId else {
@@ -118,7 +119,7 @@ final class Server {
       let mouse = request.mouse.flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
       try Keys.press(keys, window: window, mouse: mouse) { peer.isGone }
     } else {
-      let job = try PenJob(window: window, strokes: request.strokes ?? [], ms: request.ms ?? 0)
+      let job = try PenJob(window: window, strokes: request.strokes ?? [], ms: request.ms)
       try Pen(job, stopped: { peer.isGone }) { peer.send(["at": [$0.x, $0.y]]) }.draw()
     }
   }

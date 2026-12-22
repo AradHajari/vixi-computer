@@ -88,8 +88,8 @@ export class AppClient implements Pen {
     return this.ask({ bringForward: window }, { silenceMs: ANSWER_MS }, isDone);
   }
 
-  /** Moves the keyboard of an app to one of its windows, behind the one the user is in. */
-  makeKey(window: { pid: number; windowId: number }): Promise<void> {
+  /** Moves the keyboard of an app to one of its windows, behind the one the user is in. `again` also if it is there already. */
+  makeKey(window: { pid: number; windowId: number; again?: boolean }): Promise<void> {
     return this.ask({ makeKey: window }, { silenceMs: SILENCE_MS }, isDone).catch(() => undefined);
   }
 

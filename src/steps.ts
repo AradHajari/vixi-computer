@@ -29,7 +29,7 @@ import { PenError, type Click, type KeyPress } from "./pen.ts";
 import { orStopped, pause } from "./presence.ts";
 import { Refused } from "./protocol.ts";
 import { WindowGone, isUnread, type Reader } from "./reader.ts";
-import { keysOf, rangeOf, type Step } from "./tools.ts";
+import { isWithinReach, keysOf, rangeOf, type Step } from "./tools.ts";
 import { isDialog, type AppWindow } from "./windows.ts";
 
 const DRAG_MS = 400;
@@ -356,7 +356,17 @@ export class StepRunner {
       return done.failure;
     };
 
-    const todo = partsOf(steps, (step) => {
+    // A range in the box for addresses takes the driver several steps with the box, and keys in the sheet none.
+    const direct = steps.map((step): Step => {
+      const cells = step.tool === "set_value" ? rangeOf(step.args.value) : undefined;
+      if (!cells || !isWithinReach(cells)) return step;
+      const windowId = this.windowOf(run, step) ?? start.windowId;
+      const memory = this.desk.memory(run);
+      const [node] = memory.find(windowId, step.args);
+      if (!node || node !== memory.nameBox(windowId)) return step;
+      return { tool: "click", args: { ref: step.args.value, window_id: windowId } };
+    });
+    const todo = partsOf(direct, (step) => {
       const { ref } = step.args;
       if (ADDRESS.test(rangeOf(ref)?.first ?? String(ref))) return true;
       const windowId = this.windowOf(run, step) ?? start.windowId;
@@ -473,7 +483,14 @@ export class StepRunner {
     const box = memory.nameBox(window.windowId);
     if (!node || !box) return false;
     const goes = tool === "click" ? node.cell : tool === "set_value" && node === box;
-    return goes === true && (await this.desk.focus(window)).password === undefined;
+    const isUnsaid = async () => (await this.desk.focus(window)).password === undefined;
+    if (!goes || !(await isUnsaid())) return false;
+    // A new document has no keyboard at all until its window is told once more that it is the key one.
+    await this.desk.makeKey({ pid: window.pid, windowId: window.windowId, again: true });
+    for (const until = this.desk.now() + SETTLE_MS; await isUnsaid(); await pause(50)) {
+      if (this.desk.now() >= until) return true;
+    }
+    return false;
   }
 
   /**
@@ -711,9 +728,11 @@ export class StepRunner {
     );
   }
 
-  /** Whether an app does not say what has its keyboard. The driver then cannot check what it types, and types nothing. */
+  /** Whether an app never says what has its keyboard. The driver then cannot check what it types, and types nothing. */
   private async isSilent(window: AppWindow): Promise<boolean> {
-    return this.desk.pen !== undefined && (await this.desk.focus(window)).password === undefined;
+    if (!this.desk.pen) return false;
+    await this.desk.focus(window);
+    return !this.desk.telling.has(window.pid);
   }
 
   /**
