@@ -17,7 +17,7 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
   the window and waits.
 - **Draws like a hand.** One press, the whole curve, one release, so a painting app gets a stroke and not a row of dashes.
 - **Reads little, and once.** A window is a short outline in which every control has a ref that stays the same. After steps the
-  agent gets only what changed. The whole tool list is 1,320 tokens.
+  agent gets only what changed. The whole tool list is 1,358 tokens.
 - **Batches its steps.** One `computer_act` call runs up to 50 of them, in several windows and apps if need be, and goes on in
   the dialogs they open.
 - **Careful by default.** Password managers are off limits, password fields can't be typed into, and terminals, System

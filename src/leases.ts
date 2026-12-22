@@ -79,7 +79,8 @@ export interface ForegroundHooks {
   /** Milliseconds since the last user keyboard/mouse input. Unknown → 0 (fail closed). */
   idleMs(): Promise<number>;
   frontmost(): Promise<Front | undefined>;
-  restore(front: Front): Promise<void>;
+  /** Puts a window in front, as a click of the user's would. */
+  bringForward(window: Front): Promise<void>;
   /** Lets an agent's window have the front, and holds the user's keys back if need be, until that ends. */
   letForward(holdsKeys: boolean): Promise<{ end(): Promise<void> } | undefined>;
   wait(ms: number, signal: AbortSignal): Promise<void>;
@@ -204,7 +205,7 @@ export class ForegroundGate {
     // The driver may have made the user's app active again and left its window behind the agent's.
     const isBack = front?.pid === now?.pid && front?.windowId === now?.windowId;
     const isOurs = now?.pid === undefined || pids.has(now.pid);
-    if (front && (isBack || isOurs)) await this.hooks.restore(front).catch(() => undefined);
+    if (front && (isBack || isOurs)) await this.hooks.bringForward(front).catch(() => undefined);
   }
 
   private async idleMs(): Promise<number> {

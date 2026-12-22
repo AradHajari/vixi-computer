@@ -40,6 +40,8 @@ export type Args = Readonly<Record<string, unknown>>;
 
 /** The driver session of Vixi's own calls: listings, the live view, bringing a window forward. */
 export const SYSTEM = "vixi";
+/** How long a window may take to come to the front. */
+const RAISE_MS = 1000;
 
 export const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 export const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -162,7 +164,8 @@ export class Desk {
         await this.windows.list();
         return this.windows.front;
       },
-      restore: async (front) => void (await this.system("bring_to_front", windowArgs(front))),
+      bringForward: async (window) =>
+        void (await this.system("bring_to_front", windowArgs(window))),
       letForward: async (holdsKeys) => options.holds?.letForward(holdsKeys),
       ...options.foreground,
     };
@@ -342,6 +345,22 @@ export class Desk {
     if (!run.turn) return this.gate.run(burst, run.signal, pid === undefined ? [] : [pid], options);
     if (pid !== undefined) run.turn.pids.add(pid);
     return this.gate.busy(burst);
+  }
+
+  /**
+   * Puts a window in front of everything, for a step whose click goes to whatever is on the screen at that place. Returns
+   * whether it came: it must not be clicked if it did not, as another app's window may be there.
+   */
+  async raise(run: Run, { pid, windowId }: AppWindow): Promise<boolean> {
+    await this.hooks.bringForward({ pid, windowId });
+    for (const until = this.now() + RAISE_MS; ;) {
+      const front = await this.hooks.frontmost();
+      if (!front) return this.platform !== "darwin";
+      if (front.pid === pid && front.windowId === windowId) return true;
+      // A sheet of the window's own may stay above it.
+      if (this.now() >= until) return front.pid === pid;
+      await pause(20, run.signal);
+    }
   }
 
   /**

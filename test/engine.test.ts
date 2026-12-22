@@ -908,7 +908,13 @@ describe("typing", () => {
       "Clicked [1], but neither that click nor an AXFocused write gave it keyboard focus";
     let front = false;
     const { call, log } = world({
-      engine: { foreground: { idleMs: async () => 60_000, wait: async () => undefined } },
+      engine: {
+        foreground: {
+          idleMs: async () => 60_000,
+          wait: async () => undefined,
+          frontmost: async () => (front ? { pid: 100, windowId: 11 } : { pid: 200, windowId: 21 }),
+        },
+      },
       tools: {
         get_window_state: () => answer({ snapshot_id: "s1", elements }),
         bring_to_front: ({ window_id }) => ((front = window_id === 11), answer()),

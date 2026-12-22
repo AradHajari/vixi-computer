@@ -62,6 +62,8 @@ function asFailure(error: unknown): Failure {
 }
 
 const GONE: Failure = { code: NOT_THERE, message: "the window is gone" };
+/** A step that only works in front, and another app stays there. */
+const COVERED: Failure = { code: "", message: "the window did not come to the front" };
 /** Another window is in front of the one a step was meant for. */
 const MOVED: Failure = { code: "", message: "another window opened" };
 
@@ -737,13 +739,12 @@ export class StepRunner {
     const watch = seen ? this.accompany(window, message, step) : undefined;
     try {
       const failure = await this.send(run, window, step, { last });
-      const isKept = failure !== undefined && isElsewhere(failure);
-      if (!failure || !(isKept || needsForeground(failure))) return done(failure);
+      if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
       const inFront = async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
-          if (isKept) await desk.drive(run, "bring_to_front", windowArgs(window));
+          if (!(await desk.raise(run, window))) return COVERED;
           return await this.send(run, window, step, { last, inForeground: true });
         } finally {
           desk.overlay.interactive(true);

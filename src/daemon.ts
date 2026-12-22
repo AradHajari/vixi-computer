@@ -218,7 +218,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           foreground: {
             idleMs: async () => (await app.user()).idleMs,
             frontmost: async () => (await app.user()).front,
-            restore: (front) => app.bringForward(front),
+            bringForward: (window) => app.bringForward(window),
           },
         }
       : {}),

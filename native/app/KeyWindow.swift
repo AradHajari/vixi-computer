@@ -85,7 +85,8 @@ enum KeyWindow {
     guard let window = window ?? SkyLight.topWindow(of: pid) else { return }
     let wasInFront = users?.pid == pid
     SkyLight.bringForward(window: window)
-    if wasInFront { move(in: pid, to: window) } else { SkyLight.makeKey(window: window) }
+    // The driver makes an app active without its window noticing, which then goes on looking as if it were not.
+    if wasInFront { move(in: pid, to: window, again: true) } else { SkyLight.makeKey(window: window) }
     // An app that is in front already keeps its window where it is, and that may be behind another app's.
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
