@@ -79,6 +79,13 @@ export function menuItems({ message }: Failure): { at: number; items: string[] }
 /** Whether the keyboard was not where text is wanted, and none of it was typed. */
 export const isUntyped = ({ message }: Failure): boolean => /delivered 0 of \d/.test(message);
 
+/**
+ * Whether the driver took a window for one that is not on the screen, and typed nothing. It does so where an app lists a
+ * window twice, as Safari does beside its suggestions.
+ */
+export const isTakenForHidden = ({ message }: Failure): boolean =>
+  /\bminimized_or_hidden_window\b/.test(message);
+
 /** Whether something did not get the keyboard, so that the keys for it were not sent. Some apps only move it in the front. */
 export const isElsewhere = ({ message }: Failure): boolean =>
   /did not become focused|did not take focus|neither that click nor .* gave it keyboard focus/.test(

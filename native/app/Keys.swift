@@ -33,7 +33,7 @@ struct Keys {
   ) throws {
     let target = try Target.find(window)
     target.activate(mouse: mouse)
-    let keyboard = Keys(target: target, stopped: stopped)
+    let keyboard = Keys(target: try target.ofKeyboard(), stopped: stopped)
     for key in keys { try keyboard.press(key) }
   }
 

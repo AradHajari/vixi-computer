@@ -246,10 +246,11 @@ export class ComputerEngine {
     const { desk, reader } = this;
     const { opened, used, failure } = outcome;
     const top = opened.at(-1);
-    // A window with a dialog on it has not changed, and one that is gone cannot be read.
-    const still = used.filter(
-      ({ windowId, pid }) => desk.windows.known(windowId) && pid !== top?.pid,
-    );
+    // A window with a dialog on it has not changed, and one that has closed is gone or no longer on the screen.
+    const still = used.filter(({ windowId, pid, isShown }) => {
+      const window = desk.windows.known(windowId);
+      return window && (window.isShown || !isShown) && pid !== top?.pid;
+    });
     const busy = failure && desk.windows.known(busyWindow(failure.message));
     const windows = busy ? [busy] : [...still, ...opened];
     if (windows.length === 0) {

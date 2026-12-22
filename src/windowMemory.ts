@@ -158,6 +158,11 @@ export class WindowMemory {
     return named.length > 0 ? named.some(({ password }) => password === true) : undefined;
   }
 
+  /** Whether there was a password field in the last read. */
+  hasPassword(windowId: number): boolean {
+    return [...(this.windows.get(windowId)?.refs.values() ?? [])].some(({ password }) => password);
+  }
+
   /** The last read of a window. */
   outline(windowId: number): Outline | undefined {
     return this.windows.get(windowId)?.outline;

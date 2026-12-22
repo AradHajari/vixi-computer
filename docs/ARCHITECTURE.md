@@ -92,8 +92,9 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
   until you click its window or press Take over.
 - **One keyboard per app** ([`KeyWindow.swift`](../native/app/KeyWindow.swift)). Text that is sent to an app goes to the app's
   key window, whichever window it was meant for. So before a step types in another window of the same app, Vixi tells the app
-  that it has stopped being active, waits until it says so itself, and makes the other window the key one. You see none of it.
-  If the app is the one you are typing in, your keys would move along, so Vixi waits for a pause of 1.5 seconds first.
+  that it has stopped being active, waits until it says so itself, and makes the other window the key one. The app takes itself
+  for active until the agent is done with it, and you see none of it. If the app is the one you are typing in, your keys would
+  move along, so Vixi waits for a pause of 1.5 seconds first.
 - **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
   forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. If you
   don't pause within ten seconds the agent gets `user_active` and nothing has happened.
@@ -102,17 +103,22 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
 - **System prompts only appear during `setup`.** The one thing that used to take the keyboard at first use was macOS asking for
   a permission. `setup` raises each of those prompts, one after another, while you expect them.
 
-## 5. The pen, and apps that say nothing
+## 5. The pen, the keys, and apps that say nothing
 
 cua-driver drags in straight lines, so a curve would be many short strokes with visible joints. A `draw` step sends the
 whole path to the app's pen instead: one press, a move for every point at up to 120 a second, one release. Points in between
 come from a Catmull-Rom spline when `smooth` is on. The pen reports its position as it moves, and the cursor follows it.
 
-Blender and many games draw everything themselves and tell macOS nothing. The driver has nothing there to click or to check its
-typing against, so Vixi's own part sends the events ([`Click.swift`](../native/app/Click.swift),
-[`Keys.swift`](../native/app/Keys.swift)) the way hardware would: the mouse moves before every press, and Shift goes down and
-up as a key of its own. An app that lets macOS tell it when the pointer enters a part of its window, rather than reading the
-events, does not notice a `hover` in the background.
+Keys that name no field also go straight to the app ([`Keys.swift`](../native/app/Keys.swift)): the driver takes about 0.3
+seconds for each and Vixi 0.03, and the driver turns a shortcut such as cmd+A into the menu command, which may act on something
+else than the field with the keyboard. What is in a file dialog belongs to another process, so the keys go to that one.
+
+Blender and many games draw everything themselves and tell macOS nothing. The driver has nothing there to click or to check
+its typing against, so Vixi's own part clicks and types there ([`Click.swift`](../native/app/Click.swift)) the way hardware
+would: the mouse moves before every press, and Shift goes down and up as a key of its own. In between are apps like Krita,
+which name their fields but not the one with the keyboard. There Vixi clicks the field and then types. An app that lets macOS
+tell it when the pointer enters a part of its window, rather than reading the events, does not notice a `hover` in the
+background.
 
 After the strokes Vixi compares the window with a picture from before. If nothing changed, the step fails with
 `no_visible_change` instead of letting the agent believe it drew something.

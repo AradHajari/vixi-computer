@@ -30,19 +30,35 @@ enum SkyLight {
     as: (@convention(c) (Int32, UInt32, UnsafeMutablePointer<Int32>) -> Int32).self)
   static let connectionProcess = symbol(
     "SLSGetConnectionPSN", as: (@convention(c) (Int32, UnsafeMutableRawPointer) -> Int32).self)
+  private static let connectionPID = symbol(
+    "SLSConnectionGetPID", as: (@convention(c) (Int32, UnsafeMutablePointer<pid_t>) -> Int32).self)
   private static let setFront = symbol(
     "_SLPSSetFrontProcessWithOptions",
     as: (@convention(c) (UnsafeRawPointer, UInt32, UInt32) -> Int32).self)
 
+  private static func connection(of window: UInt32) -> Int32? {
+    var owner: Int32 = 0
+    guard let mainConnection, let windowOwner, windowOwner(mainConnection(), window, &owner) == 0
+    else { return nil }
+    return owner
+  }
+
   /// How the window server knows the process that a window belongs to.
   private static func process(of window: UInt32) -> [UInt8]? {
-    guard let mainConnection, let windowOwner, let connectionProcess else { return nil }
-    var owner: Int32 = 0
+    guard let connectionProcess, let owner = connection(of: window) else { return nil }
     var process = [UInt8](repeating: 0, count: 8)
-    guard windowOwner(mainConnection(), window, &owner) == 0,
-      process.withUnsafeMutableBytes({ connectionProcess(owner, $0.baseAddress!) }) == 0
+    guard process.withUnsafeMutableBytes({ connectionProcess(owner, $0.baseAddress!) }) == 0
     else { return nil }
     return process
+  }
+
+  /// The process that draws a window. The list of windows leaves out those that are part of another process's window.
+  static func pid(of window: CGWindowID) -> pid_t? {
+    var pid: pid_t = 0
+    guard let connectionPID, let owner = connection(of: window), connectionPID(owner, &pid) == 0,
+      pid > 0
+    else { return nil }
+    return pid
   }
 
   /// The one on top, among those on screen. An app without a window may still have the desktop or a menu.
@@ -121,6 +137,22 @@ struct Target {
   func activate(mouse: CGPoint? = nil) {
     let isNew = KeyWindow.move(in: pid, to: window)
     if isNew, let mouse { self.mouse(.mouseMoved, at: mouse, phase: 2, clicks: 0) }
+  }
+
+  /// Where the app's keys go. What is in a file dialog belongs to another process, and the app does not pass its keys on.
+  /// Which process that is cannot be told of a question on top of such a dialog.
+  func ofKeyboard() throws -> Target {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.5)
+    guard let focused = app.element(kAXFocusedUIElementAttribute) else { return self }
+    if let number = focused.windowNumber, number > 0 {
+      return Target(window: window, pid: SkyLight.pid(of: number) ?? pid, frame: frame)
+    }
+    let role: String? = app.element(kAXFocusedWindowAttribute)?.value(kAXRoleAttribute)
+    guard role != kAXSheetRole else {
+      throw PenError(code: "elsewhere", message: "the keyboard is in another process")
+    }
+    return self
   }
 
   func post(_ event: CGEvent) { SkyLight.post?(pid, event) }

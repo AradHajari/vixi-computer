@@ -101,6 +101,7 @@ export interface WorldOptions {
   readonly visible?: boolean;
   readonly glideMs?: number;
   readonly draw?: Pen["draw"];
+  readonly press?: Pen["press"];
   readonly engine?: Partial<EngineOptions>;
 }
 
@@ -189,7 +190,9 @@ export function world(options: WorldOptions = {}): World {
       const what = [...modifiers, isRight ? "right" : "left"].join("+");
       byHand.push(`${windowId} ${what} ${count} at ${at.x},${at.y}`);
     },
-    press: async (windowId, { keys, mouse }) => {
+    press: async (windowId, presses, signal) => {
+      await options.press?.(windowId, presses, signal);
+      const { keys, mouse } = presses;
       const pressed = keys.map(({ key, modifiers }) => [...modifiers, key].join("+"));
       const at = mouse ? ` at ${mouse.x},${mouse.y}` : "";
       byHand.push(`${windowId} ${pressed.join(" ")}${at}`);

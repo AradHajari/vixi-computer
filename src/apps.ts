@@ -30,8 +30,10 @@ export class Apps {
     const { front } = windows;
     const lines = apps.flatMap(({ name, pid, windows: own }) =>
       own.map(({ windowId, title }) => {
-        const users = front?.pid === pid && front?.windowId === windowId;
-        return `${windowId} ${name} ${JSON.stringify(title)}${users ? " (in front, the user's)" : ""}`;
+        const isUsers = front?.pid === pid && front?.windowId === windowId;
+        const isHidden = windows.known(windowId)?.isShown === false;
+        const note = isUsers ? " (in front, the user's)" : isHidden ? " (not on the screen)" : "";
+        return `${windowId} ${name} ${JSON.stringify(title)}${note}`;
       }),
     );
     const idle = apps.filter((app) => app.windows.length === 0).map(({ name }) => name);

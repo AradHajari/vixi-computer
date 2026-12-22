@@ -11,6 +11,7 @@ import {
   isIgnored,
   isStale,
   isUnanswered,
+  isTakenForHidden,
   isUntyped,
   menuItems,
   missOf,
@@ -158,24 +159,38 @@ function partsOf(
   });
 }
 
+/** How a step is sent: whether it is the last one, whether the window is in front, and whether Vixi has to type itself. */
+interface How {
+  readonly last: boolean;
+  readonly inForeground?: boolean;
+  readonly byHand?: boolean;
+}
+
 /** Follows the steps from window to window: a dialog on top of the window it belongs to, and back when it closes. */
 class Trail {
   /** The windows that have opened, in order. */
-  readonly opened: number[] = [];
+  readonly opened = new Set<number>();
   /** Window ids, the one the steps are in last. */
   private stack: number[];
   /** The window that pixels are of: the last one the agent named, as it has no picture of what opened since. */
   private pictured: number;
-  private readonly known: Set<number>;
+  /** The windows that were on the screen at the last look. */
+  private readonly shown = new Set<number>();
   private readonly desk: Desk;
 
   constructor(desk: Desk, start: AppWindow) {
     this.desk = desk;
     this.pictured = start.windowId;
-    const own = desk.windows.ofApp(start).map((w) => w.windowId);
     // Under a dialog is the app's main window.
-    this.stack = [...new Set([own[0] ?? start.windowId, start.windowId])];
-    this.known = new Set(own);
+    const main = desk.windows.ofApp(start)[0] ?? start;
+    this.stack = [...new Set([main.windowId, start.windowId])];
+    this.know(start);
+  }
+
+  /** The windows that have opened and are still there. */
+  get left(): AppWindow[] {
+    const windows = [...this.opened].flatMap((id) => this.desk.windows.known(id) ?? []);
+    return windows.filter(({ isShown }) => isShown);
   }
 
   /** The window a step goes to when it does not say. */
@@ -190,23 +205,42 @@ class Trail {
     const at = this.stack.indexOf(windowId);
     this.stack = at < 0 ? [windowId] : this.stack.slice(0, at + 1);
     const window = this.desk.windows.known(windowId);
-    if (at >= 0 || !window) return;
-    for (const other of this.desk.windows.ofApp(window)) this.known.add(other.windowId);
+    if (at < 0 && window) this.know(window);
+  }
+
+  /** An app's windows are not news. */
+  private know(window: AppWindow): void {
+    for (const { windowId, isShown } of this.desk.windows.ofApp(window)) {
+      if (isShown) this.shown.add(windowId);
+    }
   }
 
   /** Looks for windows that came and went. Returns whether the next step has another window now. */
   async update(): Promise<boolean> {
+    const { windows } = this.desk;
     const before = this.stack.at(-1);
     const app = this.top();
-    await this.desk.windows.list();
-    this.stack = this.stack.filter((id) => this.desk.windows.known(id));
-    for (const window of app ? this.desk.windows.ofApp(app) : []) {
-      if (this.known.has(window.windowId) || !isDialog(window)) continue;
-      this.known.add(window.windowId);
+    await windows.list();
+    // An app may keep a dialog it has closed off the screen, to show it again.
+    const closed = [...this.shown].filter((id) => !windows.known(id)?.isShown);
+    for (const id of closed) this.shown.delete(id);
+    // The user may also hide the window under them all, and the steps go on there.
+    this.stack = this.stack.filter(
+      (id, at) => windows.known(id) && (at === 0 || !closed.includes(id)),
+    );
+    for (const window of app ? windows.ofApp(app) : []) {
+      if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window)) continue;
+      if (!window.title && app && (await this.hasKeyboard(app))) continue;
+      this.shown.add(window.windowId);
       this.stack.push(window.windowId);
-      this.opened.push(window.windowId);
+      this.opened.add(window.windowId);
     }
     return this.stack.at(-1) !== before;
+  }
+
+  /** Whether the keyboard is still in a window: what has opened then is no dialog, but suggestions under a field. */
+  private async hasKeyboard({ pid, windowId }: AppWindow): Promise<boolean> {
+    return (await this.desk.focus({ pid, windowId })).password !== undefined;
   }
 
   async updateWithin(ms: number, signal: AbortSignal): Promise<boolean> {
@@ -282,15 +316,14 @@ export class StepRunner {
     let foreground = false;
     let moves = false;
     let field: Field | undefined;
-    const opened = () => trail.opened.flatMap((id) => windows.known(id) ?? []);
     const outcome = (failure?: StepsOutcome["failure"]): StepsOutcome => ({
       foreground,
       used: [...used.values()],
-      opened: opened(),
+      opened: trail.left,
       later: async () => {
         const before = new Set(trail.opened);
         await trail.update();
-        return opened().filter((window) => !before.has(window.windowId));
+        return trail.left.filter((window) => !before.has(window.windowId));
       },
       under: async () =>
         (await trail.updateWithin(CLOSE_MS, run.signal)) ? trail.top() : undefined,
@@ -337,6 +370,11 @@ export class StepRunner {
       const wanted = this.windowOf(run, step);
       if (wanted !== undefined) trail.goTo(wanted);
       await this.giveKeyboard(run, trail.top(step), step);
+      const clicked = await this.clicked(run, trail.top(step), step, field);
+      if (clicked) {
+        todo.splice(at + 1, 0, ...clicked.map((other) => ({ index, step: other })));
+        continue;
+      }
       if (await this.isKeptFromSheet(run, trail.top(step), step)) {
         return outcome({ code: "", message: KEPT, index });
       }
@@ -438,6 +476,28 @@ export class StepRunner {
     return goes === true && (await this.desk.focus(window)).password === undefined;
   }
 
+  /**
+   * Keys for a field of an app that does not say what has its keyboard: a click on the field, and then the keys. The driver
+   * would type nothing there, and take a shortcut for a menu command. Not so beside a password field, as nobody could tell
+   * which of the two gets the keys.
+   */
+  private async clicked(
+    run: Run,
+    window: AppWindow | undefined,
+    { tool, args }: Step,
+    field: Field | undefined,
+  ): Promise<Step[] | undefined> {
+    if (!window || !/^(type|press)$/.test(tool) || !named({ tool, args })) return undefined;
+    const memory = this.desk.memory(run);
+    const [node] = memory.find(window.windowId, args);
+    if (!node?.ref || node.cell || !TAKES_TEXT.test(node.role)) return undefined;
+    if (memory.hasPassword(window.windowId) || !(await this.isSilent(window))) return undefined;
+    const { ref: _ref, name: _name, role: _role, ...keys } = args;
+    const isThere = field?.windowId === window.windowId && field.ref === node.ref;
+    const click: Step = { tool: "click", args: { ref: node.ref } };
+    return [...(isThere ? [] : [click]), { tool, args: keys }];
+  }
+
   /** Another way to do what a step could not, where nothing has happened yet. */
   private instead(
     run: Run,
@@ -450,7 +510,14 @@ export class StepRunner {
     const memory = this.desk.memory(run);
     const [node] = memory.find(window.windowId, args);
     const isUnset = isIgnored(failure) || isAddressRefused(failure);
-    if (tool === "set_value" && node && TAKES_TEXT.test(node.role) && isUnset) {
+    const isField = node !== undefined && TAKES_TEXT.test(node.role);
+    if (tool === "type" && isField && isTakenForHidden(failure) && window.isShown) {
+      return [
+        { tool: "click", args: { ref: node.ref } },
+        { tool, args: { text: args.text } },
+      ];
+    }
+    if (tool === "set_value" && isField && isUnset) {
       const all = this.desk.platform === "darwin" ? "cmd+a" : "ctrl+a";
       const cell = rangeOf(args.value)?.first ?? args.value;
       const isNameBox = this.nameBox(run, window, cell) === node.ref;
@@ -587,25 +654,38 @@ export class StepRunner {
     run: Run,
     window: AppWindow,
     step: Step,
-    how: { last: boolean; inForeground?: boolean },
+    how: How,
     isRetry = false,
   ): Promise<Failure | undefined> {
     const { desk } = this;
-    const { inForeground } = how;
     if (await this.typesPassword(run, window, step)) {
       return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
     }
-    const byHand = await this.byHand(run, window, step);
+    const byHand = await this.byHand(run, window, step, how.byHand);
     if (byHand) {
       try {
         await orStopped(desk.drivers.during(byHand), run.signal);
       } catch (error) {
-        if (error instanceof PenError) return { code: "", message: error.message };
-        throw error;
+        if (!(error instanceof PenError)) throw error;
+        // The driver finds its way to more dialogs that belong to another process.
+        if (error.code !== "elsewhere") return { code: "", message: error.message };
+        return this.byDriver(run, window, step, how, isRetry);
       }
       if (how.last) await pause(SETTLE_MS, run.signal);
       return undefined;
     }
+    return this.byDriver(run, window, step, how, isRetry);
+  }
+
+  private async byDriver(
+    run: Run,
+    window: AppWindow,
+    step: Step,
+    how: How,
+    isRetry: boolean,
+  ): Promise<Failure | undefined> {
+    const { desk } = this;
+    const { inForeground } = how;
     if (step.tool === "menu") {
       const delivery_mode = inForeground ? "foreground" : "background";
       const args = { ...windowArgs(window), path: step.args.path, delivery_mode };
@@ -619,7 +699,11 @@ export class StepRunner {
     const [node] = desk.memory(run).find(window.windowId, step.args);
     const failure =
       failureOf(result) ?? (step.tool === "click" && node?.cell ? missOf(result) : undefined);
-    if (!failure || isRetry || !isStale(failure)) return failure;
+    if (!failure || isRetry) return failure;
+    if (step.tool === "type" && !named(step) && isTakenForHidden(failure) && window.isShown) {
+      return this.send(run, window, step, { ...how, byHand: true }, true);
+    }
+    if (!isStale(failure)) return failure;
     // The driver has read the window since. The refs outlast that, if what they mean is still there.
     await this.reader.refresh(run, window);
     return (
@@ -627,14 +711,21 @@ export class StepRunner {
     );
   }
 
+  /** Whether an app does not say what has its keyboard. The driver then cannot check what it types, and types nothing. */
+  private async isSilent(window: AppWindow): Promise<boolean> {
+    return this.desk.pen !== undefined && (await this.desk.focus(window)).password === undefined;
+  }
+
   /**
-   * How Vixi does a step itself, if it does. That is for windows whose app does not say what is in them: the driver refuses
-   * to type there, does not hold Shift the way such apps look for it, and takes a second for each key.
+   * How Vixi does a step itself, if it does. Keys, because the driver takes a third of a second for each and turns shortcuts
+   * into menu commands, which act on something else than the field with the keyboard. Typing, where the driver cannot check
+   * it. And everything with a place on the picture, where the app does not say what is in its window.
    */
   private async byHand(
     run: Run,
     window: AppWindow,
     step: Step,
+    mustType = false,
   ): Promise<(() => Promise<void>) | undefined> {
     const { desk } = this;
     const { pen } = desk;
@@ -650,7 +741,10 @@ export class StepRunner {
     if (tool === "hover") return at && click(at, 0);
     if (named(step)) return undefined;
     const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
-    if (!isBlank(outline)) return undefined;
+    if (!isBlank(outline)) {
+      if (at || window.layer !== 0) return undefined;
+      if (tool === "type" && !mustType && !(await this.isSilent(window))) return undefined;
+    }
     if (at) return click(at, tool === "double_click" ? 2 : 1, tool === "right_click");
     const [key = "", ...held] = keysOf(String(args.key)).reverse();
     const press: KeyPress[] =

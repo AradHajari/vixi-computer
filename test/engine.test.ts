@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Focus } from "../src/appClient.ts";
+import { PenError } from "../src/pen.ts";
 import { ELEMENTS, answer, png, result, screen, world } from "./helpers.ts";
 
 const click = (args: Record<string, unknown>) => ({ tool: "click", ...args });
@@ -35,9 +36,9 @@ describe("finding windows", () => {
     ];
     const { call } = world({ tools: { list_windows: () => answer({ windows }) } });
     expect(screen(await call("computer_observe", { app: "Notes" }))).toContain("window 11 ");
-    expect(screen(await call("computer_list")).match(/^\d+ Notes/gm)).toEqual([
-      "11 Notes",
-      "14 Notes",
+    expect(screen(await call("computer_list")).match(/^\d+ Notes.*/gm)).toEqual([
+      '11 Notes ""',
+      '14 Notes "Minimized" (not on the screen)',
     ]);
   });
 
@@ -112,6 +113,41 @@ describe("dialogs", () => {
     open = false;
     await call("computer_act", { app: "Notes", steps: [save, save, save] });
     expect(stepsIn(of("run_steps"))).toEqual([11, 11, 19, 11]);
+  });
+
+  it("goes back too where the app keeps a dialog it has closed, and into the same one again", async () => {
+    let open = false;
+    const { call, of } = world({
+      tools: {
+        list_windows: () => answer({ windows: [main, { ...dialog, is_on_screen: open }] }),
+        run_steps: () => ((open = !open), answer({ steps: [] })),
+      },
+    });
+    const save = click({ name: "Save" });
+    const outcome = await call("computer_act", { app: "Notes", steps: [save, save, save, save] });
+    expect(stepsIn(of("run_steps"))).toEqual([11, 19, 11, 19]);
+    expect(screen(outcome)).toContain("window 11 ");
+    expect(screen(outcome)).not.toContain("window 19 ");
+  });
+
+  it("takes an untitled window for a dialog if it gets the keyboard, not if it suggests something under a field", async () => {
+    for (const isDialog of [false, true]) {
+      let open = false;
+      const { call, of } = world({
+        engine: {
+          focus: async ({ windowId }) =>
+            open && isDialog === (windowId === 11) ? {} : { password: false },
+        },
+        tools: {
+          list_windows: () =>
+            answer({ windows: open ? [main, { ...dialog, layer: 0, title: "" }] : [main] }),
+          run_steps: () => ((open = true), answer({ steps: [] })),
+        },
+      });
+      const steps = [click({ name: "Save" }), { tool: "type", text: "milk" }];
+      expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+      expect(stepsIn(of("run_steps"))).toEqual([11, isDialog ? 19 : 11]);
+    }
   });
 
   it("takes a dialog for the answer of an app that is too busy with it to give one", async () => {
@@ -578,7 +614,7 @@ describe("typing", () => {
     const box = { ...cell("", 9), role: "AXComboBox", value: "B1:C1" };
     const elements = [...["A1", "B1", "C1", "D1"].map(cell), box];
     let focus: Focus = { password: false };
-    const { call, of } = world({
+    const { call, of, byHand } = world({
       engine: { focus: async () => focus },
       tools: { get_window_state: () => answer({ snapshot_id: "s7", elements }) },
     });
@@ -591,9 +627,10 @@ describe("typing", () => {
       ["set_value", "s7:9", "C1"],
       ["type_text", "x\ty\n"],
       ["set_value", "s7:9", "B1"],
-      ...Array(2).fill(["hotkey", ["shift", "right"]]),
-      ...Array(2).fill(["hotkey", ["shift", "down"]]),
     ]);
+    const [right, down] = byHand;
+    expect(right).toMatch(/^11 shift\+right shift\+right at/);
+    expect(down).toMatch(/^11 shift\+down shift\+down at/);
     // One that is not in sight is reached by its address.
     const calls = of("run_steps").length;
     await call("computer_act", { app: "Notes", steps: [type({ ref: "F300" })] });
@@ -620,7 +657,7 @@ describe("typing", () => {
     });
     const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
     const elements = [...["A1", "B1", "C1", "D1"].map(cell), box];
-    const { call, of } = world({
+    const { call, of, byHand } = world({
       tools: {
         get_window_state: () => answer({ snapshot_id: "s1", elements }),
         run_steps: ({ steps }) =>
@@ -640,7 +677,6 @@ describe("typing", () => {
     expect(sent(of("run_steps")).filter((step) => !isCell(step))).toEqual([
       ["type_text", "=B1\n"],
       ["type_text", "=B1"],
-      ["press_key", "escape"],
       ["type_text", "=B1"],
       ["type_text", "*2\n"],
       ["set_value", "s1:9", "A1:B1"],
@@ -650,6 +686,7 @@ describe("typing", () => {
       ["press_key", "s1:9", "return"],
       ["type_text", "x"],
     ]);
+    expect(byHand).toEqual(["11 escape at 25,20"]);
   });
 
   it("shows a sheet that does not take a click on a cell in the background, and only then types", async () => {
@@ -718,12 +755,58 @@ describe("typing", () => {
       "11 left 0 at 5,10",
     ]);
     expect(of("run_steps")).toEqual([]);
-    // The driver does the rest, except for a hover, which it does not have.
+    // The driver does the rest, except for a hover, which it does not have, and keys, for which it takes long.
     elements = ELEMENTS;
     await call("computer_observe", { app: "Notes", screenshot: true });
     await call("computer_act", { app: "Notes", steps: [steps[0], steps.at(-1), press("tab")] });
-    expect(sent(of("run_steps")).map(([tool]) => tool)).toEqual(["click", "press_key"]);
-    expect(byHand).toHaveLength(8);
+    expect(sent(of("run_steps")).map(([tool]) => tool)).toEqual(["click"]);
+    expect(byHand.slice(7).map((step) => step.replace(/ at .*/, ""))).toEqual([
+      "11 left 0",
+      "11 tab",
+    ]);
+  });
+
+  it("types by itself what the driver does not, for want of knowing where it would go", async () => {
+    const reasons = {
+      "delivered 0 of 4": { focus: {}, elements: ELEMENTS.slice(0, 2) },
+      // Safari lists its window more than once while it shows a hint.
+      "refused (minimized_or_hidden_window)": { focus: { password: false }, elements: ELEMENTS },
+    };
+    for (const [reason, { focus, elements }] of Object.entries(reasons)) {
+      const { call, of, byHand } = world({
+        engine: { focus: async () => focus },
+        tools: {
+          get_window_state: () => answer({ snapshot_id: "s1", elements }),
+          run_steps: ({ steps }) =>
+            (steps as Array<{ tool: string }>)[0]!.tool === "type_text"
+              ? answer({}, reason, { isError: true })
+              : answer({ steps: [] }),
+        },
+      });
+      await call("computer_observe", { app: "Notes" });
+      const steps = [type({ ref: "e2", text: "blue" }), type({ text: " sky" })];
+      expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+      expect(byHand).toEqual(["11 b l u e at 300,20", "11   s k y at 300,20"]);
+      expect(sent(of("run_steps"))).toContainEqual(["click", "s1:2"]);
+      if ("password" in focus) continue;
+      // One click is enough: another one would lose what cmd+a selected.
+      const all = { tool: "press", ref: "e2", key: "cmd+a" };
+      const before = of("run_steps").length;
+      await call("computer_act", { app: "Notes", steps: [all, type({ ref: "e2", text: "x" })] });
+      expect(sent(of("run_steps").slice(before))).toEqual([["click", "s1:2"]]);
+      expect(byHand.slice(2)).toEqual(["11 cmd+a at 300,20", "11 x at 300,20"]);
+    }
+  });
+
+  it("leaves a key to the driver where nobody can tell which process has the keyboard", async () => {
+    const { call, of } = world({
+      press: async () => {
+        throw new PenError("elsewhere", "the keyboard is in another process");
+      },
+    });
+    const steps = [{ tool: "press", key: "escape" }];
+    expect((await call("computer_act", { app: "Notes", steps })).status).toBe("ok");
+    expect(sent(of("run_steps"))).toEqual([["press_key", "escape"]]);
   });
 
   it("clicks no pixel of a window that the step before has resized", async () => {
@@ -815,7 +898,9 @@ describe("typing", () => {
 
   it("goes to the field that was clicked, also where the app left the keyboard elsewhere", async () => {
     let at = { x: 300, y: 20 };
-    const { call, of } = world({ engine: { focus: async () => ({ password: false, at }) } });
+    const { call, of, byHand } = world({
+      engine: { focus: async () => ({ password: false, at }) },
+    });
     await call("computer_observe", { app: "Notes" });
     const all = { tool: "press", key: "cmd+a" };
     const steps = [
@@ -831,8 +916,11 @@ describe("typing", () => {
     at = { x: 50, y: 300 };
     await act();
     const [there, elsewhere] = [of("run_steps").slice(0, after), of("run_steps").slice(after)];
-    expect(sent(there).map(([tool]) => tool)).toEqual(sent(elsewhere).map(([tool]) => tool));
+    expect(sent(there).map(([tool]) => tool)).toEqual(["click", "type_text", "type_text"]);
+    expect(byHand).toEqual(["11 cmd+a at 300,20", "11 tab at 300,20"]);
     expect(sent(there).filter((step) => /:2$/.test(String(step[1])))).toHaveLength(1);
+    const kinds = ["click", "hotkey", "type_text", "press_key", "type_text"];
+    expect(sent(elsewhere).map(([tool]) => tool)).toEqual(kinds);
     expect(sent(elsewhere).filter((step) => /:2$/.test(String(step[1])))).toHaveLength(4);
   });
 

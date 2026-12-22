@@ -22,6 +22,8 @@ export interface AppWindow extends Target {
   readonly title: string;
   /** Menus, tooltips and floating palettes sit above normal windows, which are on layer 0. */
   readonly layer: number;
+  /** Not so while it is minimized or its app hidden. Apps also keep windows they have closed, such as a sheet. */
+  readonly isShown: boolean;
   readonly bounds?: Rect;
 }
 
@@ -152,6 +154,7 @@ export class WindowDirectory {
         windowId: w.window_id,
         title,
         layer: w.layer ?? 0,
+        isShown: w.is_on_screen !== false,
         ...(bounds ? { bounds } : {}),
       });
     }

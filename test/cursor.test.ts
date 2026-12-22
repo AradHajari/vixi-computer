@@ -53,7 +53,7 @@ describe("the cursor and the action are one motion", () => {
     const { call, cursors } = world();
     await call("computer_observe", { app: "Notes", screenshot: true });
     cursors.length = 0;
-    await call("computer_act", {
+    void call("computer_act", {
       app: "Notes",
       steps: [
         click({ ref: "e1" }),
@@ -63,6 +63,7 @@ describe("the cursor and the action are one motion", () => {
         { tool: "press", key: "escape" },
       ],
     });
+    await settle();
     expect(cursors).toEqual([
       { windowId: 11, action: "click", label: "Clicking Save", at: { x: 30, y: 20 } },
       { windowId: 11, action: "click", label: "Clicking", at: { x: 250, y: 50 } },
