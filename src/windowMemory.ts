@@ -7,6 +7,7 @@ import {
   contains,
   everyNode,
   isBlank,
+  isReadOnly,
   outlineOf,
   pairsOf,
   plainRole,
@@ -121,7 +122,10 @@ export class WindowMemory {
     );
     const exact = wanted ? fits.filter((node) => node.label.toLowerCase() === wanted) : [];
     // "B" is no short name for every cell of column B.
-    return exact.length > 0 ? exact : fits.filter((node) => !node.cell);
+    const all = exact.length > 0 ? exact : fits.filter((node) => !node.cell);
+    // The text beside a field has the same name, and is not what anybody means.
+    const usable = all.filter((node) => !isReadOnly(node));
+    return usable.length > 0 ? usable : all;
   }
 
   /** Where a spreadsheet says which cell is selected, and takes the address of another one. */

@@ -105,6 +105,15 @@ describe("the outline", () => {
     expect(lines([box, ...choices])).toEqual(['combobox e1 "Blend" (one of "Normal", "Burn")']);
   });
 
+  it("shows the menu that a pop-up has open, though it has the same name", () => {
+    const popup = usable("AXPopUpButton", "Format", { value: "PNG" });
+    const menu = usable("AXMenu", "Format", { parent_index: popup.element_index });
+    const items = ["JPEG", "PNG"].map((label) =>
+      usable("AXMenuItem", label, { parent_index: menu.element_index }),
+    );
+    expect(lines([popup, menu, ...items]).join("\n")).toContain('menuitem e3 "JPEG", e4 "PNG"');
+  });
+
   it("gives the cells of two tables in one window refs of their own", () => {
     const table = (name: string) => {
       const holder = usable("AXTable", name);

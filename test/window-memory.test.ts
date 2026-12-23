@@ -33,6 +33,13 @@ describe("window memory", () => {
     expect(at({ ref: "e9" })).toBeUndefined();
   });
 
+  it("takes a name for that of a field, not of the text beside it", () => {
+    const memory = new WindowMemory();
+    const text = { role: "AXStaticText", label: "Name", frame: { x: 200, y: 60, w: 40, h: 20 } };
+    memory.record(first, read("s1", [text, element(1, "Name", 300, "AXTextField")]));
+    expect(memory.find(1, { name: "Name" }).map(({ role }) => role)).toEqual(["textfield"]);
+  });
+
   it("keeps a ref for as long as the thing is there, and never gives it to another", () => {
     const memory = new WindowMemory();
     const token = (ref: string) => {

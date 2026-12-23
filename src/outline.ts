@@ -32,6 +32,8 @@ export interface Node extends Named {
   /** In the window's own points. Not everything has a place. */
   readonly frame?: Rect;
   readonly cell?: boolean;
+  /** It is in a web page. */
+  readonly web?: boolean;
   readonly children: ReadonlyArray<Node>;
 }
 
@@ -120,6 +122,7 @@ function nodeOf(raw: RawElement, origin: Rect | undefined, children: Node[]): No
     ...(!shown || (code && code.test(shown)) ? {} : { value: shown }),
     notes,
     password,
+    ...(raw.in_web_content === true ? { web: true } : {}),
     ...(box && origin ? { frame: { ...box, x: box.x - origin.x, y: box.y - origin.y } } : {}),
     children,
   };
@@ -132,6 +135,7 @@ function precedes(a: Rect | undefined, b: Rect | undefined): boolean {
   return middle < b.y || (middle <= b.y + b.height && a.x < b.x);
 }
 
+export const isReadOnly = ({ role }: Node) => READABLE.test(role);
 const isLeaf = (node: Node) => node.children.length === 0;
 const says = ({ label, value }: Node) =>
   [label, value === label ? "" : value].filter(Boolean).join(" ");
@@ -184,8 +188,9 @@ function worth(node: Node): Node[] {
       return [{ ...node, label: label.slice(0, 400), notes, children: [] }];
     }
   }
-  // The text field inside a combo box is the combo box.
-  const own = (child: Node) => child.row !== undefined && says(child) !== says({ ...node, label });
+  // The text field inside a combo box is the combo box. An open menu is not, though it may have the same name.
+  const own = (child: Node) =>
+    child.row !== undefined && (says(child) !== says({ ...node, label }) || !isLeaf(child));
   const field = children.find((child) => /^text(field|area)$/.test(child.role) && !own(child))?.row;
   return [
     {
