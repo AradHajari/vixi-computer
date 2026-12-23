@@ -188,7 +188,19 @@ export class WindowDirectory {
   async resolve({ window_ids, ...args }: Args): Promise<Target[]> {
     const apps = await this.list();
     const ids = Array.isArray(window_ids) ? [...new Set(window_ids as number[])] : undefined;
-    return (ids?.map((window_id) => ({ window_id })) ?? [args]).map((one) => this.match(apps, one));
+    const app = await this.idOf(apps, args.app);
+    const wanted = ids?.map((window_id): Args => ({ window_id })) ?? [{ ...args, app }];
+    return wanted.map((one) => this.match(apps, one));
+  }
+
+  /** An app may be called something else on this Mac than everywhere else: Preview is Aperçu on a French one. */
+  private async idOf(apps: ReadonlyArray<ComputerApp>, app: unknown): Promise<unknown> {
+    if (typeof app !== "string" || isBlockedApp({ appId: plainName(app) })) return app;
+    const name = plainName(app).toLowerCase();
+    if (apps.some((one) => [one.appId, one.name].some((own) => own.toLowerCase() === name)))
+      return app;
+    const known = await this.installed(app).catch(() => undefined);
+    return apps.some((one) => one.appId === known?.appId) ? known?.appId : app;
   }
 
   private match(apps: ReadonlyArray<ComputerApp>, args: Args): Target {

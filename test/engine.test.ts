@@ -340,6 +340,22 @@ describe("dialogs", () => {
     });
   });
 
+  it("finds an app by another of its names, as Preview for what is Aperçu on a French Mac", async () => {
+    const apps = [
+      { name: "Aperçu", bundle_id: "com.apple.Preview", pid: 600, aliases: ["Preview"] },
+    ];
+    const windows = [{ window_id: 61, pid: 600, title: "Facture" }];
+    const { call } = world({
+      tools: {
+        list_apps: () => answer({ apps }),
+        list_windows: () => answer({ windows }),
+      },
+    });
+    for (const app of ["Aperçu", "Preview", "com.apple.Preview"])
+      expect(screen(await call("computer_observe", { app }))).toContain("window 61 ");
+    expect((await call("computer_observe", { app: "Previews" })).status).not.toBe("ok");
+  });
+
   it("acts in the window a ref is from when the agent names only the app, and in several at once", async () => {
     const { call, of } = world({
       tools: { list_windows: () => answer({ windows: [main, dialog] }) },
