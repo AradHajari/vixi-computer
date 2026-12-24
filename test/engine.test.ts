@@ -1532,6 +1532,14 @@ describe("what an agent is not let into", () => {
         expect(await call("computer_observe", { app })).toMatchObject({ status: "blocked" });
       expect(await call("computer_observe", { window_id: 11 })).not.toMatchObject({ status: "ok" });
       expect(screen(await call("computer_list"))).not.toContain("Notes");
+      // Nor is it in a picture of everything.
+      const { consent, call: again } = world();
+      const asked = await again("computer_observe", { full_screen: true });
+      if (asked.status !== "consent_required") throw new Error("the full screen needs a yes");
+      consent.respond(asked.requestId, "once");
+      expect(await again("computer_observe", { full_screen: true })).toMatchObject({
+        status: "blocked",
+      });
     } finally {
       blockApps([]);
     }

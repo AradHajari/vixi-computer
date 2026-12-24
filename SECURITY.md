@@ -19,7 +19,7 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   host app. They are missing from `computer_list`, and every tool refuses them. An app is judged by the id the system gives it,
   not by what the agent calls it.
 - **Apps you block yourself.** `~/.vixi-computer/blocked.json` lists them by id, with their names:
-  `{ "com.apple.TextEdit": ["TextEdit"] }`. They are treated like those above from the next call on.
+  `{ "com.apple.TextEdit": ["TextEdit"] }`. They are treated like those above from the next call on, and no full-screen picture is taken while one is on the screen.
 - **Private files** ([`src/private.ts`](src/private.ts)). A window with one open is not read, used or shown: `.env` files, keys,
   keychains, exported passwords, recovery codes, and the settings of tools that have credentials in them. Vixi goes by the
   window's title, its document, the tab in front and the address of a page. No full-screen picture is taken while one is on

@@ -28,7 +28,7 @@ import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./p
 import { PenError, type Click, type KeyPress } from "./pen.ts";
 import { orStopped, pause } from "./presence.ts";
 import { Refused } from "./protocol.ts";
-import { WindowGone, isUnread, type Reader } from "./reader.ts";
+import { WindowGone, isGone, isUnread, type Reader } from "./reader.ts";
 import { isWithinReach, keysOf, rangeOf, type Step } from "./tools.ts";
 import { isDialog, type AppWindow } from "./windows.ts";
 
@@ -1067,6 +1067,7 @@ export class StepRunner {
       tree_format: "elements",
       max_elements: 2000,
     });
+    if (isGone(look)) throw new WindowGone(window);
     if (look.isError) throw new Refused(fail("driver_error", look.text));
     if (isUnread(look)) {
       throw new Refused(fail("driver_error", "the window cannot be read now: observe it first"));

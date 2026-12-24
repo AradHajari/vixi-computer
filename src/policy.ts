@@ -103,6 +103,10 @@ export function blockApps(names: Iterable<string>): void {
 const ids = (app: AppIdentity) =>
   [app.appId, app.name ?? ""].map((v) => plainName(v).toLowerCase()).filter(Boolean);
 
+/** Vixi and the app it works for are blocked too, and mostly on the screen: this is for what the user does not want seen. */
+export const isBlockedByUser = (app: AppIdentity): boolean =>
+  ids(app).some((id) => blockedByUser.has(id));
+
 export function isBlockedApp(app: AppIdentity): boolean {
   return ids(app).some(
     (id) =>

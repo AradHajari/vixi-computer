@@ -59,6 +59,9 @@ const whyUnread = ({ data }: DriverResult) => String(data.degraded_reason);
 export const isUnread = (result: DriverResult) =>
   result.data.degraded === true && whyUnread(result).includes("ax_window_unresolved");
 
+export const isGone = ({ text }: DriverResult) =>
+  /is not a live window|window_id_not_found/.test(text);
+
 /** The window closed before it could be read. */
 export class WindowGone extends Refused {
   constructor({ windowId }: AppWindow) {
@@ -195,7 +198,7 @@ export class Reader {
         refusePrivate(window, privateIn(window, state.data));
         return { ...state, generation };
       }
-      if (/is not a live window|window_id_not_found/.test(state.text)) throw new WindowGone(window);
+      if (isGone(state)) throw new WindowGone(window);
       throw new Refused(fail("driver_error", state.text));
     };
     const first = await ask();

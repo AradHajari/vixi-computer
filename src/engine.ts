@@ -20,7 +20,7 @@ import { busyWindow } from "./driver/results.ts";
 import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
-import { isBlockedApp, isProtectedApp } from "./policy.ts";
+import { isBlockedApp, isBlockedByUser, isProtectedApp } from "./policy.ts";
 import { pause } from "./presence.ts";
 import { privateInTitle } from "./private.ts";
 import {
@@ -37,7 +37,7 @@ import { PASSWORD_FIELD, StepRunner, type StepsOutcome } from "./steps.ts";
 import { StreamHub, type CapturedFrame } from "./stream.ts";
 import { stepsOf, validateToolArgs } from "./tools.ts";
 import { imageSize } from "./windowMemory.ts";
-import type { AppWindow } from "./windows.ts";
+import { blocked, type AppWindow } from "./windows.ts";
 
 const HEALTH_OK_TTL_MS = 60_000;
 /** How long a step without a visible effect gets to have one after all. */
@@ -199,8 +199,10 @@ export class ComputerEngine {
     const desktop = { appId: "desktop", name: "desktop" };
     desk.requireConsent(run, desktop, "full_screen", "full_screen");
     await desk.windows.list();
-    for (const window of desk.windows.shown())
+    for (const window of desk.windows.shown()) {
       refusePrivate(window, privateInTitle(window, window.title));
+      if (isBlockedByUser(window)) throw new Refused(blocked(window.name));
+    }
     // Always a PNG: the driver refuses to be told a format here.
     const { isError, text, image } = await desk.drive(run, "get_desktop_state", {
       max_image_dimension: args.high_res === true ? 0 : 1280,
