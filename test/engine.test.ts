@@ -1491,6 +1491,24 @@ describe("what an agent is not let into", () => {
     ]).toEqual([]);
   });
 
+  it("asks for a picture of the full screen with nothing that the driver refuses", async () => {
+    const image = { mime: "image/png", data: png(1280, 800) };
+    const { consent, call, of } = world({
+      tools: { get_desktop_state: () => answer({}, "", { image }) },
+    });
+    const args = { full_screen: true };
+    const asked = await call("computer_observe", args);
+    if (asked.status !== "consent_required") throw new Error("the full screen needs a yes");
+    consent.respond(asked.requestId, "once");
+    expect(await call("computer_observe", args)).toMatchObject({
+      status: "ok",
+      result: { screenshots: [image] },
+    });
+    const [sent] = of("get_desktop_state");
+    const known = ["max_image_dimension", "screenshot_out_file", "session"];
+    expect(Object.keys(sent!).filter((name) => !known.includes(name))).toEqual([]);
+  });
+
   it("gives nothing of a private file away that only the window's inside tells of", async () => {
     const tab = { element_index: 1, role: "AXRadioButton", label: ".env", value: "1" };
     const text = { element_index: 2, role: "AXTextArea", value: "TOKEN=made-up" };

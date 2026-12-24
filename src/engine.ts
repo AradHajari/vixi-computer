@@ -201,10 +201,9 @@ export class ComputerEngine {
     await desk.windows.list();
     for (const window of desk.windows.shown())
       refusePrivate(window, privateInTitle(window, window.title));
-    const size = args.high_res === true ? 0 : 1280;
+    // Always a PNG: the driver refuses to be told a format here.
     const { isError, text, image } = await desk.drive(run, "get_desktop_state", {
-      screenshot_format: args.high_res === true ? "png" : "jpeg",
-      max_image_dimension: size,
+      max_image_dimension: args.high_res === true ? 0 : 1280,
     });
     if (isError) return fail("driver_error", text);
     desk.consent.audit({ type: "observe", threadId: run.caller.threadId, appId: "desktop" });
