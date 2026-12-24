@@ -97,7 +97,7 @@ final class Cursor {
       }
       lasts = dragHold + leg
     }
-    after(total + lasts + (Brand.reducedMotion ? 0 : backDelay)) { [self] in returnToRest() }
+    after(total + lasts + backDelay) { [self] in returnToRest() }
     return total
   }
 
