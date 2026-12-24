@@ -60,7 +60,14 @@ enum KeyWindow {
       wait { isActive && focused == window }
     }
     let before = focused
-    if before == window, isActive, !again { return false }
+    let wasActive = isActive
+    if before == window, wasActive, !again { return false }
+    // To be told that it is not active lets its open panels take the keyboard back later, and they come up with that.
+    if wasActive, !again {
+      SkyLight.moveKeys(to: window)
+      wait { focused == window }
+      if focused == window { return true }
+    }
     activate(window)
     // While text is suggested as one types, the focused window is one of another process.
     if let before, focused != window, SkyLight.owner(of: before) == pid { activate(before) }
@@ -82,7 +89,9 @@ enum KeyWindow {
 
   /// Puts an app in front, with one window of it and no other, as when the user clicks on that window.
   static func bringForward(_ pid: pid_t, _ window: CGWindowID?) {
-    guard let window = window ?? SkyLight.topWindow(of: pid) else { return }
+    // What was on top may have been a bubble with a suggestion, gone since.
+    let wanted = window.flatMap { SkyLight.owner(of: $0) == nil ? nil : $0 }
+    guard let window = wanted ?? SkyLight.topWindow(of: pid) else { return }
     let wasInFront = users?.pid == pid
     SkyLight.bringForward(window: window)
     // The driver makes an app active without its window noticing, which then goes on looking as if it were not.

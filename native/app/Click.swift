@@ -9,6 +9,8 @@ struct Click: Decodable {
   let isRight: Bool
   let modifiers: [String]
 
+  private static let press = 0.03
+
   func send(to window: UInt32) throws {
     let target = try Target.find(window)
     guard at.count == 2, (0...3).contains(count) else {
@@ -17,6 +19,11 @@ struct Click: Decodable {
     let point = CGPoint(x: at[0], y: at[1])
     guard CGRect(origin: .zero, size: target.frame.size).contains(point) else {
       throw PenError(code: "invalid", message: "the point lies outside the window")
+    }
+    let order = Order(of: target)
+    defer {
+      target.waitForApp()
+      order.restore()
     }
     target.activate()
     if count > 0 { target.prime(at: point) }
@@ -34,7 +41,7 @@ struct Click: Decodable {
           isRight ? (.rightMouseDown, .rightMouseUp) : (.leftMouseDown, .leftMouseUp)
         let button: CGMouseButton = isRight ? .right : .left
         target.mouse(down, at: point, phase: 3, clicks: click, button: button, flags: flags)
-        Thread.sleep(forTimeInterval: 0.03)
+        order.keep(for: Self.press)
         target.mouse(up, at: point, phase: 3, clicks: click, button: button, flags: flags)
         // An app has to have dealt with the first click when the second one comes.
         Thread.sleep(forTimeInterval: click < count ? 0.1 : 0.03)

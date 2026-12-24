@@ -144,6 +144,13 @@ enum SkyLight {
     }
   }
 
+  /// Makes another window the key one of an app that takes itself for active. A click that is nowhere does so only after the
+  /// word that a click is to make the app active, which changes nothing else.
+  static func moveKeys(to window: CGWindowID) {
+    send(0x0D, to: window) { $0[0x8A] = 9 }
+    makeKey(window: window)
+  }
+
   private static func send(_ type: UInt8, to window: CGWindowID, _ fill: (inout [UInt8]) -> Void) {
     guard let postRecord, let process = process(of: window) else { return }
     var record = [UInt8](repeating: 0, count: 0xF8)

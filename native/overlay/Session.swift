@@ -6,6 +6,7 @@ import AppKit
 struct WindowInfo {
   let id: UInt32
   let frame: NSRect
+  /// Where anybody can see it. macOS says so of a transparent window too, and a border around that would be on the one behind.
   let onScreen: Bool
   let layer: Int
   let pid: Int32
@@ -27,7 +28,8 @@ struct WindowInfo {
     // Quartz measures down from the top of the primary display, AppKit up from its bottom.
     let top = NSScreen.screens.first?.frame.height ?? 0
     frame = NSRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
-    onScreen = info[kCGWindowIsOnscreen as String] as? Bool ?? false
+    let alpha = info[kCGWindowAlpha as String] as? Double ?? 1
+    onScreen = info[kCGWindowIsOnscreen as String] as? Bool == true && alpha > 0.05
     layer = info[kCGWindowLayer as String] as? Int ?? 0
     pid = info[kCGWindowOwnerPID as String] as? Int32 ?? 0
   }
@@ -46,6 +48,8 @@ final class Session {
   private var frame = NSRect.zero
   private var onScreen = false
   private var appearedAt = 0.0
+  /// Smaller ones are popups at what the person types or points at. The bar would lie over the window behind.
+  private static let smallest = CGSize(width: 160, height: 80)
 
   init(id: UInt32, app: String, strings: Strings) {
     self.id = id
@@ -107,8 +111,10 @@ final class Session {
 
   /// Follows the window. Returns true when it moved or changed size.
   func follow(_ info: WindowInfo) -> Bool {
+    let isBigEnough =
+      info.frame.width >= Self.smallest.width && info.frame.height >= Self.smallest.height
     let moved = info.frame != frame
-    let appeared = info.onScreen && !onScreen
+    let appeared = info.onScreen && isBigEnough && !onScreen
     if moved {
       let resized = info.frame.size != frame.size
       frame = info.frame
@@ -125,7 +131,7 @@ final class Session {
       banner.place(in: frame)
     }
     if appeared { appearedAt = CACurrentMediaTime() }
-    if info.onScreen {
+    if info.onScreen, isBigEnough {
       // Reading the whole window order costs more than reading one frame: not while the window is being dragged.
       if appeared || !moved { stack(above: info) }
       onScreen = true

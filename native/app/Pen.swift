@@ -27,9 +27,12 @@ final class Pen {
   private static let speed = 1200.0
   /// Before the first move and after the last one, for apps that look at the button once per frame.
   private static let rest = 0.016
+  /// Freeform takes a press for a click at first, and draws from where the pen is about 0.14 s later.
+  private static let restInFreeform = 0.17
   private let job: PenJob
   private let stopped: () -> Bool
   private let moved: (CGPoint) -> Void
+  private var isInFreeform = false
 
   init(_ job: PenJob, stopped: @escaping () -> Bool, moved: @escaping (CGPoint) -> Void) {
     self.job = job
@@ -39,6 +42,13 @@ final class Pen {
 
   func draw() throws {
     var target = try find()
+    let app = NSRunningApplication(processIdentifier: target.pid)
+    isInFreeform = app?.bundleIdentifier == "com.apple.freeform"
+    let order = Order(of: target)
+    defer {
+      target.waitForApp()
+      order.restore()
+    }
     target.activate()
     target.prime(at: job.strokes[0][0])
     for stroke in job.strokes {
@@ -51,7 +61,6 @@ final class Pen {
   private func draw(_ stroke: [CGPoint], in target: Target) throws {
     guard let first = stroke.first else { return }
     target.mouse(.mouseMoved, at: first, phase: 2, clicks: 0)
-    moved(first)
     var at = first
     target.mouse(.leftMouseDown, at: first, phase: 3)
     // Whatever happens, the pen comes up: a button left down would turn the app's next move into a drag.
@@ -59,7 +68,8 @@ final class Pen {
       target.mouse(.leftMouseUp, at: at, phase: 3)
       Thread.sleep(forTimeInterval: Self.rest)
     }
-    Thread.sleep(forTimeInterval: Self.rest)
+    Thread.sleep(forTimeInterval: isInFreeform ? Self.restInFreeform : Self.rest)
+    moved(first)
 
     let start = CACurrentMediaTime()
     let length = zip(stroke, stroke.dropFirst()).reduce(0) {
