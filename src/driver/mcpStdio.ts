@@ -122,6 +122,7 @@ export class McpStdioDriver implements Driver {
   private buffer = "";
   private closed = false;
   private tail: Promise<unknown> = Promise.resolve();
+  private closing: () => void = () => undefined;
 
   static async start(options: {
     readonly command: string;
@@ -157,6 +158,11 @@ export class McpStdioDriver implements Driver {
 
   get alive(): boolean {
     return !this.closed;
+  }
+
+  onClose(listener: () => void): void {
+    this.closing = listener;
+    if (this.closed) listener();
   }
 
   private attach(child: ChildLike): void {
@@ -201,7 +207,10 @@ export class McpStdioDriver implements Driver {
   }
 
   private failAll(): void {
-    this.closed = true;
+    if (!this.closed) {
+      this.closed = true;
+      this.closing();
+    }
     for (const entry of this.pending.values()) {
       entry.reject(new DriverTransportError("transport_closed", "the driver connection closed"));
     }

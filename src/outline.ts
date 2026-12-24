@@ -68,12 +68,16 @@ export const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-
 
 /** Only there to hold other things. Without a name they are left out, and what they hold takes their place. */
 const HOLDERS =
-  /^(window|group|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
+  /^(window|sheet|dialog|drawer|popover|group|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
 /** What can be pressed. */
 const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|button)$/;
 /** What holds a choice of texts, whether it is open or not. */
 const CHOICE = /^(combobox|popupbutton)$/;
 const CHOICES = 20;
+/** What a form has a caption for. */
+const FIELD = /^(text(field|area)|searchfield|combobox|popupbutton|slider|incrementor|datefield)$/;
+/** How far from its field a caption is at most. */
+const CAPTION_GAP = 24;
 const FURNITURE = /^(scrollbar|valueindicator|splitter|growarea|ruler|rulermarker|matte)$/;
 /** What is worth reading without being of any use to a mouse. */
 const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
@@ -152,6 +156,26 @@ function rowOf(node: Node, children: ReadonlyArray<Node>): Node[] {
   return [{ ...node, label, children: [] }];
 }
 
+/** The text left of a field names it, as in most dialogs, and then needs no line of its own. */
+function withCaptions(nodes: Node[]): Node[] {
+  const captions = nodes.filter((node) => node.role === "text" && /[:：]$/.test(says(node)));
+  if (captions.length === 0) return nodes;
+  const captionOf = ({ frame }: Node) =>
+    captions.find((caption) => {
+      if (!frame || !caption.frame) return false;
+      const { x, y, width, height } = caption.frame;
+      const gap = frame.x - x - width;
+      const middle = y + height / 2;
+      return Math.abs(gap) <= CAPTION_GAP && middle > frame.y && middle < frame.y + frame.height;
+    });
+  const named = nodes.map((node) => {
+    const caption = FIELD.test(node.role) && !node.label && captionOf(node);
+    return caption ? { ...node, label: says(caption) } : node;
+  });
+  const names = new Set(named.flatMap(({ role, label }) => (FIELD.test(role) ? label : [])));
+  return named.filter((node) => !captions.includes(node) || !names.has(says(node)));
+}
+
 /** What is worth a line of a node and of everything in it. */
 function worth(node: Node): Node[] {
   if (FURNITURE.test(node.role)) return [];
@@ -163,6 +187,7 @@ function worth(node: Node): Node[] {
   }
   if (node.role === "row") return rowOf(node, children);
   if (HOLDERS.test(node.role)) {
+    children = withCaptions(children);
     // One that cannot be used is known only by what it holds, and that is listed beside it. The developer's name for it is
     // no name, but for a cell.
     const isNamed = node.label && (node.label !== node.id || node.value || isAddress(node.label));

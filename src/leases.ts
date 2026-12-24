@@ -147,9 +147,8 @@ export class ForegroundGate {
     this.tail = new Promise((resolve) => (free = resolve));
     await before;
     try {
-      const front = await this.usersFront(signal);
       // Where the front stays, the user goes on typing in the new window.
-      const hold = await this.hooks.letForward(!stays);
+      const { front, hold } = await this.inPause(signal, !stays);
       const pids = new Set(apps);
       const end = async ({ keepsFront } = { keepsFront: false }) => {
         try {
@@ -180,16 +179,19 @@ export class ForegroundGate {
     return (await this.idleMs()) < this.idleRequiredMs / 3;
   }
 
-  /** The window the user is in, once they pause. */
-  private async usersFront(signal: AbortSignal): Promise<Front | undefined> {
+  /** The window the user is in, and leave to have the front, once they pause. */
+  private async inPause(signal: AbortSignal, holdsKeys: boolean) {
     let left = this.maxWaitMs;
     for (;;) {
       signal.throwIfAborted();
       const idle = await this.idleMs();
       if (idle >= this.idleRequiredMs) {
         const front = await this.hooks.frontmost();
-        // Asking took a moment: the user may have come back in it.
-        if (!(await this.isWanted())) return front;
+        const hold = await this.hooks.letForward(holdsKeys);
+        // The user may have come back before their keys were held back. One that is on its way still would get into the middle
+        // of what the agent types, if that is in the same app.
+        if (!(await this.isWanted())) return { front, hold };
+        await hold?.end();
         continue;
       }
       if (left <= 0) throw new UserActiveError();

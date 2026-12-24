@@ -28,6 +28,31 @@ const lines = (elements: Raw[], observations?: Raw[], more?: Raw) =>
   write(outline(elements, observations, more), plain).split("\n");
 
 describe("the outline", () => {
+  it("says what a sheet asks, and calls a field by the caption left of it", () => {
+    const sheet = usable("AXSheet", "save");
+    const inSheet = (x: number, y: number) => ({
+      parent_index: sheet.element_index,
+      frame: at(x, y),
+    });
+    expect(
+      lines([
+        sheet,
+        saying("Do you want to keep it?", inSheet(10, 10)),
+        saying("Format:", inSheet(10, 40)),
+        usable("AXPopUpButton", "", { ...inSheet(54, 42), value: "PNG" }),
+        saying("File Size:", inSheet(10, 70)),
+        saying("66 KB", inSheet(54, 70)),
+        usable("AXPopUpButton", "", { ...inSheet(154, 70), value: "None" }),
+      ]),
+    ).toEqual([
+      'sheet e1 "save"',
+      '  text "Do you want to keep it?"',
+      '  popupbutton e2 "Format:" = "PNG"',
+      '  text "File Size:", "66 KB"',
+      '  popupbutton e3 = "None"',
+    ]);
+  });
+
   it("has a line for things of one kind next to each other, and leaves out what only holds them", () => {
     const group = usable("AXGroup", "");
     const inGroup = { parent_index: group.element_index };

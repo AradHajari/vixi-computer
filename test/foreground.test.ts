@@ -243,6 +243,35 @@ describe("an app that an agent works in", () => {
     expect(happened()).toEqual(["let forward", "keep behind"]);
   });
 
+  it("waits for the next pause if a key came just before the user's keys were held back", async () => {
+    let isFirst = true;
+    const { call, happened, at } = guarded({
+      tools: {
+        run_steps: (args) => {
+          if (args.foreground_fallback) at.front = { pid: 100, windowId: 11 };
+          return refused(args);
+        },
+      },
+      engine: {
+        foreground: {
+          // While Vixi asks which window they are in, they press a key.
+          frontmost: async () => {
+            if (isFirst && happened().includes("run_steps")) [at.idle, isFirst] = [5, false];
+            return at.front;
+          },
+          wait: async () => {
+            at.idle = 5000;
+          },
+        },
+      },
+    });
+    await call("computer_act", save);
+    expect(happened()).toEqual([
+      ...[KEPT, "run_steps", "let forward and hold keys", "keep behind"],
+      ...["let forward and hold keys", "run_steps", "keep behind"],
+    ]);
+  });
+
   it("is kept back again when the native app was started again", async () => {
     const { call, happened, holds } = guarded();
     await call("computer_act", save);

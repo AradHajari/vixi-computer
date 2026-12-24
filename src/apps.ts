@@ -105,11 +105,11 @@ export class Apps {
     desk.claimApp(run, app, false);
     desk.admit(run, app, "app:launch");
     const byId = /^[\w-]+(\.[\w-]+)+$/.test(app.appId);
-    const started = await desk.drive(
-      run,
-      "launch_app",
-      byId ? { bundle_id: app.appId } : { name: app.name },
-    );
+    // Some apps put a window that is there on top when they are opened again, which is over the user's.
+    const [main] = desk.windows.ofApp(app);
+    const started = main?.isShown
+      ? { isError: false, text: "", data: { pid: main.pid } }
+      : await desk.drive(run, "launch_app", byId ? { bundle_id: app.appId } : { name: app.name });
     desk.audit(run, app, { type: "app", action: "launch", ok: !started.isError });
     if (started.isError) return fail("driver_error", started.text);
 

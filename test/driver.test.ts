@@ -1,10 +1,13 @@
 import { EventEmitter } from "node:events";
+import { createServer, type Socket } from "node:net";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { driverPool } from "../src/daemon.ts";
 import { SYSTEM } from "../src/desk.ts";
 import { fetchDriver } from "../src/driver/fetch.ts";
+import { onEnd } from "../src/driver/macApp.ts";
 import { McpStdioDriver } from "../src/driver/mcpStdio.ts";
 import { failureOf, needsForeground } from "../src/driver/results.ts";
 import { isOlder } from "../src/mcpServer.ts";
@@ -107,6 +110,40 @@ describe("a driver session", () => {
     started[0]!.child.emit("exit");
     expect(await pool.get("a")).not.toBe(a);
     expect(started).toHaveLength(3);
+  });
+});
+
+describe("the app behind the sessions", () => {
+  it("is noticed when it ends, and the next call starts it again", async () => {
+    const path = join(tempDir(), "app.sock");
+    const app = createServer().listen(path);
+    const held = new Promise<Socket>((resolve) => app.once("connection", resolve));
+    let starts = 0;
+    const pool = driverPool(async () => {
+      starts++;
+      const { driver } = await session();
+      if (starts === 1) driver.onClose(onEnd(path, () => void driver.close()));
+      return driver;
+    });
+    const first = await pool.get("a");
+    (await held).destroy();
+    await vi.waitFor(() => expect((first as McpStdioDriver).alive).toBe(false));
+    expect(await pool.get("a")).not.toBe(first);
+    expect(starts).toBe(2);
+    app.close();
+  });
+
+  it("counts as ended when it isn’t there", async () => {
+    await new Promise<void>((resolve) => onEnd(join(tempDir(), "none.sock"), resolve));
+  });
+
+  it("is let go of with its session", async () => {
+    const { driver } = await session();
+    const closed = vi.fn();
+    driver.onClose(closed);
+    await driver.close(1);
+    await driver.close(1);
+    expect(closed).toHaveBeenCalledOnce();
   });
 });
 

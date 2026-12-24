@@ -116,6 +116,11 @@ export class WindowDirectory {
     );
   }
 
+  /** Those on the screen at the last listing, of blocked apps too. */
+  shown(): AppWindow[] {
+    return [...this.targets.values()].filter((window) => window.isShown);
+  }
+
   async list(): Promise<ComputerApp[]> {
     const listedAt = this.now();
     const [appsResult, windowsResult] = await Promise.all([
@@ -171,7 +176,9 @@ export class WindowDirectory {
     const same = (known: string | undefined) => known?.toLowerCase() === name.toLowerCase();
     const app =
       apps.find((a) => same(a.bundle_id)) ??
-      apps.find((a) => same(a.name) || a.launch_path === wanted);
+      apps.find((a) => same(a.name) || a.launch_path === wanted) ??
+      // What its file is called stays the same in every language.
+      apps.find((a) => same(plainName(a.launch_path?.split("/").at(-1) ?? "")));
     if (app) return { appId: app.bundle_id ?? app.name ?? name, name: app.name ?? name };
     // Not every place an app can be in is searched, so a plain name may still start one.
     if (!/[\\/]/.test(name)) return { appId: name, name };
