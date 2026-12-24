@@ -280,13 +280,37 @@ const isNameless = ({ role, id, label }: Node) => !id && !label && role !== "tex
 const placeOf = ({ frame }: Node) =>
   frame && [frame.x, frame.y, frame.width, frame.height].map(Math.round).join();
 
+const PAGE = /^webarea$/;
+
+/**
+ * Whether a page with another title is still the same: at least half of what is in it was there before. Many say something new
+ * in their title, such as how many messages there are, and nothing else has changed then.
+ */
+function isSamePage(old: Node, now: Node): boolean {
+  const things = (page: Node) =>
+    [...everyNode(page.children)].map(({ role, id, label }) => JSON.stringify([role, id, label]));
+  const were = things(old);
+  const are = things(now);
+  const left = new Map<string, number>();
+  for (const thing of were) left.set(thing, (left.get(thing) ?? 0) + 1);
+  const both = are.filter((thing) => {
+    const count = left.get(thing) ?? 0;
+    left.set(thing, count - 1);
+    return count > 0;
+  });
+  return both.length > 0 && both.length * 2 >= Math.max(were.length, are.length);
+}
+
 /**
  * Pairs what was there with what is there now. Things that look alike are paired in order as long as there are as many as
  * before; otherwise nobody can say which is which, and they count as new. So do nameless things in a new place, unless all of
  * their kind have moved.
  */
 function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Map<Node, Node>) {
-  const match = (keyOf: (node: Node) => string | undefined) => {
+  const match = (
+    keyOf: (node: Node) => string | undefined,
+    fits: (old: Node, now: Node) => boolean = () => true,
+  ) => {
     const taken = new Set(pairs.values());
     const old = groupBy(
       before.filter((node) => !taken.has(node)),
@@ -298,7 +322,10 @@ function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Ma
     );
     for (const [key, nodes] of now) {
       const olds = old.get(key);
-      if (olds?.length === nodes.length) nodes.forEach((node, i) => pairs.set(node, olds[i]!));
+      if (olds?.length !== nodes.length) continue;
+      nodes.forEach((node, i) => {
+        if (fits(olds[i]!, node)) pairs.set(node, olds[i]!);
+      });
     }
   };
   const key = (...parts: unknown[]) => JSON.stringify(parts);
@@ -310,6 +337,7 @@ function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Ma
   match((node) => (isNew(node) ? undefined : key(...known(node))));
   // A button may say "Play" now and "Pause" then.
   match(({ role, password, id }) => (id ? key(role, password, id) : undefined));
+  match(({ role }) => (PAGE.test(role) ? role : undefined), isSamePage);
   for (const node of after) {
     const old = pairs.get(node);
     if (old) pair(old.children, node.children, pairs);

@@ -151,6 +151,31 @@ describe("the outline", () => {
     expect(change(other, icons(70, 120))).toBe("~ button e2 at 90,20, e3 at 140,20");
   });
 
+  it("knows the things of a page again when only its title is another one", () => {
+    const page = (title: string, ...names: string[]) => {
+      const inside = names.map((name) => ({ ...usable("AXButton", name), parent_index: 900 }));
+      return outlineOf(
+        { elements: [{ ...usable("AXWebArea", title), element_index: 900 }, ...inside] },
+        bounds,
+      );
+    };
+    let refs = 0;
+    const next = () => `e${++refs}`;
+    const change = (before: Outline, after: Outline) => {
+      const pairs = pairsOf(before, after);
+      adopt(after, [pairs], next);
+      return writeChanges(before, after, pairs, plain);
+    };
+    const inbox = page("Inbox", "Reply", "Save", "Save");
+    adopt(inbox, [], next);
+    const more = page("Inbox (1)", "Reply", "Save", "Save", "New message");
+    expect(change(inbox, more)).toBe('~ webarea e1 "Inbox (1)"\n+ button e5 "New message"');
+    // Another page is another page, even if one of its buttons has the same name.
+    const other = page("Bank", "Save", "Pay", "Transfer", "Accounts");
+    expect(change(more, other)).not.toContain("~");
+    expect(write(other, plain)).toContain('button e7 "Save"');
+  });
+
   it("puts text that cannot be used where it is read", () => {
     const elements = [
       usable("AXButton", "Top", { frame: at(10, 10) }),
