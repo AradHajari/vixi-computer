@@ -15,6 +15,7 @@ import {
   driverSocket,
   installMacApp,
   appSocket,
+  onEnd,
   startMacApp,
   stopMacApp,
 } from "./driver/macApp.ts";
@@ -22,6 +23,7 @@ import { McpStdioDriver, type Drivers } from "./driver/mcpStdio.ts";
 import { ComputerEngine } from "./engine.ts";
 import { NativeOverlay, noOverlay } from "./overlay.ts";
 import { computerHome, ensurePrivateDir } from "./paths.ts";
+import { blockApps } from "./policy.ts";
 import type { DaemonEvent, DaemonRequest, DaemonResponse } from "./protocol.ts";
 import { VERSION } from "./version.ts";
 import { systemLanguage } from "./words.ts";
@@ -87,6 +89,18 @@ export function acquireLock(home = computerHome()): (() => void) | undefined {
   return undefined;
 }
 
+/** The apps the user has blocked: `{ "<app id>": ["<name>"] }`. A file that cannot be read stops the call. */
+export function readBlocked(home = computerHome()): string[] {
+  const path = NodePath.join(home, "blocked.json");
+  if (!NodeFS.existsSync(path)) return [];
+  try {
+    const apps = Object.entries(JSON.parse(NodeFS.readFileSync(path, "utf8")));
+    return apps.flatMap(([id, names]) => [id, ...(names as string[]).map(String)]);
+  } catch {
+    throw new Error(`${path} says which apps are blocked and cannot be read: mend or remove it`);
+  }
+}
+
 async function startDriver(): Promise<McpStdioDriver> {
   const env = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "0" };
   const own = process.env.VIXI_CUA_DRIVER;
@@ -99,11 +113,16 @@ async function startDriver(): Promise<McpStdioDriver> {
   }
   const app = await installMacApp(root);
   await startMacApp(app);
-  return McpStdioDriver.start({
+  const driver = await McpStdioDriver.start({
     command: driverBinary(app),
-    args: ["mcp", "--legacy-mcp", "--socket", driverSocket()],
+    // Embedded: with ours gone it must not start an app of its own, which has other permissions.
+    args: ["mcp", "--legacy-mcp", "--embedded", "--socket", driverSocket()],
     env,
   });
+  // The session outlives the app and only answers with errors then. Closed, the next call starts both again.
+  const forget = onEnd(appSocket(), () => void driver.close());
+  driver.onClose(forget);
+  return driver;
 }
 
 /** Driver sessions, each started on first use and again after it has died. */
@@ -215,6 +234,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           cellAt: (window, at) => app.cellAt(window, at),
           holds: app,
           dock: app,
+          isLocked: async () => (await app.user()).isLocked === true,
           foreground: {
             idleMs: async () => (await app.user()).idleMs,
             frontmost: async () => (await app.user()).front,
@@ -265,12 +285,21 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
         return engine.health();
       case "tool.call":
         threads.add(request.params.caller.threadId);
-        return engine.call(
-          request.params.name,
-          request.params.args,
-          request.params.caller,
-          request.params.callId,
-        );
+        blockApps(readBlocked());
+        return engine
+          .call(
+            request.params.name,
+            request.params.args,
+            request.params.caller,
+            request.params.callId,
+          )
+          .then((outcome) => {
+            // Once the person has given the permission only a new driver sees it.
+            const missing = outcome.status === "setup_required" ? outcome.missing : [];
+            if (missing.some((one) => one === "accessibility" || one === "screen_recording"))
+              void drivers.restart(drivers.generation);
+            return outcome;
+          });
       case "tool.cancel":
         engine.cancel(request.params.threadId, request.params.callId);
         return { ok: true };

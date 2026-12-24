@@ -83,7 +83,7 @@ final class Server {
     if request.user != nil {
       let front = KeyWindow.users
       let pause = onMain { KeyHold.pause }
-      peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window])
+      peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window, "locked": isLocked])
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
       peer.send([
@@ -160,6 +160,12 @@ final class Server {
       try Pen(job, stopped: { peer.isGone }) { peer.send(["at": [$0.x, $0.y]]) }.draw()
     }
   }
+}
+
+/// Behind the lock screen macOS shows nobody what is in a window, and drops what is typed there without a word.
+private var isLocked: Bool {
+  let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+  return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
 }
 
 func onMain<T: Sendable>(_ work: @MainActor () -> T) -> T {

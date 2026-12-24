@@ -44,6 +44,7 @@ export type ErrorCode =
   /** The user pressed Stop, or Take over, on the window. */
   | "user_stopped"
   | "user_took_over"
+  | "mac_locked"
   | "driver_error";
 
 /** What an agent sees of windows. */

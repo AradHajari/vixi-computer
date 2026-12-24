@@ -1,8 +1,12 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Focus } from "../src/appClient.ts";
+import { readBlocked } from "../src/daemon.ts";
 import { PenError } from "../src/pen.ts";
-import { ELEMENTS, answer, png, result, screen, world } from "./helpers.ts";
+import { blockApps } from "../src/policy.ts";
+import { ELEMENTS, answer, png, result, screen, tempDir, world } from "./helpers.ts";
 
 const click = (args: Record<string, unknown>) => ({ tool: "click", ...args });
 
@@ -341,9 +345,8 @@ describe("dialogs", () => {
   });
 
   it("finds an app by another of its names, as Preview for what is Aperçu on a French Mac", async () => {
-    const apps = [
-      { name: "Aperçu", bundle_id: "com.apple.Preview", pid: 600, aliases: ["Preview"] },
-    ];
+    const launch_path = "/System/Applications/Preview.app";
+    const apps = [{ name: "Aperçu", bundle_id: "com.apple.Preview", pid: 600, launch_path }];
     const windows = [{ window_id: 61, pid: 600, title: "Facture" }];
     const { call } = world({
       tools: {
@@ -1452,5 +1455,85 @@ describe("drawing", () => {
       code: "invalid",
     });
     expect(jobs).toEqual([]);
+  });
+});
+
+describe("what an agent is not let into", () => {
+  const titled = (title: string) => () =>
+    answer({ windows: [{ window_id: 11, pid: 100, app_name: "Notes", title, layer: 0 }] });
+
+  it("neither reads, uses nor takes a picture of a window with a private file open", async () => {
+    const { call, of } = world({ tools: { list_windows: titled(".env — Edited") } });
+    const steps = [click({ name: "Save" })];
+    for (const [tool, args] of [
+      ["computer_observe", { app: "Notes" }],
+      ["computer_observe", { app: "Notes", screenshot: true }],
+      ["computer_act", { app: "Notes", steps }],
+    ] as const)
+      expect(await call(tool, args)).toMatchObject({ status: "blocked" });
+    const {
+      consent,
+      call: again,
+      of: ofAgain,
+    } = world({
+      tools: { list_windows: titled(".env") },
+    });
+    const asked = await again("computer_observe", { full_screen: true });
+    if (asked.status !== "consent_required") throw new Error("the full screen needs a yes");
+    consent.respond(asked.requestId, "once");
+    expect(await again("computer_observe", { full_screen: true })).toMatchObject({
+      status: "blocked",
+    });
+    expect([
+      ...of("get_window_state"),
+      ...of("run_steps"),
+      ...ofAgain("get_desktop_state"),
+    ]).toEqual([]);
+  });
+
+  it("gives nothing of a private file away that only the window's inside tells of", async () => {
+    const tab = { element_index: 1, role: "AXRadioButton", label: ".env", value: "1" };
+    const text = { element_index: 2, role: "AXTextArea", value: "TOKEN=made-up" };
+    const { call } = world({
+      tools: { get_window_state: () => answer({ elements: [tab, text] }) },
+    });
+    const outcome = await call("computer_observe", { app: "Notes" });
+    expect(outcome.status).toBe("blocked");
+    expect(JSON.stringify(outcome)).not.toContain("made-up");
+  });
+
+  it("refuses the apps that the user has blocked, by id and by name", async () => {
+    const home = tempDir();
+    expect(readBlocked(home)).toEqual([]);
+    const file = NodePath.join(home, "blocked.json");
+    NodeFS.writeFileSync(file, JSON.stringify({ "com.apple.Notes": ["Notes"] }));
+    try {
+      blockApps(readBlocked(home));
+      const { call } = world();
+      for (const app of ["Notes", "com.apple.notes"])
+        expect(await call("computer_observe", { app })).toMatchObject({ status: "blocked" });
+      expect(await call("computer_observe", { window_id: 11 })).not.toMatchObject({ status: "ok" });
+      expect(screen(await call("computer_list"))).not.toContain("Notes");
+    } finally {
+      blockApps([]);
+    }
+    NodeFS.writeFileSync(file, "{");
+    expect(() => readBlocked(home)).toThrow("cannot be read");
+  });
+
+  it("says that the Mac is locked", async () => {
+    const { call, of } = world({ engine: { isLocked: async () => true } });
+    const steps = [click({ name: "Save" })];
+    expect(await call("computer_act", { app: "Notes", steps })).toMatchObject({
+      code: "mac_locked",
+    });
+    expect(of("run_steps")).toEqual([]);
+    expect((await call("computer_list")).status).toBe("ok");
+  });
+
+  it("does not start an app again whose window is there", async () => {
+    const { call, of } = world();
+    expect((await call("computer_app", { app: "Notes", action: "launch" })).status).toBe("ok");
+    expect(of("launch_app")).toEqual([]);
   });
 });

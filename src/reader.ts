@@ -1,10 +1,11 @@
 // Reads windows for an agent: the outline or what changed in it, and a picture where that is asked for or all there is.
 import { setupActions } from "./consent.ts";
-import { fail, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
+import { fail, refusePrivate, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import type { DriverResult } from "./driver/mcpStdio.ts";
 import { isBlank, write, writeChanges, type Outline } from "./outline.ts";
 import { wrapScreenText } from "./policy.ts";
 import { orStopped, pause } from "./presence.ts";
+import { privateIn } from "./private.ts";
 import { Refused, type Read } from "./protocol.ts";
 import { frameHash } from "./stream.ts";
 import { imageSize, type Recorded } from "./windowMemory.ts";
@@ -190,7 +191,10 @@ export class Reader {
         include_screenshot: false,
         ...more,
       });
-      if (!state.isError) return { ...state, generation };
+      if (!state.isError) {
+        refusePrivate(window, privateIn(window, state.data));
+        return { ...state, generation };
+      }
       if (/is not a live window|window_id_not_found/.test(state.text)) throw new WindowGone(window);
       throw new Refused(fail("driver_error", state.text));
     };

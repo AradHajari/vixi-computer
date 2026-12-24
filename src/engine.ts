@@ -9,6 +9,7 @@ import {
   fail,
   newRun,
   num,
+  refusePrivate,
   str,
   windowArgs,
   type Args,
@@ -21,6 +22,7 @@ import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
 import { isBlockedApp, isProtectedApp } from "./policy.ts";
 import { pause } from "./presence.ts";
+import { privateInTitle } from "./private.ts";
 import {
   Refused,
   type CallerContext,
@@ -42,6 +44,14 @@ const HEALTH_OK_TTL_MS = 60_000;
 const LATE_MS = 250;
 /** How old a list of windows may be for the live view to know what it must not show. */
 const LIST_MS = 3000;
+
+const USES_WINDOWS: ReadonlySet<ComputerToolName> = new Set([
+  "computer_observe",
+  "computer_act",
+  "computer_app",
+]);
+const LOCKED =
+  "this Mac is locked, and until somebody unlocks it macOS lets no app be read or used: tell the user, or try again later";
 
 export interface EngineOptions extends DeskOptions {
   readonly streamScheduler?: ConstructorParameters<typeof StreamHub>[0]["scheduler"];
@@ -124,6 +134,8 @@ export class ComputerEngine {
       const setup = setupOutcome(this.desk.consent.device, await this.health(run.signal));
       if (setup) return setup;
     }
+    // What is typed would be lost there, and still pass for done.
+    if (USES_WINDOWS.has(name) && (await this.desk.isLocked())) return fail("mac_locked", LOCKED);
     switch (name) {
       case "computer_list":
         return this.apps.list(str(args.app));
@@ -186,6 +198,9 @@ export class ComputerEngine {
     const { desk } = this;
     const desktop = { appId: "desktop", name: "desktop" };
     desk.requireConsent(run, desktop, "full_screen", "full_screen");
+    await desk.windows.list();
+    for (const window of desk.windows.shown())
+      refusePrivate(window, privateInTitle(window, window.title));
     const size = args.high_res === true ? 0 : 1280;
     const { isError, text, image } = await desk.drive(run, "get_desktop_state", {
       screenshot_format: args.high_res === true ? "png" : "jpeg",
@@ -359,6 +374,7 @@ export class ComputerEngine {
     }
     const window = windows.known(windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;
+    if (privateInTitle(window, window.title)) return undefined;
     const { image } = await this.desk.system("get_window_state", {
       ...windowArgs(window),
       include_accessibility_tree: false,

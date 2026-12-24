@@ -49,6 +49,7 @@ type Answer = {
   readonly fileDialog?: boolean;
   readonly frame?: readonly [x: number, y: number, width: number, height: number];
   readonly idleMs?: number;
+  readonly locked?: boolean;
   readonly pid?: number;
   readonly windowId?: number;
   readonly code?: string;
@@ -116,9 +117,13 @@ export class AppClient implements Pen, Holds, Dock {
   }
 
   /** The window the user is in, and how long ago they last did something. */
-  async user(): Promise<{ idleMs: number; front?: Front }> {
-    const read = ({ idleMs = 0, pid, windowId }: Answer) => ({
-      value: { idleMs, ...(pid === undefined ? {} : { front: { pid, windowId } }) },
+  async user(): Promise<{ idleMs: number; isLocked?: boolean; front?: Front }> {
+    const read = ({ idleMs = 0, locked, pid, windowId }: Answer) => ({
+      value: {
+        idleMs,
+        ...(locked ? { isLocked: true } : {}),
+        ...(pid === undefined ? {} : { front: { pid, windowId } }),
+      },
     });
     // Unknown counts as now, so that nothing barges in.
     return this.ask({ user: true }, { silenceMs: ANSWER_MS }, read).catch(() => ({ idleMs: 0 }));

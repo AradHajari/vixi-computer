@@ -22,6 +22,7 @@ import type { Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
 import { isBlockedApp, isProtectedApp } from "./policy.ts";
 import { pause } from "./presence.ts";
+import { privateInTitle } from "./private.ts";
 import {
   Refused,
   type CallerContext,
@@ -59,6 +60,13 @@ export const windowArgs = ({ pid, windowId }: Front): Args => ({
   ...(pid === undefined ? {} : { pid }),
   ...(windowId === undefined ? {} : { window_id: windowId }),
 });
+
+/** A window with a private file open is neither read nor worked in, and has no picture taken. */
+export function refusePrivate({ windowId }: AppWindow, file: string | undefined): void {
+  if (file === undefined) return;
+  const message = `window ${windowId} shows a private file (keys, passwords or settings such as .env), which Vixi does not open to agents: go on without it, or ask the user`;
+  throw new Refused({ status: "blocked", message });
+}
 
 /** One tool call. Stop, Take over or the client going away aborts it, wherever it is. */
 export interface Run {
@@ -101,6 +109,8 @@ export interface DeskOptions {
   ) => Promise<string | undefined>;
   readonly holds?: Holds;
   readonly dock?: Dock;
+  /** Whether the lock screen is there. */
+  readonly isLocked?: () => Promise<boolean>;
   readonly platform?: HealthReport["platform"];
   /** What the cursor says, in the user's language. */
   readonly words?: Words;
@@ -119,6 +129,7 @@ export class Desk {
   readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
   readonly cellAt: NonNullable<DeskOptions["cellAt"]>;
   readonly dock: Dock | undefined;
+  readonly isLocked: () => Promise<boolean>;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
   readonly now: () => number;
@@ -148,6 +159,7 @@ export class Desk {
     this.cellAt = options.cellAt ?? (async () => undefined);
     this.guard = options.holds && new FrontGuard(options.holds);
     this.dock = options.dock;
+    this.isLocked = options.isLocked ?? (async () => false);
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;
@@ -289,6 +301,7 @@ export class Desk {
   take(run: Run, windows: ReadonlyArray<AppWindow>, operation: string, write: boolean): void {
     for (const window of windows) {
       if (isBlockedApp(window)) throw new Refused(blocked(window.name));
+      refusePrivate(window, privateInTitle(window, window.title));
       this.checkFree(run, window, write);
     }
     const spent = new Map<string, number>();

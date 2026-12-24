@@ -201,6 +201,8 @@ delivered to that one window as the cursor lands.
 | `VIXI_SIGN_IDENTITY`          | ad-hoc             | A code-signing identity for the app, so that permissions survive updates                     |
 | `VIXI_CUA_DRIVER`             | the pinned release | Another cua-driver binary                                                                    |
 
+To keep agents out of an app for good, name it in `~/.vixi-computer/blocked.json`: `{ "com.apple.TextEdit": ["TextEdit"] }`.
+
 `node dist/cli.mjs status` shows what works and what is missing; `grants`, `revoke <app..>` and `stop` do what they say.
 
 ### If something is wrong
@@ -211,6 +213,7 @@ delivered to that one window as the cursor lands.
 | macOS asks for permission again after an update                          | The app changed, and macOS treats it as a new one. Run `setup` once. Signing with your own identity (`VIXI_SIGN_IDENTITY`) avoids it |
 | macOS asks about the "private window picker" while you record the screen | macOS keeps a separate answer for that situation. Choose Allow                                                                       |
 | `user_active`                                                            | The step needs the window in front, and you were typing. The agent can try again when you pause                                      |
+| `mac_locked`                                                             | The lock screen is on. Unlock the Mac                                                                                                |
 | `lease_busy`                                                             | Another agent is working in that window                                                                                              |
 | `no_visible_change` in a painting app                                    | Some apps don't repaint a canvas that is fully covered. Leave part of the window visible                                             |
 

@@ -93,11 +93,21 @@ const PROTECTED = new Set([
   "org.gnome.settings",
 ]);
 
+/** What the user has blocked besides, by id and name. */
+let blockedByUser: ReadonlySet<string> = new Set();
+
+export function blockApps(names: Iterable<string>): void {
+  blockedByUser = new Set([...names].map((name) => plainName(name).toLowerCase()));
+}
+
 const ids = (app: AppIdentity) =>
   [app.appId, app.name ?? ""].map((v) => plainName(v).toLowerCase()).filter(Boolean);
 
 export function isBlockedApp(app: AppIdentity): boolean {
-  return ids(app).some((id) => BLOCKED.has(id) || BLOCKED_PREFIXES.some((p) => id.startsWith(p)));
+  return ids(app).some(
+    (id) =>
+      BLOCKED.has(id) || blockedByUser.has(id) || BLOCKED_PREFIXES.some((p) => id.startsWith(p)),
+  );
 }
 
 export function isProtectedApp(app: AppIdentity): boolean {

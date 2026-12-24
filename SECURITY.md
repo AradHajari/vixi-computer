@@ -18,6 +18,12 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   LastPass, KeePassXC, Passwords, Keychain Access), the system's own permission and authentication prompts, and Vixi and its
   host app. They are missing from `computer_list`, and every tool refuses them. An app is judged by the id the system gives it,
   not by what the agent calls it.
+- **Apps you block yourself.** `~/.vixi-computer/blocked.json` lists them by id, with their names:
+  `{ "com.apple.TextEdit": ["TextEdit"] }`. They are treated like those above from the next call on.
+- **Private files** ([`src/private.ts`](src/private.ts)). A window with one open is not read, used or shown: `.env` files, keys,
+  keychains, exported passwords, recovery codes, and the settings of tools that have credentials in them. Vixi goes by the
+  window's title, its document, the tab in front and the address of a page. No full-screen picture is taken while one is on
+  the screen.
 - **Always asks you, every time:** terminals, System Settings, Mail, Messages and banking apps; the clipboard; force-quitting;
   a picture of the full screen. "Always allow" does not apply to these. An approval is for one call, and is gone
   after five minutes if that never comes. `VIXI_COMPUTER_APPROVAL_MODE=ask` makes every app ask
@@ -78,6 +84,8 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   menu, and so may what you type into a password field, as macOS shows nobody those keys. Like the ones Vixi holds back while it
   needs the front, your keys pass through it: it checks each for macOS's own shortcuts, and doesn't keep them or write them down.
 - **Pictures are not redacted.** A secret that is visible in a window is visible in its screenshot.
+- **A private file is recognised by its name.** Secrets in a file called `notes.txt`, or that a command prints in a terminal, are
+  not.
 - **Programs that run as you** are inside the fence. They can read your files, and they can talk to the sockets above, which
   means that they can use the Accessibility and Screen Recording permissions you gave to Vixi Computer Use, just as they could
   use those of any other automation tool on your Mac. If that matters to you, run `node dist/cli.mjs stop` when you are done; the
