@@ -32,8 +32,8 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   picks a menu item, Vixi asks macOS what has the keyboard. If it is a password field, the agent gets a `handoff` answer and
   nothing is sent, however the keyboard got there: a click, a Tab, or the page itself. If the app doesn't say, Vixi
   checks the accessible fields. On Linux the driver can label password fields as ordinary text boxes. A separate
-  [AT-SPI check](native/linux/check-input.py) reads roles without requesting field contents. Vixi hands typing
-  back to the user if it finds a password field or cannot complete the check.
+  [AT-SPI check](native/linux/check-window.py) reads roles and states without requesting field contents. Vixi hands
+  typing back to the user if it finds a password field, an ambiguous editable text field or an incomplete check.
 - **A step can't leave the windows that were checked.** One call may work in several windows. Each of them, and each dialog
   that opens on the way, passes the same checks as the first. The agent chooses among 12 step tools with a fixed list of
   arguments each ([`src/tools.ts`](src/tools.ts)). Anything else, such as another process, the front, or a file to write to,
@@ -60,6 +60,7 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   blocks desktop access. This relies on the desktop reporting its lock state to logind. On Wayland, Vixi refuses
   full-screen pictures because the driver can only check XWayland windows. The Linux driver may report fields
   for every window of one process. Vixi refuses a process with multiple listed windows or an ambiguous tree.
+  When the reported fields lack a window root, Vixi checks for a single AT-SPI window with a matching title.
 
 ### 3. Other programs and web pages on your computer
 

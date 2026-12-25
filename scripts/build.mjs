@@ -19,5 +19,5 @@ await build({
 chmodSync(join(dist, "cli.mjs"), 0o755);
 copyFileSync(join(root, "assets/AppIcon.icns"), join(dist, "AppIcon.icns"));
 if (process.platform === "linux") {
-  copyFileSync(join(root, "native/linux/check-input.py"), join(dist, "check-input.py"));
+  copyFileSync(join(root, "native/linux/check-window.py"), join(dist, "check-window.py"));
 }

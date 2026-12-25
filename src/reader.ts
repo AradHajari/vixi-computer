@@ -102,7 +102,7 @@ export class Reader {
       },
       signal ? { signal } : undefined,
     );
-    checkReadable(this.desk, window, state);
+    await checkReadable(this.desk, window, state, signal);
     return state;
   }
 
@@ -245,18 +245,23 @@ export class Reader {
     } else {
       this.repairs.delete(window.pid);
     }
-    checkReadable(this.desk, window, state);
+    await checkReadable(this.desk, window, state, run.signal);
     return state;
   }
 }
 
-function checkReadable(desk: Desk, window: AppWindow, state: DriverResult): void {
+async function checkReadable(
+  desk: Desk,
+  window: AppWindow,
+  state: DriverResult,
+  signal?: AbortSignal,
+): Promise<void> {
   if (state.isError || isUnread(state) || state.data.status === "refused") {
     if (isGone(state)) throw new WindowGone(window);
     throw new Refused(
       fail("driver_error", `Cannot check window ${window.windowId} for private files.`),
     );
   }
-  if (desk.platform === "linux") requireWindowTree(window, state.data);
+  if (desk.platform === "linux") await requireWindowTree(window, state.data, signal);
   refusePrivate(window, privateIn(window, state.data));
 }

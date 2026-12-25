@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as linux from "../src/driver/linux.ts";
@@ -108,6 +109,21 @@ describe("Linux window capture", () => {
     const steps = [{ tool: "click", name: "OK" }];
     expect((await call("computer_act", { window_id: 21, steps })).status).toBe("blocked");
     expect(of("run_steps")).toEqual([]);
+  });
+
+  it("requires a matching AT-SPI title for a flat Qt or GTK3 reply", async () => {
+    const target = { pid: 200, windowId: 21 };
+    const flat = { ...state, elements: [{ role: "push button", parent_index: null }] };
+    const probe = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(createHash("sha256").update("Other").digest("hex"))
+      .mockResolvedValueOnce(createHash("sha256").update(state.window_title).digest("hex"));
+    const check = () => linux.requireWindowTree(target, flat, undefined, probe);
+    await expect(check()).rejects.toMatchObject({ outcome: { status: "blocked" } });
+    await expect(check()).rejects.toMatchObject({ outcome: { status: "blocked" } });
+    await expect(check()).resolves.toBeUndefined();
+    expect(probe).toHaveBeenCalledWith(200, "title", undefined);
   });
 
   it("hands off password input even when the driver calls it a text box", async () => {
