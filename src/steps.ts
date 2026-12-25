@@ -2,6 +2,7 @@
 // arrived at what it acts on.
 import type { Canvas } from "./canvas.ts";
 import { fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
+import { linuxInputSafe } from "./driver/linux.ts";
 import {
   NOT_THERE,
   busyWindow,
@@ -462,7 +463,7 @@ export class StepRunner {
       else if (moves) await trail.update();
       const target = enter(trail.top(step));
       // A preceding step may have opened a private tab or changed a file-manager preview.
-      if (target && kindOf(target) !== "letters") {
+      if (target && (this.desk.platform === "linux" || kindOf(target) !== "letters")) {
         await this.reader.checkWindow(target, { signal: run.signal });
       }
       if (target && step.tool !== "wait") {
@@ -884,6 +885,17 @@ export class StepRunner {
     isRetry = false,
   ): Promise<Failure | undefined> {
     const { desk } = this;
+    if (
+      desk.platform === "linux" &&
+      usesKeyboard(step) &&
+      !(await linuxInputSafe(window.pid, run.signal))
+    ) {
+      return {
+        code: PASSWORD_FIELD,
+        message:
+          "Cannot rule out a password field. Use one window, check Python AT-SPI support or let the user type.",
+      };
+    }
     if (await this.typesPassword(run, window, step)) {
       return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
     }

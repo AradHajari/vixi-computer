@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { linuxDisplay } from "../src/driver/linux.ts";
+import * as linux from "../src/driver/linux.ts";
 import { isSensitiveBlocked } from "../src/policy.ts";
-import { answer, png, result, settle, world } from "./helpers.ts";
+import { answer, png, result, screen, settle, world } from "./helpers.ts";
 
-afterEach(() => void vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const root = { role: "window", label: "Calculator", element_index: 0, parent_index: null };
+const state = { pid: 200, window_id: 21, window_title: "Calculator", elements: [root] };
 
 describe("Linux graphical session", () => {
   it.each(["x11", "wayland"])("checks the user's %s desktop, even from SSH", async (type) => {
@@ -12,7 +18,7 @@ describe("Linux graphical session", () => {
       .fn()
       .mockResolvedValueOnce("c2")
       .mockResolvedValueOnce(`Type=${type}\nActive=yes\nLockedHint=no`);
-    expect(await linuxDisplay(query)).toBe(type);
+    expect(await linux.linuxDisplay(query)).toBe(type);
     expect(query.mock.calls[0]).toContain("Display");
     expect(query.mock.calls[1]?.slice(0, 2)).toEqual(["show-session", "c2"]);
   });
@@ -24,11 +30,13 @@ describe("Linux graphical session", () => {
     "Type=x11\nActive=yes",
   ])("fails closed for %j", async (properties) => {
     const query = vi.fn().mockResolvedValueOnce("3").mockResolvedValueOnce(properties);
-    expect(await linuxDisplay(query)).toBeUndefined();
+    expect(await linux.linuxDisplay(query)).toBeUndefined();
   });
 
   it("handles an absent session manager", async () => {
-    expect(await linuxDisplay(vi.fn().mockRejectedValue(new Error("ENOENT")))).toBeUndefined();
+    expect(
+      await linux.linuxDisplay(vi.fn().mockRejectedValue(new Error("ENOENT"))),
+    ).toBeUndefined();
   });
 
   it("reports XWayland limits and refuses a full-screen request before asking for consent", async () => {
@@ -66,6 +74,7 @@ describe("Linux graphical session", () => {
     const { call, of } = world({
       engine: { platform: "linux", linuxDisplay: async () => (unlocked ? "x11" : undefined) },
       tools: {
+        get_window_state: () => answer(state),
         run_steps: () => {
           unlocked = false;
           return answer({ steps: [] });
@@ -73,7 +82,7 @@ describe("Linux graphical session", () => {
       },
     });
     const step = { tool: "scroll", direction: "down", amount: 1 };
-    expect((await call("computer_act", { window_id: 11, steps: [step, step] })).status).toBe(
+    expect((await call("computer_act", { window_id: 21, steps: [step, step] })).status).toBe(
       "setup_required",
     );
     expect(of("run_steps")).toHaveLength(1);
@@ -83,6 +92,94 @@ describe("Linux graphical session", () => {
 describe("Linux window capture", () => {
   const engine = { platform: "linux", linuxDisplay: async () => "x11" as const } as const;
 
+  it.each([
+    { elements: [root, { ...root, element_index: 12 }] },
+    { elements: [root, { ...root, label: "id_ed25519" }] },
+    { window_id: 99 },
+    { pid: 101 },
+    { elements_complete: false },
+    { window_title: "Some other document" },
+  ])("rejects an ambiguous tree even when only one window is listed (%j)", async (change) => {
+    const { call, of } = world({
+      engine,
+      tools: { get_window_state: () => answer({ ...state, ...change }) },
+    });
+    expect((await call("computer_observe", { window_id: 21 })).status).toBe("blocked");
+    const steps = [{ tool: "click", name: "OK" }];
+    expect((await call("computer_act", { window_id: 21, steps })).status).toBe("blocked");
+    expect(of("run_steps")).toEqual([]);
+  });
+
+  it("hands off password input even when the driver calls it a text box", async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
+    const check = vi.spyOn(linux, "linuxInputSafe").mockResolvedValue(false);
+    const { call, of } = world({
+      engine,
+      tools: {
+        get_window_state: () =>
+          answer({
+            ...state,
+            elements: [
+              { ...root, role: "dialog", label: null },
+              { role: "text box", element_index: 1, parent_index: 0, actions: ["activate"] },
+            ],
+          }),
+      },
+    });
+    const steps = [{ tool: "type", text: "example" }];
+    expect((await call("computer_act", { window_id: 21, steps })).status).toBe("handoff");
+    expect(check).toHaveBeenCalledWith(200, expect.any(AbortSignal));
+    expect(of("run_steps")).toHaveLength(0);
+    check.mockResolvedValue(true);
+    await call("computer_act", { window_id: 21, steps });
+    expect(of("run_steps")).toHaveLength(1);
+  });
+
+  it("returns the approved clipboard text from the structured reply", async () => {
+    const { call, consent } = world({
+      engine,
+      tools: { clipboard_read: () => answer({ text: "example" }, "Clipboard read succeeded") },
+    });
+    const ask = await call("computer_clipboard", { action: "read" });
+    if (ask.status !== "consent_required") throw new Error("expected approval");
+    consent.respond(ask.requestId, "once");
+    expect(screen(await call("computer_clipboard", { action: "read" }))).toContain("example");
+  });
+
+  it("refuses a public sibling before a process-wide read or input", async () => {
+    vi.useFakeTimers();
+    const {
+      engine: desktop,
+      call,
+      of,
+    } = world({
+      engine,
+      tools: {
+        list_windows: () =>
+          answer({
+            windows: [
+              { window_id: 11, pid: 100, title: "plain.txt" },
+              { window_id: 12, pid: 100, title: "id_ed25519" },
+            ],
+          }),
+      },
+    });
+    for (const args of [{}, { screenshot: true }, { query: "notes" }]) {
+      expect((await call("computer_observe", { window_id: 11, ...args })).status).toBe("blocked");
+    }
+    const steps = [{ tool: "type", text: "hello" }];
+    expect((await call("computer_act", { window_id: 11, steps })).status).toBe("blocked");
+    const frame = vi.fn(),
+      ended = vi.fn();
+    desktop.stream.subscribe(11, { frame, ended });
+    await settle();
+    expect(ended).toHaveBeenCalledOnce();
+    expect(frame).not.toHaveBeenCalled();
+    expect(of("get_window_state")).toEqual([]);
+    expect(of("run_steps")).toEqual([]);
+  });
+
   it("uses PNG-compatible arguments for explicit pictures, blank windows and live view", async () => {
     vi.useFakeTimers();
     const desktop = world({
@@ -90,18 +187,18 @@ describe("Linux window capture", () => {
       tools: {
         get_window_state: ({ include_screenshot }) =>
           answer(
-            { elements: [] },
+            state,
             "",
             include_screenshot ? { image: { mime: "image/png", data: png(40, 20) } } : {},
           ),
       },
     });
     for (const args of [{}, { screenshot: true }, { high_res: true }]) {
-      const outcome = await desktop.call("computer_observe", { window_id: 11, ...args });
+      const outcome = await desktop.call("computer_observe", { window_id: 21, ...args });
       expect(result(outcome).screenshots).toHaveLength(1);
     }
     const frame = vi.fn();
-    desktop.engine.stream.subscribe(11, { frame, ended: vi.fn() });
+    desktop.engine.stream.subscribe(21, { frame, ended: vi.fn() });
     await settle();
     expect(frame).toHaveBeenCalledOnce();
     desktop.engine.stream.stopAll();
@@ -127,7 +224,7 @@ describe("Linux window capture", () => {
           answer(failure, "", { image: { mime: "image/png", data: png(80, 80) } }),
       },
     });
-    expect(await call("computer_observe", { window_id: 11, screenshot: true })).toMatchObject({
+    expect(await call("computer_observe", { window_id: 21, screenshot: true })).toMatchObject({
       code: "driver_error",
     });
   });

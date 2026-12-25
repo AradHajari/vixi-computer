@@ -203,8 +203,9 @@ export function world(options: WorldOptions = {}): World {
     drivers,
     consent,
     overlay,
-    pen,
-    focus: async () => ({ password: false }),
+    ...(options.engine?.platform === "linux"
+      ? { canForeground: false }
+      : { pen, focus: async () => ({ password: false }) }),
     platform: "darwin",
     ...options.engine,
     // The user was here a moment ago, unless a test says otherwise.

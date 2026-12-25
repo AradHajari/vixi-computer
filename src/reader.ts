@@ -1,6 +1,7 @@
 // Reads windows for an agent: the outline or what changed in it, and a picture where that is asked for or all there is.
 import { setupActions } from "./consent.ts";
 import { fail, refusePrivate, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
+import { requireSingleWindow, requireWindowTree } from "./driver/linux.ts";
 import type { DriverResult } from "./driver/mcpStdio.ts";
 import { isBlank, write, writeChanges, type Outline } from "./outline.ts";
 import { wrapScreenText } from "./policy.ts";
@@ -81,11 +82,17 @@ export class Reader {
     this.desk = desk;
   }
 
+  private checkTarget(window: AppWindow) {
+    if (this.desk.platform === "linux")
+      requireSingleWindow(window, this.desk.windows.ofApp(window));
+  }
+
   /** Inspect the current document on the system session so the agent's element tokens stay valid. */
   async checkWindow(
     window: AppWindow,
     { signal, picture = false }: { signal?: AbortSignal; picture?: boolean } = {},
   ) {
+    this.checkTarget(window);
     const state = await this.desk.system(
       "get_window_state",
       {
@@ -95,7 +102,7 @@ export class Reader {
       },
       signal ? { signal } : undefined,
     );
-    checkReadable(window, state);
+    checkReadable(this.desk, window, state);
     return state;
   }
 
@@ -211,6 +218,7 @@ export class Reader {
   private async state(run: Run, window: AppWindow, more: Args): Promise<DriverState> {
     const { drivers, windows } = this.desk;
     const ask = async () => {
+      this.checkTarget(window);
       const { generation } = drivers;
       const state = await this.desk.drive(run, "get_window_state", {
         ...windowArgs(window),
@@ -237,17 +245,18 @@ export class Reader {
     } else {
       this.repairs.delete(window.pid);
     }
-    checkReadable(window, state);
+    checkReadable(this.desk, window, state);
     return state;
   }
 }
 
-function checkReadable(window: AppWindow, state: DriverResult): void {
+function checkReadable(desk: Desk, window: AppWindow, state: DriverResult): void {
   if (state.isError || isUnread(state) || state.data.status === "refused") {
     if (isGone(state)) throw new WindowGone(window);
     throw new Refused(
       fail("driver_error", `Cannot check window ${window.windowId} for private files.`),
     );
   }
+  if (desk.platform === "linux") requireWindowTree(window, state.data);
   refusePrivate(window, privateIn(window, state.data));
 }

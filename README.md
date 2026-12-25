@@ -98,9 +98,11 @@ Blender says nothing about its windows to macOS, so all 671 steps go by pictures
 On macOS you need macOS 14 or newer, Node.js 22 or newer, and Apple's command line tools (`xcode-select --install`).
 The overlay and pen require macOS. Windows is untested.
 
-Linux support is experimental. Use an unlocked X11 desktop with AT-SPI and `loginctl`. On Wayland, setup reports
-limited access. Only X11 apps running through XWayland are visible, some keys may be refused, and full-screen
-capture is disabled because Vixi cannot check native Wayland windows for private content.
+Linux support is experimental. Use an unlocked X11 desktop with AT-SPI and `loginctl`. Keep one window open per
+app process. The Linux driver can combine several windows in one reply, so Vixi refuses ambiguous reads and input.
+Typing requires the system Python 3 with AT-SPI bindings (`python3-gi` and `gir1.2-atspi-2.0` on Ubuntu).
+On Wayland, only X11 apps running through XWayland are visible. Some keys and app commands may be refused.
+Full-screen capture is disabled because Vixi cannot check native Wayland windows for private content.
 
 ```sh
 git clone https://github.com/AradHajari/vixi-computer.git

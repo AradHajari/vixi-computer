@@ -239,7 +239,7 @@ export class ComputerEngine {
       }
       // Inspect visible non-chat windows so Finder previews and browser/editor private tabs block full_screen too.
       for (const window of shown) {
-        if (kindOf(window) === "letters") continue;
+        if (desk.platform !== "linux" && kindOf(window) === "letters") continue;
         await this.reader.checkWindow(window, { signal: run.signal });
       }
     };
@@ -360,13 +360,15 @@ export class ComputerEngine {
     const action = args.action as "read" | "write";
     const clipboard = { appId: "clipboard", name: "clipboard" };
     desk.requireConsent(run, clipboard, `clipboard:${action}`, "clipboard");
-    const { isError, text } =
+    const { isError, text, data } =
       action === "write"
         ? await desk.drive(run, "clipboard_write", { text: args.text })
         : await desk.drive(run, "clipboard_read", { include_text: true });
     desk.audit(run, clipboard, { type: "clipboard", action, ok: !isError });
     if (isError) return fail("driver_error", text);
-    return { status: "ok", result: action === "write" ? {} : together([{ text, changed: true }]) };
+    if (action === "write") return { status: "ok", result: {} };
+    const value = typeof data.text === "string" ? data.text : text;
+    return { status: "ok", result: together([{ text: value, changed: true }]) };
   }
 
   private async session(threadId: string, args: Args): Promise<ToolOutcome> {
