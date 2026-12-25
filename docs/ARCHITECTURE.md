@@ -185,7 +185,9 @@ records the screen macOS may consult a different entry and ask once more.
 [`stream.ts`](../src/stream.ts) sends a window's picture to a client of the socket, with the cursor's position beside it, so a
 remote view can draw the cursor itself. It captures only while somebody watches, skips frames that didn't change, slows down
 to one every two seconds when nothing happens, and waits when the viewer falls behind. Blocked and protected apps are never
-streamed.
+streamed. Each frame includes a fresh check of the window owner and its accessibility data. The stream ends if the
+window changes process, shows a recognised private file, becomes unreadable, or passes to the user for a handoff.
+The viewer receives no accessibility data. A new subscription is needed after Stop or Take over.
 
 ## 9. Where to look
 

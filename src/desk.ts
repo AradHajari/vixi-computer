@@ -194,6 +194,7 @@ export class Desk {
   // Driver
 
   async drive(run: Run, tool: string, args: Args): Promise<DriverResult> {
+    run.signal.throwIfAborted();
     const { threadId } = run.caller;
     const session = threadId.slice(0, 64);
     await Promise.all(run.kept.values());
@@ -257,6 +258,7 @@ export class Desk {
     reason: ConsentReason,
     spent?: Map<string, number>,
   ): void {
+    run.signal.throwIfAborted();
     const { threadId, autoApprove } = run.caller;
     const check = {
       threadId,
@@ -314,6 +316,7 @@ export class Desk {
 
   /** Takes windows for a call, all or none: Vixi's outline and controls are on them until it ends. */
   take(run: Run, windows: ReadonlyArray<AppWindow>, operation: string, write: boolean): void {
+    run.signal.throwIfAborted();
     for (const window of windows) {
       if (isBlockedApp(window)) throw new Refused(blocked(window.name));
       refusePrivate(window, privateInTitle(window, window.title));

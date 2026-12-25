@@ -462,7 +462,7 @@ export class StepRunner {
       const target = enter(trail.top(step));
       // A preceding step may have opened a private tab or changed a file-manager preview.
       if (target && kindOf(target) !== "letters") {
-        await this.reader.checkWindow(target, run.signal);
+        await this.reader.checkWindow(target, { signal: run.signal });
       }
       if (step.tool === "wait") await this.desk.endTurn(run);
       else if (target) {

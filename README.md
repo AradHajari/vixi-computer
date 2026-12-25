@@ -9,8 +9,8 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
 
 [![An agent builds a spreadsheet with formulas and a chart from a PDF and a photo, while someone types in TextEdit](docs/media/sheet-demo.gif)](https://tavix.dev/computer)
 
-- **Works in the background.** Clicks, keys and strokes go to the agent's window only. Your pointer, your keyboard and the
-  window you are in stay yours. An app that puts itself in front is sent back at once.
+- **Works in the background.** Vixi targets one window at a time. Some actions need the front window and wait for a pause.
+  See [keyboard and menu limits](SECURITY.md#what-it-cant-protect).
 - **Shows what it does, as it does it.** The window in use has a red outline and a cursor that says what it is doing. The
   click happens when the cursor arrives, not before. It is the same cursor as in Vixi for Chrome.
 - **Stops when told.** **Take over** and **Stop** are on the window itself. For a password or a payment the agent hands you
@@ -94,8 +94,8 @@ Blender says nothing about its windows to macOS, so all 671 steps go by pictures
 
 ## Quick start
 
-You need macOS 14 or newer, Node.js 22 or newer, and Apple's command line tools (`xcode-select --install`). On Linux and
-Windows it runs without the overlay and the pen, and is not tested as thoroughly.
+On macOS you need macOS 14 or newer, Node.js 22 or newer, and Apple's command line tools (`xcode-select --install`).
+Linux support is experimental. Windows is untested. The overlay and pen require macOS.
 
 ```sh
 git clone https://github.com/AradHajari/vixi-computer.git
@@ -122,13 +122,34 @@ npm run build:all
    codex mcp add vixi-computer -- node /absolute/path/to/vixi-computer/dist/cli.mjs mcp
    ```
 
-   Other clients take the same command and arguments in their own format.
+   Run `node dist/cli.mjs install` to print the commands and JSON with the actual paths on this computer.
+   Use the full paths in desktop clients that start without your shell's PATH.
 
 3. **Try it.** _"Open Calculator in the background and work out 128 × 64."_
 
-**Update:** `git pull && npm ci && npm run build:all`. The running server is replaced the next time an agent connects.
+**Update** with `git pull && npm ci && npm run build:all`. Reconnect the MCP client when current work is finished.
 **Remove:** `node dist/cli.mjs stop`, then delete the server entry in your client, `~/.vixi-computer`, and Vixi Computer Use in
 System Settings → Privacy & Security.
+
+### Using more than one computer
+
+Run setup on each desktop where you want to control apps. In T3 Code, select the linked computer and add the server
+under **Settings → Tools** there. Each machine runs its own local server. No incoming Vixi port is needed.
+
+Run `node dist/cli.mjs status` on the target and copy the exact `computer` value. You can pin an MCP entry to that name.
+For a computer named `studio.local`, the end of the command looks like this.
+
+```sh
+node /absolute/path/to/vixi-computer/dist/cli.mjs mcp --device studio.local
+```
+
+If the name differs, the server exits before it connects to the desktop. Give computers distinct names and update the
+entry after a rename. The name catches configuration mistakes. Your client's authenticated connection establishes
+which machine you reached.
+
+Ask the agent to check `computer_session` with `action: "status"` before working. After changing computers, list the
+windows again. Approvals, window numbers, and element refs stay on the original machine. Open any local approval link
+on the computer named in the request.
 
 ## Staying in control
 

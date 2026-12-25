@@ -536,6 +536,16 @@ describe("permission", () => {
     expect((await act("b")).status).toBe("ok");
   });
 
+  it("excludes pipelined status and release replies from the Stop count", async () => {
+    const { call } = world();
+    const status = call("computer_session", { action: "status" });
+    const release = call("computer_session", { action: "release" });
+    const stop = call("computer_session", { action: "stop" });
+    expect(await status).toMatchObject({ status: "ok" });
+    expect(await release).toMatchObject({ status: "ok" });
+    expect(await stop).toMatchObject({ result: { cancelled: 0 } });
+  });
+
   it("cancels one call and leaves the agent's others alone", async () => {
     const waits = [{ tool: "wait", ms: 60_000 }];
     const { engine } = world();

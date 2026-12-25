@@ -26,7 +26,7 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   the screen.
 - **Always asks you, every time:** terminals, System Settings, Mail, Messages and banking apps; the clipboard; force-quitting;
   a picture of the full screen. "Always allow" does not apply to these. An approval is for one call, and is gone
-  after five minutes if that never comes. `VIXI_COMPUTER_APPROVAL_MODE=ask` makes every app ask
+  after five minutes if that never comes. Unanswered requests expire after five minutes too. `VIXI_COMPUTER_APPROVAL_MODE=ask` makes every app ask
   before its first use.
 - **No typing into password fields** ([`src/passwords.ts`](src/passwords.ts)). Right before a step types, presses a shortcut or
   picks a menu item, Vixi asks macOS what has the keyboard. If it is a password field, the agent gets a `handoff` answer and
@@ -84,6 +84,9 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   menu, and so may what you type into a password field, as macOS shows nobody those keys. Like the ones Vixi holds back while it
   needs the front, your keys pass through it: it checks each for macOS's own shortcuts, and doesn't keep them or write them down.
 - **Pictures are not redacted.** A secret that is visible in a window is visible in its screenshot.
+- **Other tools have their own access.** A separate shell or file tool can read files independently of the checks here.
+- **Each computer needs its own setup.** The optional `--device` check compares hostnames at startup. Two computers
+  can have the same name. Use a trusted connection and check which computer is selected before approving an action.
 - **A private file is recognised by its name.** Secrets in a file called `notes.txt`, or that a command prints in a terminal, are
   not.
 - **Programs that run as you** are inside the fence. They can read your files, and they can talk to the sockets above, which

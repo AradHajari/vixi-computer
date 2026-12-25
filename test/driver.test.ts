@@ -265,3 +265,24 @@ describe("versions", () => {
     expect(isOlder("2.1.0", "2.0.9")).toBe(false);
   });
 });
+
+describe("driver responses", () => {
+  it.each([{ status: "refused" }, { status: "error" }, { ok: false }])(
+    "propagates %j without the optional MCP error flag",
+    async (structuredContent) => {
+      const { driver, calls, reply } = await session();
+      const running = driver.call("run_steps", {});
+      await later();
+      reply(calls.at(-1)!.id!, { structuredContent });
+      expect((await running).isError).toBe(true);
+    },
+  );
+  it("ignores malformed input and still delivers the matching response", async () => {
+    const { driver, child, calls, reply } = await session();
+    const running = driver.call("list_apps", {});
+    await later();
+    child.stdout.write("null\n{bad data\n");
+    reply(calls.at(-1)!.id!, { content: [null, { type: "text", text: '{"apps":[]}' }] });
+    expect(await running).toMatchObject({ isError: false, data: { apps: [] } });
+  });
+});

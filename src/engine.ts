@@ -108,6 +108,8 @@ export class ComputerEngine {
   ): Promise<ToolOutcome> {
     const problem = validateToolArgs(name, args);
     if (problem) return fail("invalid", problem);
+    // Status and release finish synchronously. A pipelined Stop must not count them as cancelled work.
+    if (name === "computer_session") return this.session(caller.threadId, args);
     const run = newRun(caller);
     this.runs.set(run, id);
     try {
@@ -126,14 +128,18 @@ export class ComputerEngine {
     }
   }
 
-  private async dispatch(run: Run, name: ComputerToolName, args: Args): Promise<ToolOutcome> {
-    if (name === "computer_session") return this.session(run, args);
+  private async dispatch(
+    run: Run,
+    name: Exclude<ComputerToolName, "computer_session">,
+    args: Args,
+  ): Promise<ToolOutcome> {
     if (this.desk.now() >= this.healthyUntil) {
       const setup = setupOutcome(this.desk.consent.device, await this.health(run.signal));
       if (setup) return setup;
     }
     // What is typed would be lost there, and still pass for done.
     if (USES_WINDOWS.has(name) && (await this.desk.isLocked())) return fail("mac_locked", LOCKED);
+    run.signal.throwIfAborted();
     switch (name) {
       case "computer_list":
         return this.apps.list(str(args.app));
@@ -210,7 +216,7 @@ export class ComputerEngine {
       // Inspect visible non-chat windows so Finder previews and browser/editor private tabs block full_screen too.
       for (const window of shown) {
         if (kindOf(window) === "letters") continue;
-        await this.reader.checkWindow(window, run.signal);
+        await this.reader.checkWindow(window, { signal: run.signal });
       }
     };
     let shot: DriverResult;
@@ -341,8 +347,7 @@ export class ComputerEngine {
     return { status: "ok", result: action === "write" ? {} : together([{ text, changed: true }]) };
   }
 
-  private async session(run: Run, args: Args): Promise<ToolOutcome> {
-    const { threadId } = run.caller;
+  private async session(threadId: string, args: Args): Promise<ToolOutcome> {
     const { consent, leases, control } = this.desk;
     if (args.action === "status") {
       return {
@@ -355,7 +360,6 @@ export class ComputerEngine {
       };
     }
     if (args.action === "stop") {
-      this.runs.delete(run);
       return { status: "ok", result: await this.stop(threadId) };
     }
     control.releaseThread(threadId);
@@ -395,12 +399,13 @@ export class ComputerEngine {
   private async captureWindow(windowId: number): Promise<CapturedFrame | undefined> {
     const { windows, control } = this.desk;
     const available = () => !control.refusal(windowId) && !this.handoffs.waitingFor(windowId);
-    if (!available() || (await this.desk.isLocked())) return undefined;
+    if (!available()) return undefined;
     const { shown } = await windows.listSnapshot();
     const window = shown.find((w) => w.windowId === windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;
+    if (await this.desk.isLocked()) return undefined;
     refusePrivate(window, privateInTitle(window, window.title));
-    const { image } = await this.reader.checkWindow(window, undefined, true);
+    const { image } = await this.reader.checkWindow(window, { picture: true });
     if (!image || !available() || windows.known(windowId)?.pid !== window.pid) return undefined;
     const mime = image.mime.includes("jpeg") ? "image/jpeg" : "image/png";
     return { pid: window.pid, mime, data: image.data, ...imageSize(image.data) };

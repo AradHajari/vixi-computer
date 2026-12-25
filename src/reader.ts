@@ -79,7 +79,10 @@ export class Reader {
   }
 
   /** Inspect the current document on the system session so the agent's element tokens stay valid. */
-  async checkWindow(window: AppWindow, signal?: AbortSignal, picture = false) {
+  async checkWindow(
+    window: AppWindow,
+    { signal, picture = false }: { signal?: AbortSignal; picture?: boolean } = {},
+  ) {
     const state = await this.desk.system(
       "get_window_state",
       {

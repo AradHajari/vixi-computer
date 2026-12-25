@@ -361,9 +361,18 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
         signal.throwIfAborted();
         // If the client errored on elicitation/create, fall back to the consent page instead of poisoning with "deny".
         if (scope === undefined) break;
-        await (
-          await getDaemon()
-        ).request({ method: "consent.respond", params: { requestId, scope } });
+        const answer = (await request({
+          method: "consent.respond",
+          params: { requestId, scope },
+        })) as { ok: boolean };
+        if (!answer.ok) {
+          outcome = {
+            status: "error",
+            code: "stale_observation",
+            message: "This approval is no longer pending. Check the window before continuing.",
+          };
+          break;
+        }
         if (outcome.noRetry) {
           outcome = {
             status: "error",

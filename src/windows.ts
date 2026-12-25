@@ -96,7 +96,8 @@ export class WindowDirectory {
     this.read = async (tool) => {
       const result = await read(tool);
       // An empty list would mean that every window is gone.
-      if (result.isError) throw new Error(result.text || `${tool} failed`);
+      const entries = tool === "list_windows" ? result.data.windows : result.data.apps;
+      if (result.isError || !Array.isArray(entries)) throw new Error(`${tool} failed`);
       return result;
     };
   }
@@ -238,7 +239,16 @@ export class WindowDirectory {
         message: `no running ${what}${windowId !== undefined && named ? ` of ${named}` : ""}: call computer_list`,
       });
     }
-    return this.known(windowId ?? match.windows[0]?.windowId) ?? match;
+    const id = windowId ?? match.windows[0]?.windowId;
+    if (id === undefined) return match;
+    const current = this.known(id);
+    if (!current || current.pid !== match.pid || current.appId !== match.appId) {
+      throw new Refused({
+        status: "not_found",
+        message: `window ${id} changed: call computer_list`,
+      });
+    }
+    return current;
   }
 }
 
