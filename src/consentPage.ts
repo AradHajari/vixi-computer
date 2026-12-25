@@ -49,7 +49,7 @@ function renderPage(
     const scopes = isAlwaysAskReason(request.reason) ? ALWAYS_ASK_SCOPES : SCOPES;
     const appLabel = request.appName?.trim() || request.appId;
     const opLabel = request.operation ? ` (${request.operation})` : "";
-    body = `<ul><li><b>${escapeHtml(appLabel)}</b>${escapeHtml(opLabel)}: ${escapeHtml(request.reason.replaceAll("_", " "))} for agent ${escapeHtml(request.threadId)}
+    body = `<ul><li><b>${escapeHtml(appLabel)}</b>${escapeHtml(opLabel)}: ${escapeHtml(request.reason.replaceAll("_", " "))} on <b>${escapeHtml(request.device)}</b>
 <form method="post" action="/respond?t=${token}"><input type="hidden" name="requestId" value="${escapeHtml(request.requestId)}">
 ${scopes.map((s) => `<button name="scope" value="${s}">${s === "once" ? "Allow once" : s === "session" ? "Allow for this session" : s === "always" ? "Always allow" : "Deny"}</button>`).join(" ")}</form></li></ul>`;
   } else if (setupActions.length === 0) {

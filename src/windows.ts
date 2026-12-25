@@ -89,20 +89,16 @@ export class WindowDirectory {
   private targets = new Map<number, AppWindow>();
   /** The user's front window at the last listing. */
   front: Front | undefined;
-  /** When that was. */
-  listedAt = 0;
   onList: () => void = () => undefined;
   private readonly read: (tool: string) => Promise<DriverResult>;
-  private readonly now: () => number;
 
-  constructor(read: (tool: string) => Promise<DriverResult>, now: () => number = Date.now) {
+  constructor(read: (tool: string) => Promise<DriverResult>) {
     this.read = async (tool) => {
       const result = await read(tool);
       // An empty list would mean that every window is gone.
       if (result.isError) throw new Error(result.text || `${tool} failed`);
       return result;
     };
-    this.now = now;
   }
 
   known(windowId: number | undefined): AppWindow | undefined {
@@ -127,7 +123,6 @@ export class WindowDirectory {
   /** Lists open windows and returns both the filtered app list and an immutable snapshot of all shown windows. */
   async listSnapshot(): Promise<{ apps: ComputerApp[]; shown: AppWindow[] }> {
     const seq = ++this.listing;
-    const listedAt = this.now();
     const [appsResult, windowsResult] = await Promise.all([
       this.read("list_apps"),
       this.read("list_windows"),
@@ -173,7 +168,6 @@ export class WindowDirectory {
       this.committedListing = seq;
       this.front = pid === undefined ? undefined : { pid, windowId };
       this.targets = targets;
-      this.listedAt = listedAt;
       this.onList();
     }
     return {

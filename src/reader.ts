@@ -12,6 +12,7 @@ import { imageSize, type Recorded } from "./windowMemory.ts";
 import type { AppWindow } from "./windows.ts";
 
 const MAX_ELEMENTS = 1500;
+const TREE = { tree_format: "elements", max_elements: MAX_ELEMENTS };
 const MAX_CHARS = 12_000;
 /** Beyond this share of the outline, a list of changes is no shorter to read than the outline itself. */
 const MOSTLY_NEW = 0.6;
@@ -75,6 +76,21 @@ export class Reader {
 
   constructor(desk: Desk) {
     this.desk = desk;
+  }
+
+  /** Inspect the current document on the system session so the agent's element tokens stay valid. */
+  async checkWindow(window: AppWindow, signal?: AbortSignal, picture = false) {
+    const state = await this.desk.system(
+      "get_window_state",
+      {
+        ...windowArgs(window),
+        ...TREE,
+        ...(picture ? pictureArgs({}) : { include_screenshot: false }),
+      },
+      signal ? { signal } : undefined,
+    );
+    checkReadable(window, state);
+    return state;
   }
 
   /** Reads a window with Vixi's status on it. */
@@ -157,13 +173,7 @@ export class Reader {
 
   private async picture(run: Run, window: AppWindow, look: Look, state?: DriverResult) {
     const { desk } = this;
-    const result =
-      state ??
-      (await desk.drive(run, "get_window_state", {
-        ...windowArgs(window),
-        include_accessibility_tree: false,
-        ...pictureArgs(look),
-      }));
+    const result = state ?? (await this.state(run, window, pictureArgs(look)));
     const { image } = result;
     if (image) {
       const hash = frameHash(image.data);
@@ -189,35 +199,42 @@ export class Reader {
       const { generation } = drivers;
       const state = await this.desk.drive(run, "get_window_state", {
         ...windowArgs(window),
-        tree_format: "elements",
-        max_elements: MAX_ELEMENTS,
+        ...TREE,
         include_screenshot: false,
         ...more,
       });
-      if (!state.isError) {
-        refusePrivate(window, privateIn(window, state.data));
-        return { ...state, generation };
-      }
-      if (isGone(state)) throw new WindowGone(window);
-      throw new Refused(fail("driver_error", state.text));
+      return { ...state, generation };
     };
-    const first = await ask();
-    if (!isCutOff(first)) {
+    let state = await ask();
+    if (isCutOff(state)) {
+      // An app that is only just starting says the same.
+      await pause(400, run.signal);
+      state = await ask();
+      const repairs = this.repairs.get(window.pid) ?? 0;
+      if (isCutOff(state) && repairs < REPAIRS) {
+        for (const pid of this.repairs.keys()) {
+          if (windows.ofApp({ pid }).length === 0) this.repairs.delete(pid);
+        }
+        this.repairs.set(window.pid, repairs + 1);
+        await orStopped(drivers.restart(state.generation), run.signal);
+        state = await ask();
+      }
+    } else {
       this.repairs.delete(window.pid);
-      return first;
     }
-    // An app that is only just starting says the same.
-    await pause(400, run.signal);
-    const second = await ask();
-    const repairs = this.repairs.get(window.pid) ?? 0;
-    if (!isCutOff(second) || repairs >= REPAIRS) return second;
-    for (const pid of this.repairs.keys()) {
-      if (windows.ofApp({ pid }).length === 0) this.repairs.delete(pid);
-    }
-    this.repairs.set(window.pid, repairs + 1);
-    await orStopped(drivers.restart(second.generation), run.signal);
-    return ask();
+    checkReadable(window, state);
+    return state;
   }
+}
+
+function checkReadable(window: AppWindow, state: DriverResult): void {
+  if (state.isError || isUnread(state) || state.data.status === "refused") {
+    if (isGone(state)) throw new WindowGone(window);
+    throw new Refused(
+      fail("driver_error", `Cannot check window ${window.windowId} for private files.`),
+    );
+  }
+  refusePrivate(window, privateIn(window, state.data));
 }
 
 const pictureArgs = ({ highRes }: Look): Args => ({

@@ -18,6 +18,10 @@ export class Handoffs {
     this.desk = desk;
   }
 
+  waitingFor(windowId: number): boolean {
+    return this.waiting.has(windowId);
+  }
+
   /** The user pressed Continue, or closed the window. */
   end(windowId: number, end: End): void {
     this.waiting.get(windowId)?.(end);

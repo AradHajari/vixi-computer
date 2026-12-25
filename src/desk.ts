@@ -174,7 +174,7 @@ export class Desk {
     this.leases = new LeaseTable({ now: this.now });
     this.control = new WindowControl(this.overlay);
     this.pointer = new Pointer(this.overlay, (windowId) => live.isWatching(windowId), this.words);
-    this.windows = new WindowDirectory((tool) => this.system(tool, {}), this.now);
+    this.windows = new WindowDirectory((tool) => this.system(tool, {}));
     this.windows.onList = () => this.forgetClosed();
     this.hooks = {
       // Unknown counts as now, so that nothing barges in.
@@ -203,8 +203,8 @@ export class Desk {
   }
 
   /** A call of Vixi's own, for no agent in particular. */
-  system(tool: string, args: Args): Promise<DriverResult> {
-    return this.ask(SYSTEM, tool, { ...args, session: SYSTEM });
+  system(tool: string, args: Args, options?: DriverCallOptions): Promise<DriverResult> {
+    return this.ask(SYSTEM, tool, { ...args, session: SYSTEM }, options);
   }
 
   private async ask(session: string, tool: string, args: Args, options?: DriverCallOptions) {

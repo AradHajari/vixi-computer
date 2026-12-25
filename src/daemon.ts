@@ -318,7 +318,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       case "version":
         return { version: VERSION };
       case "health":
-        return engine.health();
+        return { computer: consent.device, version: VERSION, ...(await engine.health()) };
       case "tool.call":
         threads.add(request.params.caller.threadId);
         blockApps(readBlocked());

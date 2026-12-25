@@ -39,6 +39,7 @@ import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
 import { PenError, type Click, type KeyPress } from "./pen.ts";
 import { orStopped, pause } from "./presence.ts";
+import { kindOf } from "./private.ts";
 import { Refused } from "./protocol.ts";
 import { WindowGone, isGone, isUnread, type Reader } from "./reader.ts";
 import { isWithinReach, keysOf, rangeOf, type Step } from "./tools.ts";
@@ -408,9 +409,12 @@ export class StepRunner {
       used.set(window.windowId, window);
       return window;
     };
-    const attempt = async (step: Step, circumstances: Omit<Circumstances, "latest">) => {
+    const attempt = async (
+      window: AppWindow | undefined,
+      step: Step,
+      circumstances: Omit<Circumstances, "latest">,
+    ) => {
       const isBound = this.windowOf(run, step) !== undefined;
-      const window = enter(trail.top(step));
       if (!window) return GONE;
       const latest = async () => {
         if (!isBound) await trail.update();
@@ -455,7 +459,11 @@ export class StepRunner {
       if (wanted !== undefined) trail.goTo(wanted);
       // The keyboard stays with a dialog that has opened since.
       else if (moves) await trail.update();
-      const target = trail.top(step);
+      const target = enter(trail.top(step));
+      // A preceding step may have opened a private tab or changed a file-manager preview.
+      if (target && kindOf(target) !== "letters") {
+        await this.reader.checkWindow(target, run.signal);
+      }
       if (step.tool === "wait") await this.desk.endTurn(run);
       else if (target) {
         const refused = await this.desk.takeIfBeside(run, target).catch(asFailure);
@@ -493,7 +501,11 @@ export class StepRunner {
       ) {
         await this.reader.refresh(run, target);
       }
-      const failure = await attempt(step, { last, still, byHand: startsSpan(step, next?.step) });
+      const failure = await attempt(target, step, {
+        last,
+        still,
+        byHand: startsSpan(step, next?.step),
+      });
       const instead = isOpen && failure && this.instead(run, trail.top(step), step, failure, field);
       if (instead) {
         insert(instead);
@@ -778,7 +790,12 @@ export class StepRunner {
     const done = (failure?: Failure, foreground = false) => ({ failure, foreground });
     if (step.tool === "wait") return done(await this.wait(run, latest, step.args));
     // The step before may have changed the window's size, and then the pixels of its picture mean nothing.
-    const now = () => desk.windows.known(window.windowId) ?? window;
+    const now = () => {
+      const current = desk.windows.known(window.windowId);
+      if (!current || current.pid !== window.pid || current.appId !== window.appId)
+        throw new WindowGone(window);
+      return current;
+    };
     if (step.tool === "draw") {
       if (!(await still())) return done(MOVED);
       return done(await this.canvas.draw(run, now(), step.args));

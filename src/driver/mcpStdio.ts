@@ -82,7 +82,9 @@ export function flattenToolResult(result: unknown): DriverResult {
     structuredContent?: unknown;
     isError?: boolean;
   };
-  const parts = r.content ?? [];
+  const parts = Array.isArray(r.content)
+    ? r.content.filter((part) => part && typeof part === "object")
+    : [];
   const textParts = parts
     .filter(
       (p): p is { type: "text"; text: string } => p.type === "text" && typeof p.text === "string",
@@ -101,7 +103,11 @@ export function flattenToolResult(result: unknown): DriverResult {
   }
   const imagePart = parts.find((p) => p.type === "image" && typeof p.data === "string");
   return {
-    isError: r.isError === true,
+    isError:
+      r.isError === true ||
+      data.status === "refused" ||
+      data.status === "error" ||
+      data.ok === false,
     data,
     text,
     ...(imagePart?.data
@@ -196,7 +202,7 @@ export class McpStdioDriver implements Driver {
       } catch {
         continue;
       }
-      if (message.method !== undefined || typeof message.id !== "number") continue;
+      if (!message || message.method !== undefined || typeof message.id !== "number") continue;
       const entry = this.pending.get(message.id);
       if (!entry) continue;
       this.pending.delete(message.id);
@@ -287,7 +293,8 @@ export class McpStdioDriver implements Driver {
       };
       signal?.addEventListener("abort", stop, { once: true });
       answer
-        .then((result) => resolve(flattenToolResult(result)), reject)
+        .then(flattenToolResult)
+        .then(resolve, reject)
         .finally(() => signal?.removeEventListener("abort", stop));
     });
   }

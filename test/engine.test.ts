@@ -780,10 +780,14 @@ describe("typing", () => {
       ["type_text", "x\ty\n"],
     ]);
     // The app says that the keyboard is in a cell, so a Tab does not lead to a password field, and nobody has to look for one.
-    expect(of("get_window_state").filter(({ session }) => session === "vixi")).toEqual([]);
+    const passwordChecks = () =>
+      of("get_window_state").filter(
+        ({ session, max_elements }) => session === "vixi" && max_elements === 2000,
+      );
+    expect(passwordChecks()).toHaveLength(0);
     // Unless the agent names the field it starts from.
     await call("computer_act", { app: "Notes", steps: [type({ ref: "e2", text: "x\ty" })] });
-    expect(of("get_window_state").some(({ session }) => session === "vixi")).toBe(true);
+    expect(passwordChecks()).toHaveLength(1);
     // What is no cell gets a click, and so does a cell with a key held.
     const before = of("run_steps").length;
     const held = click({ x: 150, y: 140, modifiers: ["shift"] });

@@ -195,7 +195,7 @@ A step goes to the window its ref is in, or window_id, or where the step before 
   {
     name: "computer_session",
     description:
-      "status: what you hold and what waits for the user. release: let go of your windows. stop: also cancel what is running.",
+      "status: which computer this is, what you hold and what waits for the user. release: let go of your windows. stop: also cancel this session's calls.",
     inputSchema: schema({ action: { type: "string", enum: ["status", "release", "stop"] } }, [
       "action",
     ]),

@@ -9,7 +9,7 @@ const NAME = "vixi-computer";
 export function resolvedMcpEntry(): { command: string; args: readonly string[] } {
   const cli = NodeURL.fileURLToPath(new URL("./cli.mjs", import.meta.url));
   if (NodeFS.existsSync(cli)) {
-    return { command: "node", args: [cli, "mcp"] };
+    return { command: process.execPath, args: [cli, "mcp"] };
   }
   return { command: "npx", args: ["-y", "vixi-computer", "mcp"] };
 }
@@ -64,14 +64,20 @@ export function install(options: { readonly write?: boolean } = {}): string {
       "",
     );
   }
-  const args = entry.args.join(" ");
+  const command = [entry.command, ...entry.args].map(shellWord).join(" ");
   lines.push(
     "CLI registration:",
-    `  claude mcp add --scope user ${NAME} -- ${entry.command} ${args}`,
-    `  codex mcp add ${NAME} -- ${entry.command} ${args}`,
+    `  claude mcp add --scope user ${NAME} -- ${command}`,
+    `  codex mcp add ${NAME} -- ${command}`,
     "",
     "Any MCP client (JSON):",
     JSON.stringify({ mcpServers: { [NAME]: entry } }, null, 2),
   );
   return lines.join("\n");
+}
+
+/** A literal path in the printed registration commands (PowerShell on Windows). */
+function shellWord(word: string): string {
+  if (/^[a-zA-Z0-9_./-]+$/.test(word)) return word;
+  return `'${word.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
 }

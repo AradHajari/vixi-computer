@@ -11,7 +11,6 @@ import {
   num,
   refusePrivate,
   str,
-  windowArgs,
   type Args,
   type DeskOptions,
   type Run,
@@ -23,7 +22,7 @@ import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
 import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
 import { pause } from "./presence.ts";
-import { kindOf, privateIn, privateInTitle } from "./private.ts";
+import { kindOf, privateInTitle } from "./private.ts";
 import {
   Refused,
   type CallerContext,
@@ -43,8 +42,6 @@ import { blocked, type AppWindow } from "./windows.ts";
 const HEALTH_OK_TTL_MS = 60_000;
 /** How long a step without a visible effect gets to have one after all. */
 const LATE_MS = 250;
-/** How old a list of windows may be for the live view to know what it must not show. */
-const LIST_MS = 3000;
 
 const USES_WINDOWS: ReadonlySet<ComputerToolName> = new Set([
   "computer_observe",
@@ -164,7 +161,7 @@ export class ComputerEngine {
   async stop(threadId?: string): Promise<{ cancelled: number; released: number }> {
     const { consent, control, leases, memories, drivers } = this.desk;
     const mine = [...this.runs.keys()].filter(
-      (run) => !threadId || run.caller.threadId === threadId,
+      (run) => threadId === undefined || run.caller.threadId === threadId,
     );
     for (const run of mine) run.abort();
     const released = leases.release(threadId);
@@ -213,13 +210,7 @@ export class ComputerEngine {
       // Inspect visible non-chat windows so Finder previews and browser/editor private tabs block full_screen too.
       for (const window of shown) {
         if (kindOf(window) === "letters") continue;
-        const state = await desk.drive(run, "get_window_state", {
-          ...windowArgs(window),
-          tree_format: "elements",
-          max_elements: 1500,
-          include_screenshot: false,
-        });
-        if (!state.isError) refusePrivate(window, privateIn(window, state.data));
+        await this.reader.checkWindow(window, run.signal);
       }
     };
     let shot: DriverResult;
@@ -237,9 +228,9 @@ export class ComputerEngine {
       throw error;
     }
     const { isError, text, image } = shot;
-    if (isError) return fail("driver_error", text);
+    if (isError || !image) return fail("driver_error", text || "No picture was returned.");
     desk.consent.audit({ type: "observe", threadId: run.caller.threadId, appId: "desktop" });
-    return { status: "ok", result: image ? { screenshots: [image] } : {} };
+    return { status: "ok", result: { screenshots: [image] } };
   }
 
   private async act(run: Run, args: Args): Promise<ToolOutcome> {
@@ -258,19 +249,6 @@ export class ComputerEngine {
     const named = this.steps.windowsOf(run, steps).flatMap((id) => desk.windows.known(id) ?? []);
     const windows = [...new Set([start, ...named])];
     desk.take(run, windows, "act", true);
-    // Verify current window contents are not a private file before acting (always for file managers and unobserved windows).
-    const memory = desk.memory(run);
-    for (const window of windows) {
-      if (kindOf(window) === "letters") continue;
-      if (kindOf(window) !== "list" && memory.outline(window.windowId) !== undefined) continue;
-      const state = await desk.drive(run, "get_window_state", {
-        ...windowArgs(window),
-        tree_format: "elements",
-        max_elements: 1500,
-        include_screenshot: false,
-      });
-      if (!state.isError) refusePrivate(window, privateIn(window, state.data));
-    }
 
     const outcome = await this.steps
       .run(run, start, steps, num(args.delay_ms) ?? 0)
@@ -415,29 +393,17 @@ export class ComputerEngine {
   // Live view
 
   private async captureWindow(windowId: number): Promise<CapturedFrame | undefined> {
-    const { windows, now } = this.desk;
-    if (!windows.known(windowId) || now() - windows.listedAt > LIST_MS) {
-      try {
-        await windows.list();
-      } catch {
-        // Never capture using stale cached window metadata when refresh fails.
-        return undefined;
-      }
-    }
-    const window = windows.known(windowId);
+    const { windows, control } = this.desk;
+    const available = () => !control.refusal(windowId) && !this.handoffs.waitingFor(windowId);
+    if (!available() || (await this.desk.isLocked())) return undefined;
+    const { shown } = await windows.listSnapshot();
+    const window = shown.find((w) => w.windowId === windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;
-    if (privateInTitle(window, window.title)) return undefined;
-    const { image } = await this.desk.system("get_window_state", {
-      ...windowArgs(window),
-      include_accessibility_tree: false,
-      display_only: true,
-      screenshot_format: "jpeg",
-      screenshot_quality: 75,
-      max_image_dimension: 1280,
-    });
-    if (!image) return undefined;
+    refusePrivate(window, privateInTitle(window, window.title));
+    const { image } = await this.reader.checkWindow(window, undefined, true);
+    if (!image || !available() || windows.known(windowId)?.pid !== window.pid) return undefined;
     const mime = image.mime.includes("jpeg") ? "image/jpeg" : "image/png";
-    return { mime, data: image.data, ...imageSize(image.data) };
+    return { pid: window.pid, mime, data: image.data, ...imageSize(image.data) };
   }
 
   private streamCursor(windowId: number): StreamFrame["cursor"] {

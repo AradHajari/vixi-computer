@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import type { StreamFrame } from "./protocol.ts";
 
 export interface CapturedFrame {
+  readonly pid?: number;
   readonly mime: StreamFrame["mime"];
   /** base64 */
   readonly data: string;
@@ -34,6 +35,7 @@ interface Subscriber {
 
 interface WindowLoop {
   readonly windowId: number;
+  pid?: number;
   readonly subscribers: Map<string, Subscriber>;
   intervalMs: number;
   timer: unknown;
@@ -188,7 +190,8 @@ export class StreamHub {
     }
     loop.running = false;
     if (loop.stopped) return;
-    if (!frame) {
+    // A reused window number must never move a viewer into another process.
+    if (!frame || (loop.pid !== undefined && loop.pid !== frame.pid)) {
       const subs = [...loop.subscribers.values()];
       this.endLoop(loop);
       for (const sub of subs) {
@@ -200,6 +203,7 @@ export class StreamHub {
       }
       return;
     }
+    if (frame.pid !== undefined) loop.pid = frame.pid;
     const now = this.now();
     const hash = frameHash(frame.data);
     const cursor = this.cursorFor(loop.windowId);

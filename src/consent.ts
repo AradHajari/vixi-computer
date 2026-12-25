@@ -264,7 +264,7 @@ export class ConsentStore {
     if (!ALWAYS_ASK_REASONS.has(c.reason) && (auto || this.always.has(this.alwaysKey(c)))) {
       return undefined;
     }
-    const existing = [...this.pending.values()].find(
+    const existing = this.list().find(
       (p) =>
         p.threadId === c.threadId &&
         p.appId === c.appId &&
@@ -309,6 +309,7 @@ export class ConsentStore {
     const request = this.pending.get(requestId);
     if (!request) return false;
     this.pending.delete(requestId);
+    if (this.now() - request.createdAt >= ONCE_MS) return false;
     const alwaysAsk = ALWAYS_ASK_REASONS.has(request.reason);
     const effective: ConsentScope = alwaysAsk && scope !== "deny" ? "once" : scope;
     const now = this.now();
@@ -335,6 +336,10 @@ export class ConsentStore {
   }
 
   list(): ReadonlyArray<ConsentRequest> {
+    const now = this.now();
+    for (const [id, request] of this.pending) {
+      if (now - request.createdAt >= ONCE_MS) this.pending.delete(id);
+    }
     return [...this.pending.values()];
   }
 

@@ -12,7 +12,7 @@ import { VERSION } from "./version.ts";
 const USAGE = `vixi-computer ${VERSION}
   setup           get cua-driver ${CUA_DRIVER_VERSION} ready and answer the macOS permission prompts, once
   install         show how to add the MCP server to your agent (--write adds it to T3 Code / Vixi)
-  mcp             the MCP server on stdio (your agent runs this)
+  mcp [--device <hostname>]  serve MCP on stdio, optionally only on this computer
   status          whether the driver and the permissions are ready
   grants          apps that are always allowed
   revoke <app..>  take an always-allow back
@@ -69,7 +69,10 @@ async function main(command: string | undefined, args: ReadonlyArray<string>): P
     case "install":
       return say(install({ write: args.includes("--write") }));
     case "mcp":
-      return runMcpServer();
+      if (args.length && (args.length !== 2 || args[0] !== "--device" || !args[1]?.trim())) {
+        throw new Error("usage: vixi-computer mcp [--device <hostname>]");
+      }
+      return runMcpServer(args[1]);
     case "serve":
       await serve();
       return;
