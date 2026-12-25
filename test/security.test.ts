@@ -161,6 +161,12 @@ describe("Security & hardening", () => {
         ],
       }),
     ).toMatch(/points \[x, y\]/);
+    const click = (args: object) =>
+      validateToolArgs("computer_act", { app: "Calc", steps: [{ tool: "click", ...args }] });
+    expect(click({ x: 1, y: 2, count: 3 })).toBeUndefined();
+    expect(click({ x: 1, y: 2, count: 4 })).toMatch(/count must be an integer from 1 to 3/);
+    expect(click({ ref: "e1", count: 1 })).toBeUndefined();
+    expect(click({ ref: "e1", count: 3 })).toMatch(/needs x and y/);
     expect(validateToolArgs("computer_clipboard", { action: "write" })).toMatch(/text is required/);
   });
 

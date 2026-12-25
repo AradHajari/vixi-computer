@@ -899,7 +899,8 @@ export class StepRunner {
         !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
       if (tool === "type" && !mustType && (await isForDriver())) return undefined;
     }
-    if (at) return click(at, tool === "double_click" ? 2 : 1, tool === "right_click");
+    const count = tool === "double_click" ? 2 : ((args.count ?? 1) as Click["count"]);
+    if (at) return click(at, count, tool === "right_click");
     const [key = "", ...held] = keysOf(String(args.key)).reverse();
     const press: KeyPress[] =
       tool === "type"

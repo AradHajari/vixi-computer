@@ -17,7 +17,7 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
   the window and waits.
 - **Draws like a hand.** One press, the whole curve, one release, so a painting app gets a stroke and not a row of dashes.
 - **Reads little, and once.** A window is a short outline in which every control has a ref that stays the same. After steps the
-  agent gets only what changed. The whole tool list is 1,358 tokens.
+  agent gets only what changed. The whole tool list is 1,373 tokens.
 - **Batches its steps.** One `computer_act` call runs up to 50 of them, in several windows and apps if need be, and goes on in
   the dialogs they open.
 - **Careful by default.** Password managers are off limits, password fields can't be typed into, and terminals, System
@@ -145,15 +145,15 @@ follow your Mac's language, in 23 languages.
 
 ## Tools
 
-| Tool                 | What it does                                                                                                                                                                                                  |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `computer_list`      | List the open windows                                                                                                                                                                                         |
-| `computer_observe`   | Read one or several windows: an outline with a ref for each control, and a picture if asked for. All of it, matching lines, or only what changed                                                              |
-| `computer_act`       | Run a batch of up to 50 steps in one call, in one or several windows, and return what changed. Steps are click, double-click, right-click, type, press, set a value, menu, scroll, drag, hover, draw and wait |
-| `computer_app`       | Open an app in the background and read it, bring a window to the front, quit an app                                                                                                                           |
-| `computer_clipboard` | Read or write the clipboard, with your approval                                                                                                                                                               |
-| `computer_handoff`   | Give the window to you for a password, a code or a payment, and wait until you are done                                                                                                                       |
-| `computer_session`   | Show what the agent holds, let go of it, or stop                                                                                                                                                              |
+| Tool                 | What it does                                                                                                                                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `computer_list`      | List the open windows                                                                                                                                                                                                       |
+| `computer_observe`   | Read one or several windows: an outline with a ref for each control, and a picture if asked for. All of it, matching lines, or only what changed                                                                            |
+| `computer_act`       | Run a batch of up to 50 steps in one call, in one or several windows, and return what changed. Steps are click, double-click, triple-click, right-click, type, press, set a value, menu, scroll, drag, hover, draw and wait |
+| `computer_app`       | Open an app in the background and read it, bring a window to the front, quit an app                                                                                                                                         |
+| `computer_clipboard` | Read or write the clipboard, with your approval                                                                                                                                                                             |
+| `computer_handoff`   | Give the window to you for a password, a code or a payment, and wait until you are done                                                                                                                                     |
+| `computer_session`   | Show what the agent holds, let go of it, or stop                                                                                                                                                                            |
 
 This is a window as an agent reads it, and what it gets back after typing into it:
 

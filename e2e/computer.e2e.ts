@@ -160,6 +160,23 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     expect(front()).toBe(before);
   });
 
+  it("replaces a line that three clicks have selected", async () => {
+    const before = front();
+    const { image } = await agent.call("computer_observe", { app: APP, screenshot: true });
+    const scale = jpegWidth(Buffer.from(image!, "base64")) / 500;
+    const outcome = await agent.call("computer_act", {
+      app: APP,
+      steps: [
+        { tool: "set_value", name: "Title", value: "one two three" },
+        { tool: "click", x: 30 * scale, y: 53 * scale, count: 3 },
+        { tool: "type", text: "four" },
+      ],
+    });
+    expect(outcome).toMatchObject({ status: "ok" });
+    expect(outcome.text).toMatch(/textfield e\d+ "Title" = "four"\n/);
+    expect(front()).toBe(before);
+  });
+
   it("types in two windows of one app in turn", async () => {
     const before = front();
     const { text } = await agent.call("computer_list", { app: APP });
@@ -248,6 +265,7 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
       const steps = [
         { tool: "hover", x: 200 * scale, y: 132 * scale },
         { tool: "double_click", ...at },
+        { tool: "click", ...at, count: 3 },
         { tool: "click", ...at, modifiers: ["shift"] },
         { tool: "right_click", ...at },
         { tool: "press", key: "shift+a" },
@@ -263,7 +281,15 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
       "move 100 100",
     ]);
     expect(got.filter((line) => !line.startsWith("move"))).toEqual([
-      ...["left 100 100 1", "left 100 100 2", "shift+left 100 100 1", "right 100 100 1"],
+      ...[
+        "left 100 100 1",
+        "left 100 100 2",
+        "left 100 100 1",
+        "left 100 100 2",
+        "left 100 100 3",
+        "shift+left 100 100 1",
+        "right 100 100 1",
+      ],
       ...["key shift+0 A", "key 21 4", "key 49  ", "key shift+46 M", expect.stringMatching(/ ö$/)],
       "key 36",
     ]);

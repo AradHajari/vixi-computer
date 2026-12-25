@@ -17,7 +17,7 @@ export interface PenJob {
 /** A click, or without a count only a move of the mouse. */
 export interface Click {
   readonly at: WindowPoint;
-  readonly count: 0 | 1 | 2;
+  readonly count: 0 | 1 | 2 | 3;
   readonly isRight: boolean;
   readonly modifiers: ReadonlyArray<string>;
 }

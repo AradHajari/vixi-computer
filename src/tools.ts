@@ -52,6 +52,7 @@ const MAX_STROKES = 50;
 const MAX_POINTS = 2000;
 const MAX_STROKE_MS = 10_000;
 const MAX_TIMES = 50;
+const MAX_CLICKS = 3;
 const MAX_WAIT_MS = 60_000;
 
 const target = {
@@ -135,7 +136,7 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
     name: "computer_act",
     description: `Runs a batch of up to ${MAX_STEPS} steps in the background, without the user's mouse or keyboard focus, and returns what changed in each window: no need to observe afterwards. Put everything you already know how to do into one call. It stops at the first step that fails.
 Steps, all flat like {"tool":"click","ref":"e12"}:
-click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers; "B2:D9" as a ref of click selects these cells
+click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers; count of click (3 at x, y selects a line or paragraph); "B2:D9" as a ref of click selects these cells
 type: text, ref; a tab or line break in it goes to the next cell or line, so one step fills a table; what you type into a cell is entered
 press: key ("cmd+s", "return"), times, ref
 set_value: ref, value; replaces and confirms a field's text, moves a slider, picks from a pop-up
@@ -303,6 +304,11 @@ function checkStep({ tool, args }: Step): string | undefined {
   }
   const whole = given.length === pixels.length;
   const isNamed = NAMED.some((key) => isText(args[key]));
+  if (args.count !== undefined && args.count !== 1) {
+    const odd = range(args, "count", 1, MAX_CLICKS);
+    // Whatever takes several clicks, such as a line of text, is at a point. The driver leaves the count out on a ref.
+    if (odd || !whole) return odd ?? "a count needs x and y, not a ref";
+  }
   switch (tool) {
     case "click":
     case "double_click":

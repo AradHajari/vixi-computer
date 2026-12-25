@@ -976,6 +976,7 @@ describe("typing", () => {
     const steps = [
       click({ x: 100, y: 200, modifiers: ["shift"] }),
       { tool: "double_click", x: 100, y: 200 },
+      click({ x: 100, y: 200, count: 3 }),
       { tool: "right_click", x: 100, y: 200 },
       press("cmd+shift+Z"),
       press("tab", { times: 2 }),
@@ -987,6 +988,7 @@ describe("typing", () => {
     expect(byHand).toEqual([
       "11 shift+left 1 at 50,100",
       "11 left 2 at 50,100",
+      "11 left 3 at 50,100",
       "11 right 1 at 50,100",
       "11 cmd+shift+z at 50,100",
       "11 tab tab at 50,100",
@@ -999,7 +1001,7 @@ describe("typing", () => {
     await call("computer_observe", { app: "Notes", screenshot: true });
     await call("computer_act", { app: "Notes", steps: [steps[0], steps.at(-1), press("tab")] });
     expect(sent(of("run_steps")).map(([tool]) => tool)).toEqual(["click"]);
-    expect(byHand.slice(7).map((step) => step.replace(/ at .*/, ""))).toEqual([
+    expect(byHand.slice(8).map((step) => step.replace(/ at .*/, ""))).toEqual([
       "11 left 0",
       "11 tab",
     ]);
