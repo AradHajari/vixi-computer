@@ -320,7 +320,10 @@ export function hasNew(before: Outline | undefined, after: Outline, text: string
       0,
     );
   const needed = new Map<string, number>();
-  for (const line of text.split(/\s*[\n\t]\s*/).filter(Boolean)) {
+  for (const line of text
+    .trim()
+    .split(/\s*[\n\t]\s*/)
+    .filter(Boolean)) {
     needed.set(line, (needed.get(line) ?? 0) + 1);
   }
   return (

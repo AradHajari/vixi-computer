@@ -1071,33 +1071,43 @@ describe("typing", () => {
         },
       });
       await call("computer_observe", { app: "Notes" });
-      const outcome = await call("computer_act", { app: "Notes", steps: [type({ text: "Bye" })] });
+      const outcome = await call("computer_act", {
+        app: "Notes",
+        steps: [type({ text: "Bye " })],
+      });
       expect([outcome.status, typed]).toEqual([status, 1]);
     }
   });
 
-  it("makes a selection from one click to another in one go, in front", async () => {
-    let front = false;
-    const { call, of, byHand } = world({
-      engine: {
-        foreground: {
-          idleMs: async () => 60_000,
-          wait: async () => undefined,
-          frontmost: async () => (front ? { pid: 100, windowId: 11 } : { pid: 200, windowId: 21 }),
-        },
+  it("does not take the text of an earlier step for one that did not get in", async () => {
+    let typed = 0;
+    const { call } = world({
+      tools: {
+        get_window_state: () =>
+          answer({
+            snapshot_id: "s1",
+            elements: [{ element_index: 1, role: "AXTextArea", value: typed ? "Bye" : "Hello" }],
+          }),
+        run_steps: () => (typed++ ? answer({}, "delivered 0 of 3", { isError: true }) : answer()),
       },
-      tools: { bring_to_front: ({ window_id }) => ((front = window_id === 11), answer()) },
     });
-    await call("computer_observe", { app: "Notes", screenshot: true });
-    const steps = [
-      click({ x: 100, y: 200 }),
-      click({ x: 200, y: 300, modifiers: ["shift"] }),
-      click({ x: 100, y: 200 }),
-    ];
+    await call("computer_observe", { app: "Notes" });
+    const steps = [type({ text: "Bye" }), type({ text: "Bye" })];
     const outcome = await call("computer_act", { app: "Notes", steps });
-    expect(result(outcome).foreground).toBe(true);
-    expect(byHand).toEqual(["11 left 1 at 50,100", "11 left 1 at 50,100"]);
-    expect(sent(of("run_steps"))).toEqual([["click", 200, 300, ["shift"]]]);
+    expect([outcome.status, typed]).toEqual(["error", 2]);
+  });
+
+  it("makes the click that a selection starts from by itself, also on a button", async () => {
+    const { call, of, byHand } = world({});
+    await call("computer_observe", { app: "Notes", screenshot: true });
+    const button = click({ x: 60, y: 40 });
+    const steps = [button, click({ x: 200, y: 300, modifiers: ["shift"] }), button];
+    await call("computer_act", { app: "Notes", steps });
+    expect(byHand).toEqual(["11 left 1 at 30,20"]);
+    expect(sent(of("run_steps"))).toEqual([
+      ["click", 200, 300, ["shift"]],
+      ["click", 60, 40],
+    ]);
   });
 
   it("leaves a key to the driver where nobody can tell which process has the keyboard", async () => {
