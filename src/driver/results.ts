@@ -80,6 +80,12 @@ export function menuItems({ message }: Failure): { at: number; items: string[] }
 export const isUntyped = ({ message }: Failure): boolean => /delivered 0 of \d/.test(message);
 
 /**
+ * Whether the driver missed some of a text. It goes by how much longer the field got, which is less than the text, or nothing,
+ * where that has taken the place of a selection.
+ */
+export const isShort = ({ message }: Failure): boolean => /delivered \d+ of \d/.test(message);
+
+/**
  * Whether the driver took a window for one that is not on the screen, and typed nothing. It does so where an app lists a
  * window twice, as Safari does beside its suggestions.
  */

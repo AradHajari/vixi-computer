@@ -9,6 +9,7 @@ import {
   isAddressRefused,
   isElsewhere,
   isIgnored,
+  isShort,
   isStale,
   isUnanswered,
   isTakenForHidden,
@@ -22,7 +23,15 @@ import {
 } from "./driver/results.ts";
 import { describeStep } from "./labels.ts";
 import { UserActiveError } from "./leases.ts";
-import { ADDRESS, contains, everyNode, isBlank, isPressedAt, type Node } from "./outline.ts";
+import {
+  ADDRESS,
+  contains,
+  everyNode,
+  hasNew,
+  isBlank,
+  isPressedAt,
+  type Node,
+} from "./outline.ts";
 import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
 import { PenError, type Click, type KeyPress } from "./pen.ts";
@@ -64,6 +73,8 @@ function asFailure(error: unknown): Failure {
 const GONE: Failure = { code: NOT_THERE, message: "the window is gone" };
 /** A step that only works in front, and another app stays there. */
 const COVERED: Failure = { code: "", message: "the window did not come to the front" };
+/** As the driver says of a step that only works in front. */
+const IN_FRONT: Failure = { code: "background_unavailable", message: "" };
 /** Another window is in front of the one a step was meant for. */
 const MOVED: Failure = { code: "", message: "another window opened" };
 
@@ -432,6 +443,15 @@ export class StepRunner {
         todo.splice(at--, todo.length, ...tasksFrom(index, { tool: "click", args }));
         continue;
       }
+      if (target && isOnTop && this.startsSpan(run, target, step, next?.step)) {
+        const { step: end } = next!;
+        const { x, y } = step.args;
+        todo.splice(at--, 2, {
+          ...task,
+          step: { ...end, args: { ...end.args, from: { x, y } } },
+        });
+        continue;
+      }
       await this.giveKeyboard(run, target, step);
       const clicked = isOpen && (await this.clicked(run, target, step, field));
       if (clicked) {
@@ -514,6 +534,28 @@ export class StepRunner {
     return { tool: "click", args: { ref: args.value, window_id: windowId } };
   }
 
+  /**
+   * Whether a click only says where the next one, which holds Shift, starts from. That one works in front alone, and on the way
+   * there an app may forget the start, so the two are made together.
+   */
+  private startsSpan(run: Run, window: AppWindow, step: Step, next: Step | undefined): boolean {
+    const { x, y, window_id = window.windowId, ...more } = step.args;
+    if (this.desk.platform !== "darwin") return false;
+    if (step.tool !== "click" || next?.tool !== "click" || !holdsShift(next.args)) return false;
+    if (!byPixel(step) || !byPixel(next) || Object.keys(more).length > 0) return false;
+    if ((next.args.window_id ?? window.windowId) !== window_id) return false;
+    const memory = this.desk.memory(run);
+    const outline = memory.outline(window.windowId);
+    const at = memory.toPoint(window.windowId, x, y, window.bounds);
+    if (!outline || isBlank(outline) || !at) return false;
+    return !this.isSheet(run, window) && !isPressedAt(outline, at);
+  }
+
+  /** Whether it is a sheet, or another window that takes clicks only in front. */
+  private isSheet(run: Run, { appId, windowId }: AppWindow): boolean {
+    return ONLY_IN_FRONT.test(appId) || this.desk.memory(run).nameBox(windowId) !== undefined;
+  }
+
   private fieldAfter(
     run: Run,
     { windowId }: AppWindow,
@@ -587,6 +629,18 @@ export class StepRunner {
     return !(
       (await this.leaveObject(run, window, box)) && (await this.soon(run, isFree, LEAVE_MS))
     );
+  }
+
+  /**
+   * A new LibreOffice document has the front, but not the keyboard, and takes the first click for the one that activates its
+   * window, until it is told once more that it is the key one.
+   */
+  private async wake(run: Run, window: AppWindow): Promise<void> {
+    const { desk } = this;
+    if (!ONLY_IN_FRONT.test(window.appId) || !(await desk.focus(window)).nowhere) return;
+    const { pid, windowId } = window;
+    await desk.makeKey({ pid, windowId, again: true });
+    await this.soon(run, async () => !(await desk.focus(window)).nowhere);
   }
 
   /** Whether an app gets there in the time it may take to say so. */
@@ -744,13 +798,21 @@ export class StepRunner {
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
     const watch = seen ? this.accompany(window, message, step) : undefined;
     try {
-      const failure = await this.send(run, window, step, { last });
+      // Without a try from behind, as the click it starts from would be made twice.
+      const failure = step.args.from ? IN_FRONT : await this.send(run, window, step, { last });
       if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
       const inFront = async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
           if (!(await desk.raise(run, window))) return COVERED;
+          await this.wake(run, window);
+          const { from } = step.args as { from?: Args };
+          if (from) {
+            const first = { tool: "click", args: from } as const;
+            const missed = await this.send(run, window, first, { last: false });
+            if (missed) return missed;
+          }
           return await this.send(run, window, step, { last, inForeground: true });
         } finally {
           desk.overlay.interactive(true);
@@ -853,7 +915,13 @@ export class StepRunner {
     const [node] = desk.memory(run).find(window.windowId, step.args);
     const failure =
       failureOf(result) ?? (step.tool === "click" && node?.cell ? missOf(result) : undefined);
-    if (!failure || isRetry) return failure;
+    if (!failure) return undefined;
+    if (step.tool === "type" && isShort(failure)) {
+      const before = desk.memory(run).outline(window.windowId);
+      const after = await this.reader.refresh(run, window);
+      if (hasNew(before, after, String(step.args.text))) return undefined;
+    }
+    if (isRetry) return failure;
     if (step.tool === "type" && !named(step) && isTakenForHidden(failure) && window.isShown) {
       return this.send(run, window, step, { ...how, byHand: true }, true);
     }
@@ -901,10 +969,9 @@ export class StepRunner {
     const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
     if (!isBlank(outline)) {
       if (window.layer !== 0) return undefined;
-      const isSheet = ONLY_IN_FRONT.test(window.appId) || memory.nameBox(windowId) !== undefined;
       const isMany = tool === "double_click" || (num(args.count) ?? 1) > 1;
       const isDriverClick = (at: WindowPoint) =>
-        isSheet || (!isMany && (holdsShift(args) || isPressedAt(outline, at)));
+        this.isSheet(run, window) || (!isMany && (holdsShift(args) || isPressedAt(outline, at)));
       if (at && isDriverClick(at)) return undefined;
       const isForDriver = async () =>
         !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
@@ -928,7 +995,7 @@ export class StepRunner {
     const memory = this.desk.memory(run);
     const node = memory.find(windowId, args)[0];
     const token = node && memory.token(windowId, node, tool !== "set_value");
-    const { ref, name, role, window_id, modifiers, ...rest } = args;
+    const { ref, name, role, window_id, modifiers, from: _from, ...rest } = args;
     const where: Args = token ? { element_token: token } : {};
     const held = modifiers === undefined ? {} : { modifier: modifiers };
     // The driver waits about 300 ms after a step for the window to settle. Between steps the next one looks for itself.

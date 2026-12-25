@@ -295,6 +295,17 @@ export function* everyNode(nodes: ReadonlyArray<Node>): Generator<Node> {
   }
 }
 
+/** Whether some text is in a window that was not there before, or once more than it was: each of its lines. */
+export function hasNew(before: Outline | undefined, after: Outline, text: string): boolean {
+  const count = (outline: Outline | undefined, line: string) =>
+    [...everyNode(outline?.nodes ?? [])].reduce(
+      (sum, { label, value }) => sum + (value ?? label).split(line).length - 1,
+      0,
+    );
+  const lines = [...new Set(text.split(/\s*[\n\t]\s*/).filter(Boolean))];
+  return lines.length > 0 && lines.every((line) => count(after, line) > count(before, line));
+}
+
 // Refs
 
 function groupBy(nodes: ReadonlyArray<Node>, keyOf: (node: Node) => string | undefined) {

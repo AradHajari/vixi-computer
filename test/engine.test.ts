@@ -1056,6 +1056,50 @@ describe("typing", () => {
     }
   });
 
+  it("believes the window and not the count when text took the place of a selection", async () => {
+    for (const [value, status] of [
+      ["Bye", "ok"],
+      ["Hello there", "error"],
+    ]) {
+      let typed = 0;
+      const area = (text = "") => [{ element_index: 1, role: "AXTextArea", value: text }];
+      const { call } = world({
+        tools: {
+          get_window_state: () =>
+            answer({ snapshot_id: "s1", elements: area(typed ? value : "Hello there") }),
+          run_steps: () => (typed++, answer({}, "delivered 0 of 3", { isError: true })),
+        },
+      });
+      await call("computer_observe", { app: "Notes" });
+      const outcome = await call("computer_act", { app: "Notes", steps: [type({ text: "Bye" })] });
+      expect([outcome.status, typed]).toEqual([status, 1]);
+    }
+  });
+
+  it("makes a selection from one click to another in one go, in front", async () => {
+    let front = false;
+    const { call, of, byHand } = world({
+      engine: {
+        foreground: {
+          idleMs: async () => 60_000,
+          wait: async () => undefined,
+          frontmost: async () => (front ? { pid: 100, windowId: 11 } : { pid: 200, windowId: 21 }),
+        },
+      },
+      tools: { bring_to_front: ({ window_id }) => ((front = window_id === 11), answer()) },
+    });
+    await call("computer_observe", { app: "Notes", screenshot: true });
+    const steps = [
+      click({ x: 100, y: 200 }),
+      click({ x: 200, y: 300, modifiers: ["shift"] }),
+      click({ x: 100, y: 200 }),
+    ];
+    const outcome = await call("computer_act", { app: "Notes", steps });
+    expect(result(outcome).foreground).toBe(true);
+    expect(byHand).toEqual(["11 left 1 at 50,100", "11 left 1 at 50,100"]);
+    expect(sent(of("run_steps"))).toEqual([["click", 200, 300, ["shift"]]]);
+  });
+
   it("leaves a key to the driver where nobody can tell which process has the keyboard", async () => {
     const { call, of } = world({
       press: async () => {
@@ -1508,6 +1552,13 @@ describe("what an agent is not let into", () => {
       ...of("run_steps"),
       ...ofAgain("get_desktop_state"),
     ]).toEqual([]);
+  });
+
+  it("lists a window with a private file open without the file's name", async () => {
+    const { call } = world({ tools: { list_windows: titled(".env — Edited") } });
+    const text = JSON.stringify(await call("computer_list", {}));
+    expect(text).toContain("a private file");
+    expect(text).not.toContain(".env");
   });
 
   it("asks for a picture of the full screen with nothing that the driver refuses", async () => {

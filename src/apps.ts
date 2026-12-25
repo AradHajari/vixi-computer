@@ -3,6 +3,7 @@ import { fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts
 import { safeName } from "./labels.ts";
 import { wrapScreenText } from "./policy.ts";
 import { pause } from "./presence.ts";
+import { PRIVATE_TITLE, privateInTitle } from "./private.ts";
 import { Refused, type ToolOutcome } from "./protocol.ts";
 import { together, type Reader } from "./reader.ts";
 import { mainFirst, type AppWindow, type Target } from "./windows.ts";
@@ -33,12 +34,13 @@ export class Apps {
       (a) => !filter || a.appId.toLowerCase() === filter || a.name.toLowerCase().includes(filter),
     );
     const { front } = windows;
-    const lines = apps.flatMap(({ name, pid, windows: own }) =>
+    const lines = apps.flatMap(({ appId, name, pid, windows: own }) =>
       own.map(({ windowId, title }) => {
         const isUsers = front?.pid === pid && front?.windowId === windowId;
         const isHidden = windows.known(windowId)?.isShown === false;
         const note = isUsers ? " (in front, the user's)" : isHidden ? " (not on the screen)" : "";
-        return `${windowId} ${name} ${JSON.stringify(title)}${note}`;
+        const shown = privateInTitle({ appId, name }, title) ? PRIVATE_TITLE : title;
+        return `${windowId} ${name} ${JSON.stringify(shown)}${note}`;
       }),
     );
     const idle = apps.filter((app) => app.windows.length === 0).map(({ name }) => name);
