@@ -181,7 +181,7 @@ A step goes to the window its ref is in, or window_id, or where the step before 
   {
     name: "computer_handoff",
     description:
-      "Hands a window to the user for something only they should do (a password, 2FA, a payment, a system prompt), and waits until they press Continue.",
+      "Asks the user to handle a password, 2FA, payment or system prompt. Tell them which window to open first. The banner waits for Continue without bringing the window forward.",
     inputSchema: schema(
       {
         ...target,

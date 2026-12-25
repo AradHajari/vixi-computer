@@ -161,12 +161,12 @@ on the computer named in the request.
 
 ## Staying in control
 
-| To                                   | Use                                                                               |
-| ------------------------------------ | --------------------------------------------------------------------------------- |
-| Stop the agent in one window         | **Stop** in the bar at the bottom of that window. **Let Vixi continue** undoes it |
-| Use a window the agent is working in | **Take over**, and **Hand back to Vixi** when you are done                        |
-| Do the step only you can do          | The agent asks in a banner on the window. Press **Continue** when you are ready   |
-| Stop everything                      | `node dist/cli.mjs stop`                                                          |
+| To                                   | Use                                                                                |
+| ------------------------------------ | ---------------------------------------------------------------------------------- |
+| Stop the agent in one window         | **Stop** in the bar at the bottom of that window. **Let Vixi continue** undoes it  |
+| Use a window the agent is working in | **Take over**, and **Hand back to Vixi** when you are done                         |
+| Do the step only you can do          | Open the requested window yourself and press **Continue** on its banner when ready |
+| Stop everything                      | `node dist/cli.mjs stop`                                                           |
 
 The bar shrinks to a dot after a moment and opens when you point at it. After 15 seconds without work the outline fades, and
 after 90 seconds everything is gone. If you put a window of your own on top, it covers the agent's cursor too. The labels

@@ -202,16 +202,21 @@ describe("handoff", () => {
     expect(result(await waiting)).toEqual({ continued: false, timed_out: true });
   });
 
-  it("raises the window only when nobody is at the keyboard", async () => {
-    for (const [idle, raised] of [
-      [500, 0],
-      [60_000, 1],
-    ] as const) {
-      const { call, of } = world({ engine: { foreground: { idleMs: async () => idle } } });
-      void call("computer_handoff", { app: "Notes", message, timeout_ms: 1000 });
-      await settle();
-      expect(of("bring_to_front")).toHaveLength(raised);
-    }
+  it.each([500, 3001, 60_000])("keeps focus during a handoff after %i ms idle", async (idle) => {
+    const { call, of, press, log } = world({
+      engine: {
+        foreground: {
+          idleMs: async () => idle,
+          frontmost: async () => ({ pid: 100, windowId: 12 }),
+        },
+      },
+    });
+    const waiting = call("computer_handoff", { window_id: 11, message });
+    await settle();
+    expect(log.at(-1)).toBe(`banner ${message}`);
+    expect(of("bring_to_front")).toEqual([]);
+    press(button("handoff_continue"));
+    expect(result(await waiting)).toEqual({ continued: true });
   });
 
   it("ends when the window closes", async () => {
