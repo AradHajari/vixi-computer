@@ -63,7 +63,7 @@ the pictures; anything else starts with a line of JSON that has the status.
 | `invalid`           | wrong arguments                                                 |
 | `stale_observation` | a ref or pixel is from before the window changed: read it again |
 | `lease_busy`        | another agent is using the window                               |
-| `user_active`       | the step needs the front window and you were typing             |
+| `user_active`       | the step could interrupt typing or move your keyboard focus     |
 | `user_stopped`      | you pressed Stop on the window                                  |
 | `user_took_over`    | you pressed Take over on the window                             |
 | `mac_locked`        | the lock screen is on, where macOS lets no app be used          |

@@ -81,6 +81,7 @@ export const ELEMENTS = [
 
 export interface World {
   readonly engine: ComputerEngine;
+  readonly drivers: Drivers;
   readonly consent: ConsentStore;
   /** Everything that happened, in order: driver calls by tool name, "cursor <label>", "set <state>", "pen". */
   readonly log: string[];
@@ -143,6 +144,7 @@ export function world(options: WorldOptions = {}): World {
   };
   const driver: Driver = {
     async call(name, args, callOptions) {
+      if (callOptions?.beforeSend) await callOptions.beforeSend();
       calls.push({ name, args });
       log.push(name);
       return (await tools[name]?.(args, callOptions)) ?? answer();
@@ -213,6 +215,7 @@ export function world(options: WorldOptions = {}): World {
   });
   return {
     engine,
+    drivers,
     consent,
     log,
     calls,

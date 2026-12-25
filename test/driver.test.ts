@@ -53,6 +53,32 @@ describe("a driver session", () => {
     expect(await both[1]).toMatchObject({ isError: true, data: { code: "no" } });
   });
 
+  it("checks the target once the queue clears and skips a refused command", async () => {
+    const { driver, calls, tools, reply } = await session();
+    const first = driver.call("read", {});
+    const beforeSend = vi.fn(async () => {
+      throw new Error("focus changed");
+    });
+    const next = driver.call("invoke_menu", {}, { beforeSend });
+    await later();
+    expect(beforeSend).not.toHaveBeenCalled();
+    reply(calls.at(-1)!.id!, {});
+    await first;
+    await expect(next).rejects.toThrow("focus changed");
+    expect(tools()).toEqual(["read"]);
+  });
+
+  it("honors Stop during the final target check", async () => {
+    const { driver, tools } = await session();
+    const stop = new AbortController();
+    const beforeSend = async () => stop.abort();
+    await expect(
+      driver.call("click", {}, { beforeSend, signal: stop.signal }),
+    ).rejects.toMatchObject({ code: "aborted" });
+    await driver.idle();
+    expect(tools()).toEqual([]);
+  });
+
   it("cancels what the driver is doing, and never sends what was stopped before its turn", async () => {
     const { driver, calls, tools } = await session();
     const stop = new AbortController();

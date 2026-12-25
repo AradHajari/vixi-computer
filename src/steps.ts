@@ -814,7 +814,6 @@ export class StepRunner {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
-          await desk.checkKeyboard(now());
           if (!(await desk.raise(run, now()))) return COVERED;
           return await this.send(run, now(), step, { last, inForeground: true });
         } finally {
@@ -900,8 +899,12 @@ export class StepRunner {
     const byHand = await this.byHand(run, window, step, how.byHand);
     if (byHand) {
       try {
-        await desk.checkKeyboard(window);
-        await orStopped(desk.drivers.during(byHand), run.signal);
+        const send = async () => {
+          await desk.checkKeyboard(window);
+          run.signal.throwIfAborted();
+          return byHand();
+        };
+        await orStopped(desk.drivers.during(send), run.signal);
       } catch (error) {
         if (!(error instanceof PenError)) throw error;
         // The driver finds its way to more dialogs that belong to another process.
@@ -923,18 +926,20 @@ export class StepRunner {
   ): Promise<Failure | undefined> {
     const { desk } = this;
     const { inForeground } = how;
-    // Focus can change during a password check, a cursor move or a retry.
-    await desk.checkKeyboard(window);
     if (step.tool === "menu") {
       // Foreground menu commands can outlast the native keyboard hold.
-      const args = { ...windowArgs(window), path: step.args.path, delivery_mode: "background" };
-      return failureOf(await desk.drive(run, "invoke_menu", args));
+      const args = { path: step.args.path, delivery_mode: "background" };
+      return failureOf(await desk.drive(run, "invoke_menu", args, window));
     }
-    const result = await desk.drive(run, "run_steps", {
-      ...windowArgs(window),
-      steps: this.driverSteps(run, window, step, how.last),
-      ...(inForeground ? { foreground_fallback: true } : {}),
-    });
+    const result = await desk.drive(
+      run,
+      "run_steps",
+      {
+        steps: this.driverSteps(run, window, step, how.last),
+        ...(inForeground ? { foreground_fallback: true } : {}),
+      },
+      window,
+    );
     const [node] = desk.memory(run).find(window.windowId, step.args);
     const failure =
       failureOf(result) ?? (step.tool === "click" && node?.cell ? missOf(result) : undefined);

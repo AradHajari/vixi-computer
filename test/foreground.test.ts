@@ -372,6 +372,29 @@ describe("another window of the app the user is in", () => {
     expect(of("run_steps")).toHaveLength(1);
   });
 
+  it("checks again after a driver starts up for a menu or a key", async () => {
+    const notes = { pid: 100, windowId: 11 };
+    const { drivers, call, of, at, byHand } = user(notes, 5000);
+    const get = drivers.get;
+    drivers.get = async (session) => {
+      if (session !== "vixi") at.front = safari;
+      return get(session);
+    };
+    expect(await call("computer_act", act(save))).toMatchObject({ code: "user_active" });
+    expect(of("invoke_menu")).toEqual([]);
+
+    at.front = notes;
+    drivers.get = get;
+    drivers.during = (work) => {
+      at.front = safari;
+      return work();
+    };
+    expect(await call("computer_act", act({ tool: "press", key: "a" }))).toMatchObject({
+      code: "user_active",
+    });
+    expect(byHand).toEqual([]);
+  });
+
   it("checks again after the cursor moves", async () => {
     const frontmost = vi
       .fn()

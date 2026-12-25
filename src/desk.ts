@@ -220,12 +220,16 @@ export class Desk {
     }
   }
 
-  async drive(run: Run, tool: string, args: Args): Promise<DriverResult> {
+  async drive(run: Run, tool: string, args: Args, input?: AppWindow): Promise<DriverResult> {
     run.signal.throwIfAborted();
     const { threadId } = run.caller;
     const session = threadId.slice(0, 64);
     await Promise.all(run.kept.values());
-    const result = await this.ask(threadId, tool, { ...args, session }, { signal: run.signal });
+    const command = { ...args, ...(input && windowArgs(input)), session };
+    const result = await this.ask(threadId, tool, command, {
+      signal: run.signal,
+      ...(input && { beforeSend: () => this.checkKeyboard(input) }),
+    });
     if (run.signal.aborted) throw new DriverTransportError("aborted", "stopped");
     return result;
   }
@@ -410,9 +414,10 @@ export class Desk {
    * Puts a window in front of everything, for a step whose click goes to whatever is on the screen at that place. Returns
    * whether it came: it must not be clicked if it did not, as another app's window may be there.
    */
-  async raise(run: Run, { pid, windowId }: AppWindow): Promise<boolean> {
+  async raise(run: Run, window: AppWindow): Promise<boolean> {
+    const { pid, windowId } = window;
     // By the driver: for a while after a step in the background it sends the app back if anyone else does this.
-    const raised = await this.drive(run, "bring_to_front", windowArgs({ pid, windowId }));
+    const raised = await this.drive(run, "bring_to_front", {}, window);
     if (raised.isError) return false;
     for (const until = this.now() + RAISE_MS; ;) {
       const front = await this.hooks.frontmost();

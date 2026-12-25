@@ -28,6 +28,8 @@ export interface DriverResult {
 export interface DriverCallOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  /** Check the target after startup and all earlier calls, immediately before sending. */
+  readonly beforeSend?: () => Promise<void>;
 }
 
 /** A session for each agent, so that one agent's long call never holds up another's, and no state is shared. */
@@ -260,13 +262,14 @@ export class McpStdioDriver implements Driver {
   call(
     name: string,
     args: Record<string, unknown>,
-    { signal, timeoutMs }: DriverCallOptions = {},
+    { signal, timeoutMs, beforeSend }: DriverCallOptions = {},
   ): Promise<DriverResult> {
     const aborted = () => new DriverTransportError("aborted", `${name} was stopped`);
     if (signal?.aborted) return Promise.reject(aborted());
     const id = ++this.nextId;
     let sent = false;
-    const answer = this.tail.then(() => {
+    const answer = this.tail.then(async () => {
+      if (beforeSend && !signal?.aborted) await beforeSend();
       if (signal?.aborted) throw aborted();
       sent = true;
       return this.request("tools/call", { name, arguments: args }, timeoutMs, id);
