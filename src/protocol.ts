@@ -61,12 +61,14 @@ export type ToolOutcome<T = unknown> =
   | { readonly status: "ok"; readonly result: T }
   | {
       readonly status: "setup_required";
+      readonly message?: string;
       readonly device: string;
       readonly missing: ReadonlyArray<PermissionName>;
       readonly actions: ReadonlyArray<SetupAction>;
     }
   | {
       readonly status: "consent_required";
+      readonly message?: string;
       readonly requestId: string;
       readonly device: string;
       readonly appId: string;

@@ -292,6 +292,38 @@ describe("another window of the app the user is in", () => {
   const downloads = { app: "Safari", window_id: 52 };
   const act = (step: object) => ({ ...downloads, steps: [step] });
 
+  it("refuses input when the front app cannot be identified", async () => {
+    const makeKey = vi.fn();
+    const { call, of, byHand } = user(safari, 5000, {
+      engine: { makeKey, foreground: { frontmost: async () => undefined } },
+    });
+    for (const step of [save, click("Save"), { tool: "press", key: "a" }]) {
+      expect(await call("computer_act", act(step))).toMatchObject({ code: "user_active" });
+    }
+    expect(makeKey).not.toHaveBeenCalled();
+    expect(of("run_steps")).toEqual([]);
+    expect(of("invoke_menu")).toEqual([]);
+    expect(byHand).toEqual([]);
+  });
+
+  it.each([save, { tool: "press", key: "a" }, { tool: "type", text: "x" }])(
+    "rechecks focus before $tool when the user changes windows during a password check",
+    async (step) => {
+      const focus = vi.fn(async () => {
+        at.front = safari;
+        return { password: false };
+      });
+      const { at, call, of, byHand } = user({ pid: 100, windowId: 11 }, 5000, {
+        engine: { focus },
+      });
+      expect(await call("computer_act", act(step))).toMatchObject({ code: "user_active" });
+      expect(focus).toHaveBeenCalled();
+      expect(of("run_steps")).toEqual([]);
+      expect(of("invoke_menu")).toEqual([]);
+      expect(byHand).toEqual([]);
+    },
+  );
+
   it.each([100, 1500, 2500, 60000])(
     "keeps the keyboard in the user's window after %i ms idle",
     async (idle) => {

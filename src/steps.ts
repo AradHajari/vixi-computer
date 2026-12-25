@@ -395,24 +395,16 @@ export class StepRunner {
         (await trail.updateWithin(CLOSE_MS, run.signal)) ? trail.top() : undefined,
       ...(failure ? { failure } : {}),
     });
-    let mutated = false;
     const enter = (window: AppWindow | undefined) => {
       if (!window) return undefined;
-      try {
-        this.desk.take(run, [window], "act", true);
-      } catch (error) {
-        if (mutated && error instanceof Refused && error.outcome.status === "consent_required") {
-          throw new Refused({ ...error.outcome, noRetry: true });
-        }
-        throw error;
-      }
+      this.desk.take(run, [window], "act", true);
       used.delete(window.windowId);
       used.set(window.windowId, window);
       return window;
     };
     const attempt = async (
       window: AppWindow | undefined,
-      step: Step,
+      { step, index }: Task,
       circumstances: Omit<Circumstances, "latest">,
     ) => {
       const isBound = this.windowOf(run, step) !== undefined;
@@ -430,7 +422,7 @@ export class StepRunner {
       );
       foreground ||= done.foreground;
       if (!done.failure) {
-        mutated = true;
+        run.lastAction = index;
         field = this.fieldAfter(run, window, step, field);
       }
       return done.failure;
@@ -466,10 +458,6 @@ export class StepRunner {
       if (target && (this.desk.platform === "linux" || kindOf(target) !== "letters")) {
         await this.reader.checkWindow(target, { signal: run.signal });
       }
-      if (target && step.tool !== "wait") {
-        const refused = await this.desk.checkKeyboard(target).catch(asFailure);
-        if (refused) return outcome({ ...refused, index });
-      }
       // With a dialog on top of the picture's window it means no cell.
       const isOnTop = target !== undefined && target.windowId === trail.top()?.windowId;
       const cell = isOnTop && (await this.cellUnder(run, target, step));
@@ -477,6 +465,10 @@ export class StepRunner {
         const args = { ref: cell, window_id: target.windowId };
         todo.splice(at--, todo.length, ...tasksFrom(index, { tool: "click", args }));
         continue;
+      }
+      if (target && step.tool !== "wait") {
+        const refused = await this.desk.checkKeyboard(target).catch(asFailure);
+        if (refused) return outcome({ ...refused, index });
       }
       await this.giveKeyboard(run, target, step);
       const clicked = isOpen && (await this.clicked(run, target, step, field));
@@ -502,7 +494,7 @@ export class StepRunner {
       ) {
         await this.reader.refresh(run, target);
       }
-      const failure = await attempt(target, step, {
+      const failure = await attempt(target, task, {
         last,
         still,
         byHand: startsSpan(step, next?.step),
@@ -639,6 +631,7 @@ export class StepRunner {
     // In a new sheet nothing has the keyboard, and keys are lost, until its window is told once more that it is the key one.
     // Nor does a new chart let go of the keyboard before.
     const { pid, windowId } = window;
+    await this.desk.checkKeyboard(window);
     await this.desk.makeKey({ pid, windowId, again: true });
     const isFree = async () => (await this.desk.focus(window)).password !== undefined;
     if ((await this.soon(run, isFree)) || isKeys) return false;
@@ -665,6 +658,7 @@ export class StepRunner {
     const { pen } = desk;
     if (!pen || !frame) return false;
     const press = async (...keys: KeyPress[]) => {
+      await desk.checkKeyboard(window);
       await pen.press(window.windowId, { keys }, run.signal);
       await pause(FOCUS_MS, run.signal);
     };
@@ -811,8 +805,6 @@ export class StepRunner {
     const current = now();
     const isBlind = () => !desk.memory(run).shot(current.windowId, current.bounds);
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
-    // The user could have switched apps while the cursor moved or an element appeared.
-    await desk.checkKeyboard(current);
     const watch = seen ? this.accompany(current, message, step) : undefined;
     try {
       const failure = await this.send(run, current, step, { last, byHand });
@@ -885,6 +877,9 @@ export class StepRunner {
     isRetry = false,
   ): Promise<Failure | undefined> {
     const { desk } = this;
+    if (await this.typesPassword(run, window, step)) {
+      return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
+    }
     if (desk.platform === "linux" && (step.tool === "press" || usesKeyboard(step))) {
       const memory = desk.memory(run);
       const [node] = memory.find(window.windowId, step.args);
@@ -902,12 +897,10 @@ export class StepRunner {
         };
       }
     }
-    if (await this.typesPassword(run, window, step)) {
-      return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
-    }
     const byHand = await this.byHand(run, window, step, how.byHand);
     if (byHand) {
       try {
+        await desk.checkKeyboard(window);
         await orStopped(desk.drivers.during(byHand), run.signal);
       } catch (error) {
         if (!(error instanceof PenError)) throw error;
@@ -930,6 +923,8 @@ export class StepRunner {
   ): Promise<Failure | undefined> {
     const { desk } = this;
     const { inForeground } = how;
+    // Focus can change during a password check, a cursor move or a retry.
+    await desk.checkKeyboard(window);
     if (step.tool === "menu") {
       // Foreground menu commands can outlast the native keyboard hold.
       const args = { ...windowArgs(window), path: step.args.path, delivery_mode: "background" };

@@ -5,7 +5,7 @@ import { answer, png, settle, world } from "./helpers.ts";
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-function finder() {
+function finder(closeOnScroll = false) {
   let pid = 201;
   let locked = false;
   let selection = "plan.txt";
@@ -14,12 +14,17 @@ function finder() {
   const frame = vi.fn();
   const ended = vi.fn();
   const desktop = world({
-    engine: { isLocked: async () => locked },
+    engine: {
+      isLocked: async () => locked,
+      foreground: { frontmost: async () => ({ pid: 600, windowId: 21 }) },
+    },
     tools: {
       list_apps: () => answer({ apps: [{ pid, name: "Finder", bundle_id: "com.apple.finder" }] }),
       list_windows: () => answer({ windows: [{ window_id: 7, pid, title: "Project" }] }),
-      get_window_state: ({ include_screenshot }) =>
-        answer(
+      get_window_state: ({ include_screenshot }) => {
+        if (closeOnScroll && selection !== "plan.txt")
+          return answer({}, "window_id_not_found", { isError: true });
+        return answer(
           {
             window_title: "Project",
             elements: [],
@@ -30,7 +35,8 @@ function finder() {
           include_screenshot
             ? { image: { mime: "image/png", data: png(100, 100, sequence++) } }
             : {},
-        ),
+        );
+      },
       run_steps: () => {
         selection = "credentials.json";
         return answer({ steps: [] });
@@ -82,18 +88,26 @@ describe("live view of a folder whose title never changes", () => {
     expect(await pending).toMatchObject({ status: "ok", result: { continued: true } });
   });
 
-  it("checks a changed selection between two steps and sends only the first", async () => {
-    vi.setTimerTickMode("nextTimerAsync");
-    const { call, of } = finder();
-    const steps = [
-      { tool: "scroll", direction: "down", amount: 1 },
-      { tool: "press", key: "cmd+i" },
-    ];
-    expect(await call("computer_act", { window_id: 7, steps })).toMatchObject({
-      status: "blocked",
-    });
-    expect(of("run_steps")).toHaveLength(1);
-  });
+  it.each(["private", "closed"])(
+    "reports progress if the window becomes %s between steps",
+    async (state) => {
+      vi.setTimerTickMode("nextTimerAsync");
+      const { call, of, consent } = finder(state === "closed");
+      const audit = vi.spyOn(consent, "audit");
+      const steps = [
+        { tool: "scroll", direction: "down", amount: 1 },
+        { tool: "press", key: "cmd+i" },
+      ];
+      expect(await call("computer_act", { window_id: 7, steps })).toMatchObject({
+        status: state === "closed" ? "not_found" : "blocked",
+        message: expect.stringContaining("Step 0 (scroll) ran"),
+      });
+      expect(audit).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "act", lastAction: 0, ok: false }),
+      );
+      expect(of("run_steps")).toHaveLength(1);
+    },
+  );
 
   it.each(["list_apps", "list_windows"])(
     "does not use a malformed %s reply as an empty desktop",

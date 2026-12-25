@@ -370,7 +370,7 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
           outcome = {
             status: "error",
             code: "stale_observation",
-            message: "This approval is no longer pending. Check the window before continuing.",
+            message: `This approval is no longer pending. ${outcome.message ?? "Check the window before continuing."}`,
           };
           break;
         }
@@ -378,10 +378,7 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
           outcome = {
             status: "error",
             code: "stale_observation",
-            message:
-              scope === "deny"
-                ? "User denied access to the window opened mid-batch; earlier steps already ran."
-                : "Access was granted mid-batch; earlier steps already ran. Call computer_observe and run only the remaining steps.",
+            message: `${scope === "deny" ? "User denied access." : "Access granted."} ${outcome.message ?? "Earlier steps ran. Observe before continuing."}`,
           };
           break;
         }

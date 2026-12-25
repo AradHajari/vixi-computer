@@ -78,6 +78,8 @@ export interface Run {
   readonly held: Set<number>;
   /** The apps the user or the settings let it into, asked once for the whole call. */
   readonly admitted: Set<string>;
+  /** A step may expand into several actions. Even a partial step must not be replayed. */
+  lastAction?: number;
   /** The apps it keeps behind the user's, once they are. */
   readonly kept: Map<string, Promise<() => void>>;
 }
@@ -431,7 +433,8 @@ export class Desk {
   async checkKeyboard({ pid, windowId }: AppWindow): Promise<void> {
     if (this.platform !== "darwin") return;
     const front = await this.hooks.frontmost();
-    if (front?.pid === pid && front.windowId !== windowId) {
+    if (!front?.pid) throw new UserActiveError("cannot verify which app has the keyboard");
+    if (front.pid === pid && front.windowId !== windowId) {
       throw new UserActiveError(
         "another window of this app is in front. Wait until the user switches apps",
       );

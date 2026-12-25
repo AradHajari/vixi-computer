@@ -280,7 +280,31 @@ export class ComputerEngine {
     const windows = [...new Set([start, ...named])];
     desk.take(run, windows, "act", true);
 
-    const outcome = await this.steps.run(run, start, steps, num(args.delay_ms) ?? 0);
+    let outcome: StepsOutcome;
+    try {
+      outcome = await this.steps.run(run, start, steps, num(args.delay_ms) ?? 0);
+    } catch (error) {
+      const { lastAction } = run;
+      if (lastAction === undefined || run.signal.aborted) throw error;
+      desk.audit(run, start, {
+        type: "act",
+        tools: steps.map((step) => step.tool),
+        lastAction,
+        ok: false,
+      });
+      // Do not read any more windows when a safety check interrupted the batch.
+      const progress = `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part. Check the window before continuing. Do not repeat completed actions.`;
+      if (error instanceof Refused) {
+        const refusal = error.outcome;
+        if (refusal.status === "consent_required")
+          return { ...refusal, noRetry: true, message: progress };
+        if (refusal.status === "setup_required") return { ...refusal, message: progress };
+        if ("message" in refusal) return { ...refusal, message: `${progress} ${refusal.message}` };
+      }
+      if (error instanceof UserActiveError)
+        return fail("user_active", `${progress} ${error.message}`);
+      return fail("driver_error", progress);
+    }
     const { failure, foreground, used } = outcome;
     desk.audit(run, start, {
       type: "act",
