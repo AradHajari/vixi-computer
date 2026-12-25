@@ -16,6 +16,7 @@ import {
   type DeskOptions,
   type Run,
 } from "./desk.ts";
+import type { DriverResult } from "./driver/mcpStdio.ts";
 import { busyWindow } from "./driver/results.ts";
 import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
@@ -200,20 +201,31 @@ export class ComputerEngine {
     const desktop = { appId: "desktop", name: "desktop" };
     const spent = new Map<string, number>();
     desk.requireConsent(run, desktop, "full_screen", "full_screen", spent);
-    try {
+    const refuseSensitive = async () => {
       await desk.windows.list();
       for (const window of desk.windows.shown()) {
         refusePrivate(window, privateInTitle(window, window.title));
         if (isSensitiveBlocked(window)) throw new Refused(blocked(window.name));
       }
+      for (const app of await desk.onScreen()) {
+        if (isSensitiveBlocked(app)) throw new Refused(blocked(app.name ?? app.appId));
+      }
+    };
+    let shot: DriverResult;
+    try {
+      await refuseSensitive();
+      // Always a PNG: the driver refuses to be told a format here.
+      shot = await desk.drive(run, "get_desktop_state", {
+        max_image_dimension: args.high_res === true ? 0 : 1280,
+      });
+      // A prompt may have come up while the picture was taken.
+      await refuseSensitive();
     } catch (error) {
-      desk.consent.giveBack(spent);
+      // Stop takes an approval away, and it stays away.
+      if (!run.signal.aborted) desk.consent.giveBack(spent);
       throw error;
     }
-    // Always a PNG: the driver refuses to be told a format here.
-    const { isError, text, image } = await desk.drive(run, "get_desktop_state", {
-      max_image_dimension: args.high_res === true ? 0 : 1280,
-    });
+    const { isError, text, image } = shot;
     if (isError) return fail("driver_error", text);
     desk.consent.audit({ type: "observe", threadId: run.caller.threadId, appId: "desktop" });
     return { status: "ok", result: image ? { screenshots: [image] } : {} };

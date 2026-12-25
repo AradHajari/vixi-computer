@@ -261,6 +261,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           cellAt: (window, at) => app.cellAt(window, at),
           holds: app,
           dock: app,
+          onScreen: () => app.screen(),
           isLocked: async () => (await app.user()).isLocked === true,
           foreground: {
             idleMs: async () => (await app.user()).idleMs,

@@ -5,6 +5,7 @@ import * as NodeNet from "node:net";
 import type { GuardedApp, Hold, Holds } from "./frontGuard.ts";
 import type { Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
+import type { AppIdentity } from "./policy.ts";
 import { PenError, type Click, type Pen, type PenJob, type Presses } from "./pen.ts";
 
 const MAX_LINE = 64 * 1024;
@@ -50,6 +51,7 @@ type Answer = {
   readonly frame?: readonly [x: number, y: number, width: number, height: number];
   readonly idleMs?: number;
   readonly locked?: boolean;
+  readonly apps?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly pid?: number;
   readonly windowId?: number;
   readonly code?: string;
@@ -127,6 +129,14 @@ export class AppClient implements Pen, Holds, Dock {
     });
     // Unknown counts as now, so that nothing barges in.
     return this.ask({ user: true }, { silenceMs: ANSWER_MS }, read).catch(() => ({ idleMs: 0 }));
+  }
+
+  /** The apps with something on the screen, on every layer: also a password prompt, which the driver does not list. */
+  screen(): Promise<AppIdentity[]> {
+    return this.ask({ screen: true }, { silenceMs: ANSWER_MS }, ({ apps }) => {
+      if (!apps) throw new PenError("unavailable", "macOS does not say what is on the screen");
+      return { value: apps.map(({ id, name }) => ({ appId: id, name })) };
+    });
   }
 
   /** Puts a window in front, as a click of the user's would. */

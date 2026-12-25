@@ -20,7 +20,7 @@ import {
 import { noOverlay, type CursorMessage, type Overlay, type WindowPoint } from "./overlay.ts";
 import type { Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
-import { isBlockedApp, isProtectedApp } from "./policy.ts";
+import { isBlockedApp, isProtectedApp, type AppIdentity } from "./policy.ts";
 import { pause } from "./presence.ts";
 import { privateInTitle } from "./private.ts";
 import {
@@ -109,6 +109,8 @@ export interface DeskOptions {
   ) => Promise<string | undefined>;
   readonly holds?: Holds;
   readonly dock?: Dock;
+  /** The apps with something on the screen, also where the driver lists no window of theirs. */
+  readonly onScreen?: () => Promise<ReadonlyArray<AppIdentity>>;
   /** Whether the lock screen is there. */
   readonly isLocked?: () => Promise<boolean>;
   readonly platform?: HealthReport["platform"];
@@ -129,6 +131,7 @@ export class Desk {
   readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
   readonly cellAt: NonNullable<DeskOptions["cellAt"]>;
   readonly dock: Dock | undefined;
+  readonly onScreen: NonNullable<DeskOptions["onScreen"]>;
   readonly isLocked: () => Promise<boolean>;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
@@ -159,6 +162,7 @@ export class Desk {
     this.cellAt = options.cellAt ?? (async () => undefined);
     this.guard = options.holds && new FrontGuard(options.holds);
     this.dock = options.dock;
+    this.onScreen = options.onScreen ?? (async () => []);
     this.isLocked = options.isLocked ?? (async () => false);
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;

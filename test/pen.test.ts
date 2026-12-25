@@ -38,6 +38,18 @@ const job = {
 };
 const never = new AbortController().signal;
 
+describe("what is on the screen", () => {
+  it("is told by the app, and nothing is made up when that cannot say", async () => {
+    const apps = [{ id: "com.apple.SecurityAgent", name: "SecurityAgent" }];
+    const knows = await app((socket) => socket.end(`${JSON.stringify({ apps })}\n`));
+    expect(await knows.screen()).toEqual([
+      { appId: "com.apple.SecurityAgent", name: "SecurityAgent" },
+    ]);
+    const silent = await app((socket) => socket.end("{}\n"));
+    await expect(silent.screen()).rejects.toThrow("does not say");
+  });
+});
+
 describe("the path of a stroke", () => {
   const corner = [
     { x: 0, y: 0 },

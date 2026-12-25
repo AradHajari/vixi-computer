@@ -421,4 +421,75 @@ describe("Option A hardening regressions", () => {
     if (own.status === "consent_required") consent.respond(own.requestId, "once");
     expect(screen(await call("computer_list"))).toContain("Notes");
   });
+
+  describe("a picture of the full screen", () => {
+    const args = { full_screen: true };
+    const sheet = { appId: "com.apple.SecurityAgent", name: "SecurityAgent" };
+    const notes = { appId: "com.apple.Notes", name: "Notes" };
+    /** The driver lists only Notes, as it does while a password prompt lies above everything. */
+    const withScreen = (onScreen: () => Promise<Array<typeof notes>>, shoot = () => {}) => {
+      const it = world({
+        engine: { onScreen },
+        tools: {
+          list_windows: () =>
+            answer({ windows: [{ window_id: 11, pid: 100, title: "Groceries" }] }),
+          get_desktop_state: () => {
+            shoot();
+            return answer({}, "", { image: { mime: "image/png", data: "made-up" } });
+          },
+        },
+      });
+      const allow = async () => {
+        const asked = await it.call("computer_observe", args);
+        if (asked.status !== "consent_required") throw new Error("the full screen needs a yes");
+        it.consent.respond(asked.requestId, "once");
+      };
+      return { ...it, allow };
+    };
+
+    it("is not taken while a password prompt is there that the driver does not list", async () => {
+      let shown = [notes, sheet];
+      const { allow, call, of } = withScreen(async () => shown);
+      await allow();
+      expect(await call("computer_observe", args)).toMatchObject({ status: "blocked" });
+      expect(of("get_desktop_state")).toEqual([]);
+      // The approval was not used up.
+      shown = [notes];
+      expect((await call("computer_observe", args)).status).toBe("ok");
+    });
+
+    it("is thrown away when a password prompt came up meanwhile", async () => {
+      const shown = [notes];
+      const { allow, call } = withScreen(
+        async () => shown,
+        () => shown.push(sheet),
+      );
+      await allow();
+      const outcome = await call("computer_observe", args);
+      expect(outcome.status).toBe("blocked");
+      expect(JSON.stringify(outcome)).not.toContain("made-up");
+    });
+
+    it("is not taken when nobody can say what is on the screen", async () => {
+      const { allow, call, of } = withScreen(async () => {
+        throw new Error("the app went quiet");
+      });
+      await allow();
+      expect((await call("computer_observe", args)).status).toBe("error");
+      expect(of("get_desktop_state")).toEqual([]);
+    });
+
+    it("needs a new approval after Stop", async () => {
+      let stop = async () => {};
+      const { allow, call, engine } = withScreen(
+        async () => [notes],
+        () => void stop(),
+      );
+      stop = async () => void (await engine.stop("t1"));
+      await allow();
+      expect((await call("computer_observe", args)).status).not.toBe("ok");
+      stop = async () => {};
+      expect((await call("computer_observe", args)).status).toBe("consent_required");
+    });
+  });
 });

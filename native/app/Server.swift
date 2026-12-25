@@ -11,6 +11,7 @@ private struct Request: Decodable {
   }
   struct Forward: Decodable { let holdsKeys: Bool }
   let user: Bool?
+  let screen: Bool?
   let focus: Window?
   let cell: Window?
   let makeKey: Window?
@@ -86,6 +87,8 @@ final class Server {
       let front = KeyWindow.users
       let pause = onMain { KeyHold.pause }
       peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window, "locked": isLocked])
+    } else if request.screen != nil {
+      peer.send(["apps": Screen.apps?.map { ["id": $0.id, "name": $0.name] }])
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
       peer.send([

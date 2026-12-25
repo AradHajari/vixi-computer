@@ -101,6 +101,7 @@ connection. `windowId` is the window server's number of a window, and coordinate
 | Request                                                          | Effect                                                                                                                           |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | `{ user: true }`                                                 | `{ idleMs, pid?, windowId?, locked }`: how long ago you last did something, the window you are in, and whether the Mac is locked |
+| `{ screen: true }`                                               | `{ apps }`: `id` and `name` of the apps with something on the screen, on every layer                                             |
 | `{ focus: { pid, windowId } }`                                   | `{ here, password?, … }`: what has the keyboard in a window, see below                                                           |
 | `{ cell: { pid, windowId, at: [x, y] } }`                        | `{ cell? }`: the address of the spreadsheet cell at a point, if the app says so                                                  |
 | `{ makeKey: { pid, windowId, again } }`                          | gives the app's keyboard to one of its windows, behind yours; `again` even if it is there                                        |
