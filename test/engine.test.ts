@@ -996,17 +996,19 @@ describe("typing", () => {
       "11 left 0 at 5,10",
     ]);
     expect(of("run_steps")).toEqual([]);
-    // The driver does the rest, except for a hover, which it does not have, several clicks, which it gets wrong, and keys, for
-    // which it takes long.
+    // Elsewhere too, except for a click on a button, which the driver presses without a mouse, and typing.
     elements = ELEMENTS;
     await call("computer_observe", { app: "Notes", screenshot: true });
     await call("computer_act", {
       app: "Notes",
-      steps: [steps[0], steps[2], steps.at(-1), press("tab")],
+      steps: [...steps.slice(0, 4), click({ x: 60, y: 40 }), steps.at(-1), press("tab")],
     });
-    expect(sent(of("run_steps")).map(([tool]) => tool)).toEqual(["click"]);
+    expect(sent(of("run_steps"))).toEqual([["click", 60, 40]]);
     expect(byHand.slice(8).map((step) => step.replace(/ at .*/, ""))).toEqual([
+      "11 shift+left 1",
+      "11 left 2",
       "11 left 3",
+      "11 right 1",
       "11 left 0",
       "11 tab",
     ]);
@@ -1219,9 +1221,9 @@ describe("steps", () => {
       reason: "protected_app",
     });
     expect(of("run_steps")).toEqual([]);
-    await call("computer_act", { app: "Notes", steps: [click({ x: 10, y: 20 })] });
+    await call("computer_act", { app: "Notes", steps: [click({ x: 60, y: 40 })] });
     expect(of("run_steps")[0]).toMatchObject({ pid: 100, window_id: 11 });
-    expect(of("run_steps")[0]!.steps).toEqual([{ tool: "click", args: { x: 10, y: 20 } }]);
+    expect(of("run_steps")[0]!.steps).toEqual([{ tool: "click", args: { x: 60, y: 40 } }]);
   });
 
   it("are known by their arguments where a model leaves out the tool", async () => {

@@ -22,7 +22,7 @@ import {
 } from "./driver/results.ts";
 import { describeStep } from "./labels.ts";
 import { UserActiveError } from "./leases.ts";
-import { ADDRESS, contains, everyNode, isBlank, type Node } from "./outline.ts";
+import { ADDRESS, contains, everyNode, isBlank, isPressedAt, type Node } from "./outline.ts";
 import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
 import { PenError, type Click, type KeyPress } from "./pen.ts";
@@ -124,6 +124,8 @@ const NO_PIXELS =
   "this app takes clicks on x and y only in front. Use a ref, keys or a menu, or try again when they stop";
 
 const IS_REF = /^e\d+$/;
+/** LibreOffice and its kin take no click from behind. The driver knows, and asks for the front. */
+const ONLY_IN_FRONT = /libreoffice|openoffice|collabora/i;
 const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
 const MOST_TIMES = 50;
 /** The toolbars F6 may go through on its way to the address box. */
@@ -871,8 +873,8 @@ export class StepRunner {
   /**
    * How Vixi does a step itself, if it does. Keys, because the driver takes a third of a second for each and turns shortcuts
    * into menu commands, which act on something else than the field with the keyboard. Typing, where the driver cannot check
-   * it. Several clicks in one step, because the driver makes two of three, and loses them where another window covers the
-   * place. And everything with a place on the picture, where the app does not say what is in its window.
+   * it. And clicks on the picture, because the driver loses them where another window covers the place, says nothing of it,
+   * and makes two of three. It keeps those on a button, which it presses without a mouse.
    */
   private async byHand(
     run: Run,
@@ -895,7 +897,10 @@ export class StepRunner {
     if (named(step)) return undefined;
     const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
     if (!isBlank(outline)) {
-      if (window.layer !== 0 || (at && (num(args.count) ?? 1) === 1)) return undefined;
+      if (window.layer !== 0) return undefined;
+      const isSheet = ONLY_IN_FRONT.test(window.appId) || memory.nameBox(windowId) !== undefined;
+      const isMany = tool === "double_click" || (num(args.count) ?? 1) > 1;
+      if (at && (isSheet || (!isMany && isPressedAt(outline, at)))) return undefined;
       const isForDriver = async () =>
         !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
       if (tool === "type" && !mustType && (await isForDriver())) return undefined;

@@ -71,6 +71,9 @@ const HOLDERS =
   /^(window|sheet|dialog|drawer|popover|group|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
 /** What can be pressed. */
 const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|button)$/;
+/** What the driver presses without a mouse, and finds by itself at a point. */
+const PRESSED =
+  /^(checkbox|radiobutton|switch|menuitem|menubutton|button|popupbutton|link|disclosuretriangle)$/;
 /** What holds a choice of texts, whether it is open or not. */
 const CHOICE = /^(combobox|popupbutton)$/;
 const CHOICES = 20;
@@ -278,6 +281,12 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
   const nodes = worth(nodeOf({ role: "group" }, undefined, inWindow));
   return { title, menus, nodes, partial: state.truncated === true };
 }
+
+/** Whether there is something at a point that needs no mouse to be pressed. */
+export const isPressedAt = ({ nodes }: Outline, at: WindowPoint) =>
+  [...everyNode(nodes)].some(
+    ({ role, frame }) => PRESSED.test(role) && frame !== undefined && contains(frame, at),
+  );
 
 export function* everyNode(nodes: ReadonlyArray<Node>): Generator<Node> {
   for (const node of nodes) {
