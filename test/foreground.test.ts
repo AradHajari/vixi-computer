@@ -395,6 +395,24 @@ describe("another window of the app the user is in", () => {
     expect(byHand).toEqual([]);
   });
 
+  it("cancels a drawing if the user switches windows while the pen is starting", async () => {
+    const { drivers, call, jobs, at } = user({ pid: 100, windowId: 11 }, 5000);
+    await call("computer_observe", { ...downloads, screenshot: true });
+    drivers.during = (work) => {
+      at.front = safari;
+      return work();
+    };
+    const draw = {
+      tool: "draw",
+      points: [
+        [20, 20],
+        [250, 300],
+      ],
+    };
+    expect(await call("computer_act", act(draw))).toMatchObject({ code: "user_active" });
+    expect(jobs).toEqual([]);
+  });
+
   it("checks again after the cursor moves", async () => {
     const frontmost = vi
       .fn()

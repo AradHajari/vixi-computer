@@ -22,7 +22,7 @@ import { noOverlay, type CursorMessage, type Overlay, type WindowPoint } from ".
 import type { Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
 import { isBlockedApp, isProtectedApp, type AppIdentity } from "./policy.ts";
-import { pause } from "./presence.ts";
+import { orStopped, pause } from "./presence.ts";
 import { privateInTitle } from "./private.ts";
 import {
   Refused,
@@ -218,6 +218,16 @@ export class Desk {
         message: "Cannot check all Wayland windows for private content. Request one X11 window.",
       });
     }
+  }
+
+  /** Keep the native app alive and check the keyboard after any wait for its startup. */
+  usePen(run: Run, window: AppWindow, send: () => Promise<void>): Promise<void> {
+    const guarded = async () => {
+      await this.checkKeyboard(window);
+      run.signal.throwIfAborted();
+      return send();
+    };
+    return orStopped(this.drivers.during(guarded), run.signal);
   }
 
   async drive(run: Run, tool: string, args: Args, input?: AppWindow): Promise<DriverResult> {

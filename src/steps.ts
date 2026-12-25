@@ -39,7 +39,7 @@ import {
 import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
 import { PenError, type Click, type KeyPress } from "./pen.ts";
-import { orStopped, pause } from "./presence.ts";
+import { pause } from "./presence.ts";
 import { kindOf } from "./private.ts";
 import { Refused } from "./protocol.ts";
 import { WindowGone, isGone, isUnread, type Reader } from "./reader.ts";
@@ -658,8 +658,7 @@ export class StepRunner {
     const { pen } = desk;
     if (!pen || !frame) return false;
     const press = async (...keys: KeyPress[]) => {
-      await desk.checkKeyboard(window);
-      await pen.press(window.windowId, { keys }, run.signal);
+      await desk.usePen(run, window, () => pen.press(window.windowId, { keys }, run.signal));
       await pause(FOCUS_MS, run.signal);
     };
     const key = (key: string, ...modifiers: string[]): KeyPress => ({ key, modifiers });
@@ -793,7 +792,6 @@ export class StepRunner {
     };
     if (step.tool === "draw") {
       if (!(await still())) return done(MOVED);
-      await desk.checkKeyboard(now());
       return done(await this.canvas.draw(run, now(), step.args));
     }
     const missing = await this.locate(run, now(), step);
@@ -899,12 +897,7 @@ export class StepRunner {
     const byHand = await this.byHand(run, window, step, how.byHand);
     if (byHand) {
       try {
-        const send = async () => {
-          await desk.checkKeyboard(window);
-          run.signal.throwIfAborted();
-          return byHand();
-        };
-        await orStopped(desk.drivers.during(send), run.signal);
+        await desk.usePen(run, window, byHand);
       } catch (error) {
         if (!(error instanceof PenError)) throw error;
         // The driver finds its way to more dialogs that belong to another process.

@@ -3,7 +3,7 @@ import { num, type Args, type Desk, type Run } from "./desk.ts";
 import type { Failure } from "./driver/results.ts";
 import type { WindowPoint } from "./overlay.ts";
 import { PenError, drawPath } from "./pen.ts";
-import { orStopped, pause } from "./presence.ts";
+import { pause } from "./presence.ts";
 import type { Reader } from "./reader.ts";
 import { strokesOf } from "./tools.ts";
 import type { AppWindow } from "./windows.ts";
@@ -46,7 +46,7 @@ export class Canvas {
     const moved = (at: WindowPoint) => pointer.follow(windowId, { ...drawing, at, live: true });
     const draw = () => pen.draw({ windowId, strokes: paths, ms }, run.signal, moved);
     try {
-      await orStopped(desk.drivers.during(draw), run.signal);
+      await desk.usePen(run, window, draw);
     } catch (error) {
       if (error instanceof PenError) return { code: "", message: error.message };
       throw error;
