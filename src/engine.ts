@@ -20,7 +20,7 @@ import { busyWindow } from "./driver/results.ts";
 import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
-import { isBlockedApp, isBlockedByUser, isProtectedApp } from "./policy.ts";
+import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
 import { pause } from "./presence.ts";
 import { privateInTitle } from "./private.ts";
 import {
@@ -171,6 +171,7 @@ export class ComputerEngine {
     if (threadId === undefined) {
       memories.clear();
       consent.dropAll();
+      await drivers.close();
     } else {
       memories.delete(threadId);
       consent.dropThread(threadId);
@@ -197,11 +198,17 @@ export class ComputerEngine {
   private async observeScreen(run: Run, args: Args): Promise<ToolOutcome> {
     const { desk } = this;
     const desktop = { appId: "desktop", name: "desktop" };
-    desk.requireConsent(run, desktop, "full_screen", "full_screen");
-    await desk.windows.list();
-    for (const window of desk.windows.shown()) {
-      refusePrivate(window, privateInTitle(window, window.title));
-      if (isBlockedByUser(window)) throw new Refused(blocked(window.name));
+    const spent = new Map<string, number>();
+    desk.requireConsent(run, desktop, "full_screen", "full_screen", spent);
+    try {
+      await desk.windows.list();
+      for (const window of desk.windows.shown()) {
+        refusePrivate(window, privateInTitle(window, window.title));
+        if (isSensitiveBlocked(window)) throw new Refused(blocked(window.name));
+      }
+    } catch (error) {
+      desk.consent.giveBack(spent);
+      throw error;
     }
     // Always a PNG: the driver refuses to be told a format here.
     const { isError, text, image } = await desk.drive(run, "get_desktop_state", {
@@ -263,9 +270,9 @@ export class ComputerEngine {
     const { opened, used, failure } = outcome;
     const top = opened.at(-1);
     // A window with a dialog on it has not changed, and one that has closed is gone or no longer on the screen.
-    const still = used.filter(({ windowId, pid, isShown }) => {
+    const still = used.flatMap(({ windowId, pid, isShown }) => {
       const window = desk.windows.known(windowId);
-      return window && (window.isShown || !isShown) && pid !== top?.pid;
+      return window && (window.isShown || !isShown) && pid !== top?.pid ? [window] : [];
     });
     const busy = failure && desk.windows.known(busyWindow(failure.message));
     const windows = busy ? [busy] : [...still, ...opened];
@@ -299,7 +306,10 @@ export class ComputerEngine {
       readings.push(under ? await read(under) : reading);
     }
     // A dialog may take longer to appear than the steps and the reading took.
-    for (const late of failure || top ? [] : await outcome.later()) readings.push(await read(late));
+    for (const late of failure || top || run.signal.aborted ? [] : await outcome.later()) {
+      if (run.signal.aborted) break;
+      readings.push(await read(late));
+    }
     return together(readings);
   }
 

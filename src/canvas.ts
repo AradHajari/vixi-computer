@@ -2,7 +2,7 @@
 import { num, type Args, type Desk, type Run } from "./desk.ts";
 import type { Failure } from "./driver/results.ts";
 import type { WindowPoint } from "./overlay.ts";
-import { drawPath } from "./pen.ts";
+import { PenError, drawPath } from "./pen.ts";
 import { orStopped, pause } from "./presence.ts";
 import type { Reader } from "./reader.ts";
 import { strokesOf } from "./tools.ts";
@@ -45,7 +45,14 @@ export class Canvas {
     await desk.show(run, window, { ...drawing, at: paths[0]![0]! });
     const moved = (at: WindowPoint) => pointer.follow(windowId, { ...drawing, at, live: true });
     const draw = () => pen.draw({ windowId, strokes: paths, ms }, run.signal, moved);
-    await orStopped(desk.drivers.during(draw), run.signal);
+    try {
+      await orStopped(desk.drivers.during(draw), run.signal);
+    } catch (error) {
+      if (error instanceof PenError) return { code: "", message: error.message };
+      throw error;
+    } finally {
+      desk.bump(windowId);
+    }
     // The window looks active while the pen is on it, which must not pass for ink; and some apps paint late.
     for (const settle of [100, 300]) {
       if (before === undefined) return undefined;

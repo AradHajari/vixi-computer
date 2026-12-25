@@ -13,7 +13,8 @@ enum SkyLight {
     "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY)
 
   private static func symbol<T>(_ name: String, as type: T.Type) -> T? {
-    dlsym(handle, name).map { unsafeBitCast($0, to: type) }
+    guard let handle else { return nil }
+    return dlsym(handle, name).map { unsafeBitCast($0, to: type) }
   }
 
   static let post = symbol(
@@ -220,6 +221,7 @@ struct Target {
       scrollWheelEvent2Source: Self.source, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0,
       wheel3: 0)
     guard let scroll else { return }
+    scroll.flags = []
     scroll.location = Self.nowhere
     SkyLight.setWindowLocation?(scroll, Self.nowhere)
     post(scroll)

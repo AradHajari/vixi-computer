@@ -101,7 +101,10 @@ final class Session {
   func handoff(_ message: String?, strings: Strings) {
     guard let message else { return banner.hide() }
     banner.show(String(message.prefix(400)), app: app, strings: strings)
-    if onScreen { banner.panel.order(.above, relativeTo: bar.panel.windowNumber) }
+    if onScreen {
+      banner.panel.level = bar.panel.level
+      banner.panel.order(.above, relativeTo: bar.panel.windowNumber)
+    }
   }
 
   func interactive(_ on: Bool) {
@@ -144,6 +147,7 @@ final class Session {
   /// Until the window is on the screen again.
   func hide() {
     guard onScreen else { return }
+    cursor.hide()
     for panel in [glass, bar.panel, banner.panel] { panel.orderOut(nil) }
     onScreen = false
   }
@@ -166,7 +170,10 @@ final class Session {
       CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] ?? []
     let above = raw.reversed().compactMap(WindowInfo.init)
     let sheets = above.filter { !ours.contains(Int($0.id)) }
-      .prefix { $0.pid == info.pid && info.frame.insetBy(dx: -8, dy: -8).contains($0.frame) }
+      .prefix {
+        $0.pid == info.pid && $0.layer == info.layer
+          && info.frame.insetBy(dx: -8, dy: -8).contains($0.frame)
+      }
     let order = [id] + sheets.map(\.id)
     let wanted = order.map(Int.init) + ours
     guard Array(([Int(id)] + above.map { Int($0.id) }).prefix(wanted.count)) != wanted else {

@@ -1561,12 +1561,36 @@ describe("what an agent is not let into", () => {
     expect(text).not.toContain(".env");
   });
 
-  it("asks for a picture of the full screen with nothing that the driver refuses", async () => {
+  it("asks for a picture of the full screen with nothing that the driver refuses, and blocks when a password manager is shown", async () => {
     const image = { mime: "image/png", data: png(1280, 800) };
-    const { consent, call, of } = world({
+    // With 1Password open on screen (window 31), full_screen is refused and refunds the one-time grant.
+    const blockedWorld = world({
       tools: { get_desktop_state: () => answer({}, "", { image }) },
     });
     const args = { full_screen: true };
+    const askedFirst = await blockedWorld.call("computer_observe", args);
+    if (askedFirst.status !== "consent_required") throw new Error("the full screen needs a yes");
+    blockedWorld.consent.respond(askedFirst.requestId, "once");
+    expect(await blockedWorld.call("computer_observe", args)).toMatchObject({ status: "blocked" });
+    expect(blockedWorld.of("get_desktop_state")).toEqual([]);
+
+    // With no password manager on screen, full_screen succeeds.
+    const { consent, call, of } = world({
+      tools: {
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 11,
+                pid: 100,
+                title: "Groceries",
+                bounds: { x: 100, y: 50, width: 600, height: 400 },
+              },
+            ],
+          }),
+        get_desktop_state: () => answer({}, "", { image }),
+      },
+    });
     const asked = await call("computer_observe", args);
     if (asked.status !== "consent_required") throw new Error("the full screen needs a yes");
     consent.respond(asked.requestId, "once");

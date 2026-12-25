@@ -327,7 +327,8 @@ describe.skipIf(process.platform !== "darwin")("vixi-computer on this Mac", () =
     });
     expect(outcome).not.toHaveProperty("foreground");
     const { text } = await agent.call("computer_observe", { app: "Calculator" });
-    expect(text).toContain('= "42"');
+    // Before macOS 27 the result is a text of its own, with a mark for the direction it is written in.
+    expect(text).toMatch(/ "\u200e?42"/);
     expect(front()).toBe(before);
   });
 

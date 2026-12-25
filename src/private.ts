@@ -1,7 +1,6 @@
 // The one list of files that Vixi never reads by itself: keys, passwords, and the settings of programs that have both in
 // them. And how a window shows that it has one of them open: by its document, its title, the tab in front, or its address.
 import * as NodeFS from "node:fs";
-import * as NodePath from "node:path";
 
 import { plainRole } from "./outline.ts";
 import type { RawElement } from "./passwords.ts";
@@ -58,11 +57,15 @@ export function isPrivateName(name: string): boolean {
   return isOneOf(FILES, flat) || isOneOf(NAMES, flat);
 }
 
-/** A document of Keynote is a ZIP or a folder, and a key is text. */
+/** A document of Keynote is a ZIP or a folder, and a key is text. Avoids blocking on FIFOs/devices. */
 function isKeynote(path: string): boolean {
   try {
-    if (NodeFS.statSync(path).isDirectory()) return true;
-    const file = NodeFS.openSync(path, "r");
+    const stat = NodeFS.lstatSync(path);
+    if (stat.isSymbolicLink()) return false;
+    if (stat.isDirectory()) return true;
+    if (!stat.isFile()) return false;
+    const flags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NONBLOCK ?? 0);
+    const file = NodeFS.openSync(path, flags);
     try {
       const head = Buffer.alloc(2);
       NodeFS.readSync(file, head, 0, 2, 0);
@@ -76,8 +79,9 @@ function isKeynote(path: string): boolean {
 }
 
 export function isPrivateFile(path: string): boolean {
-  const name = lastPart(path);
-  if (PLACES.test(path.replaceAll("\\", "/"))) return true;
+  const normalized = path.replaceAll("\\", "/").replace(/\/+/g, "/").replace(/\/+$/, "");
+  const name = lastPart(normalized);
+  if (PLACES.test(normalized)) return true;
   return isPrivateName(name) && !(/\.key$/i.test(name) && isKeynote(path));
 }
 
@@ -96,7 +100,7 @@ const TERMINALS =
   /term(?:inal)?(?:\d|$|[-._])|iterm|ghostty|warp|kitty|alacritty|konsole|ptyxis|tilix|^foot$|console|powershell|pwsh|^cmd$/;
 /** Subjects and people are what these have in their titles. */
 const LETTERS =
-  /mail|outlook|thunderbird|spark|mimestream|slack|discord|teams|telegram|whatsapp|signal|messages|mobilesms|calendar|notion|linear|jira/;
+  /(?:^|[.\s_-])(?:mail|outlook|thunderbird|spark|mimestream|slack|discord|teams|telegram|whatsapp|signal|messages|mobilesms|calendar|notion|linear|jira)(?:$|[.\s_-])/;
 
 const TALKS = /^(?:com\.apple\.(?:iwork\.)?keynote|keynote)$/;
 
@@ -161,6 +165,15 @@ export function privateInTitle(app: AppIdentity, whole: string): string | undefi
   if (!whole) return undefined;
   const title = ends(whole);
   const kind = kindOf(app);
+  // Never let an agent operate Vixi's own consent approval page in a browser.
+  if (
+    kind === "browser" &&
+    title
+      .split(SEPARATORS)
+      .some((part) => part.replace(AROUND, "").trim().toLowerCase() === "vixi computer use")
+  ) {
+    return "Vixi Computer Use";
+  }
   // "id_token" is a file in an editor and a subject in a browser.
   const isExact = kind !== "other" && kind !== "terminal";
   const [, name, folder] = (!isExact && IN_FOLDER.exec(title)) || [];
@@ -174,6 +187,8 @@ export function privateInTitle(app: AppIdentity, whole: string): string | undefi
 }
 
 const CODES_PAGE = /^(?:recovery|backup|scratch|emergency)[-_]?codes?$/i;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const CONSENT_TOKEN = /^[0-9a-f]{48}$/;
 
 /** The same for an address, of a page or of a document. */
 export function privateAtAddress(address: string): string | undefined {
@@ -183,20 +198,35 @@ export function privateAtAddress(address: string): string | undefined {
   } catch {
     return undefined;
   }
+  // Refuse Vixi's own loopback consent page URL so agents cannot self-approve prompts via a browser.
+  const token = url.searchParams.get("t");
+  if (
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    LOOPBACK_HOSTS.has(url.hostname.toLowerCase()) &&
+    token !== null &&
+    CONSENT_TOKEN.test(token)
+  ) {
+    return "Vixi Computer Use";
+  }
   let path = url.pathname;
   try {
     path = decodeURIComponent(path);
   } catch {
     // As it is, then.
   }
-  const name = lastPart(path);
+  const normalized = path.replace(/\/+/g, "/").replace(/\/+$/, "");
+  const name = lastPart(normalized);
   if (!name) return undefined;
-  if (url.protocol === "file:") return isPrivateFile(path) ? name : undefined;
-  return isOneOf(FILES, name.toLowerCase()) || CODES_PAGE.test(name) ? name : undefined;
+  if (url.protocol === "file:") return isPrivateFile(normalized) ? name : undefined;
+  if (PLACES.test(normalized)) return name;
+  const flat = flatName(name);
+  const isFileExport = name.includes(".") && isOneOf(NAMES, flat);
+  return isOneOf(FILES, flat) || isFileExport || CODES_PAGE.test(name) ? name : undefined;
 }
 
 const TAB = /^(?:tab|radiobutton|tabitem|pagetab)$/;
-const ADDRESS_BAR = /address|search|adresse|recherche|url|location|omnibox/i;
+const ADDRESS_BAR =
+  /address|search|adresse|recherche|url|location|omnibox|direcci[oó]n|buscar|アドレス|検索|地址|搜索|주소/i;
 /** The file in front, where an editor says so beside the text instead of in its title. */
 const PATH_BAR = /^(?:popupbutton|menubutton)$/;
 
@@ -215,7 +245,9 @@ export function privateInside(
     const value = text(raw.value);
     if (kind === "browser") {
       const isBar = !raw.in_web_content && /^(?:textfield|combobox|searchfield)$/.test(role);
-      const isAddress = isBar && ADDRESS_BAR.test(label) && /^[^\s]*\/[^\s]*$/.test(value);
+      const looksLikeAddress =
+        /^(?:https?|file):\/\//i.test(value) || (/^\S*(?:\/|\\)/.test(value) && !/\n/.test(value));
+      const isAddress = isBar && ADDRESS_BAR.test(label) && looksLikeAddress;
       const file = isAddress ? privateAtAddress(value) : undefined;
       if (file) return file;
       continue;

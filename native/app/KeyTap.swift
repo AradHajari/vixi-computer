@@ -3,7 +3,9 @@ import AppKit
 
 @MainActor final class KeyTap {
   private var port: CFMachPort?
+  private var source: CFRunLoopSource?
   private var passedAt = 0.0
+  private var closingDeadline: Double?
   /// Whether a key goes on its way.
   private let passes: (CGEvent) -> Bool
 
@@ -21,7 +23,17 @@ import AppKit
         return passes ? Unmanaged.passUnretained(event) : nil
       }, userInfo: Unmanaged.passUnretained(self).toOpaque())
     guard let port else { return nil }
-    CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
+    let runLoopSource = CFMachPortCreateRunLoopSource(nil, port, 0)
+    self.source = runLoopSource
+    CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+  }
+
+  deinit {
+    if let port {
+      CGEvent.tapEnable(tap: port, enable: false)
+      if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+      CFMachPortInvalidate(port)
+    }
   }
 
   private func came(_ event: CGEvent, _ type: CGEventType) -> Bool {
@@ -35,10 +47,18 @@ import AppKit
 
   /// In a gap between two keys, as one on its way through could be lost with it, or be overtaken by the next.
   func close() {
+    let now = ProcessInfo.processInfo.systemUptime
+    let deadline = closingDeadline ?? (now + 0.5)
+    closingDeadline = deadline
     after(0.05) { [self] in
       guard let port else { return }
-      if ProcessInfo.processInfo.systemUptime - passedAt < 0.05 { return close() }
+      let current = ProcessInfo.processInfo.systemUptime
+      if current - passedAt < 0.05 && current < deadline { return close() }
       CGEvent.tapEnable(tap: port, enable: false)
+      if let source {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        self.source = nil
+      }
       self.port = nil
       // What is on its way to the callback still arrives, and finds this here.
       after(0.5) { withExtendedLifetime(self) { CFMachPortInvalidate(port) } }

@@ -6,11 +6,18 @@ export type RawElement = Readonly<Record<string, unknown>>;
 
 /** By what the system says it is, or by its name where the system only says that it takes text. */
 export function isPasswordField(raw: RawElement): boolean {
-  const { role, subrole, label, title, description, placeholder } = raw;
+  const { role, subrole, label, title, description, placeholder, help, automation_id } = raw;
   if (/secure|password/i.test(`${role} ${subrole}`)) return true;
   const takesText = /text|edit|entry|input/i.test(String(role));
-  const names = [label, title, description, placeholder].join(" ");
-  return takesText && /\b(password|passcode|passphrase|pin)\b/i.test(names);
+  const names = [label, title, description, placeholder, help, automation_id]
+    .join(" ")
+    .replace(/[_-]+/g, " ");
+  return (
+    takesText &&
+    /(?:\b(?:password|passcode|passphrase|pin|mot de passe|passwort|contrase[nñ]a|senha)\b|パスワード|密码|비밀번호)/i.test(
+      names,
+    )
+  );
 }
 
 const MODIFIER = /^(cmd|command|meta|super|win|ctrl|control|alt|option|opt|shift|fn)$/i;

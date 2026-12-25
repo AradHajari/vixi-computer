@@ -263,13 +263,15 @@ export class Desk {
     if (asked) throw new Refused(asked);
   }
 
-  /** Whether the call may touch an app. That goes for all of the app's windows, which may open on the way. */
+  /** Whether the call may touch an app. Protected apps are admitted per window so a single-use grant cannot piggyback. */
   admit(run: Run, target: Target, operation: string, spent?: Map<string, number>): void {
     if (isBlockedApp(target)) throw new Refused(blocked(target.name));
-    if (run.admitted.has(target.appId)) return;
-    const reason = isProtectedApp(target) ? "protected_app" : "control_app";
+    const isProtected = isProtectedApp(target);
+    const key = isProtected ? `${target.appId}#${target.windowId ?? "*"}` : target.appId;
+    if (run.admitted.has(key)) return;
+    const reason = isProtected ? "protected_app" : "control_app";
     this.requireConsent(run, target, operation, reason, spent);
-    run.admitted.add(target.appId);
+    run.admitted.add(key);
   }
 
   /** From now until a while after the call. */
@@ -278,13 +280,18 @@ export class Desk {
     if (this.guard && !run.kept.has(key)) run.kept.set(key, this.guard.keep({ appId, pid }));
   }
 
-  /** Makes sure that nobody else has a window of an app that a call is about to do something to, and lets Stop end the call. */
-  claimApp(run: Run, app: Target, write: boolean): void {
-    this.keepBehind(run, app);
+  /** Checks that nobody holds the app's windows (Stop/Takeover/write lease) without starting FrontGuard yet. */
+  checkApp(run: Run, app: Target, write: boolean): void {
     for (const window of this.windows.ofApp(app)) {
       this.checkFree(run, window, write);
       run.held.add(window.windowId);
     }
+  }
+
+  /** Makes sure that nobody else has a window of an app that a call is about to do something to, and lets Stop end the call. */
+  claimApp(run: Run, app: Target, write: boolean): void {
+    this.checkApp(run, app, write);
+    this.keepBehind(run, app);
   }
 
   /** Whether the user has some window, or for writes another agent. */
@@ -324,7 +331,12 @@ export class Desk {
 
   release(run: Run): void {
     for (const windowId of run.held) this.control.leave(windowId, run);
-    for (const kept of run.kept.values()) void kept.then((letGo) => letGo());
+    for (const kept of run.kept.values()) {
+      void kept.then(
+        (letGo) => letGo(),
+        () => undefined,
+      );
+    }
   }
 
   audit(run: Run, target: Target, entry: { type: string } & Args): void {
@@ -365,13 +377,19 @@ export class Desk {
    */
   async raise(run: Run, { pid, windowId }: AppWindow): Promise<boolean> {
     // By the driver: for a while after a step in the background it sends the app back if anyone else does this.
-    await this.drive(run, "bring_to_front", windowArgs({ pid, windowId }));
+    const raised = await this.drive(run, "bring_to_front", windowArgs({ pid, windowId }));
+    if (raised.isError) return false;
     for (const until = this.now() + RAISE_MS; ;) {
       const front = await this.hooks.frontmost();
       if (!front) return this.platform !== "darwin";
       if (front.pid === pid && front.windowId === windowId) return true;
-      // A sheet of the window's own may stay above it.
-      if (this.now() >= until) return front.pid === pid;
+      // A sheet of the window's own may stay above it, so tolerate unknown/modal windowId for the same pid,
+      // but never accept a different layer-0 window of the same app.
+      if (this.now() >= until) {
+        if (front.pid !== pid) return false;
+        const known = front.windowId === undefined ? undefined : this.windows.known(front.windowId);
+        return front.windowId === undefined || (known !== undefined && known.layer > 0);
+      }
       await pause(20, run.signal);
     }
   }
@@ -386,7 +404,13 @@ export class Desk {
     if (!run.turn) {
       const front = await this.hooks.frontmost();
       if (front?.pid !== pid || front.windowId === windowId) return;
-      run.turn = await this.gate.take(run.signal, []);
+      const turn = await this.gate.take(run.signal, []);
+      const after = await this.hooks.frontmost();
+      if (after?.pid !== pid || after.windowId === windowId) {
+        await turn.end();
+        return;
+      }
+      run.turn = turn;
     }
     run.turn.pids.add(pid);
   }

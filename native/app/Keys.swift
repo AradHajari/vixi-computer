@@ -55,7 +55,13 @@ struct Keys {
     }
     let code = named ?? typed?.code ?? 0
     let needed = typed.map { ($0.shift ? ["shift"] : []) + ($0.option ? ["alt"] : []) } ?? []
-    let modifiers = press.modifiers + needed.filter { !press.modifiers.contains($0) }
+    let heldLower = Set(press.modifiers.map { $0.lowercased() })
+    let has = { (mod: String) in
+      mod == "alt"
+        ? heldLower.contains("alt") || heldLower.contains("option") || heldLower.contains("opt")
+        : heldLower.contains(mod)
+    }
+    let modifiers = press.modifiers + needed.filter { !has($0) }
     try target.holding(modifiers) { flags in
       for down in [true, false] {
         send(code, down: down, flags, isText ? press.key : nil)

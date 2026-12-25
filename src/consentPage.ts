@@ -11,10 +11,12 @@ const SCOPES: ReadonlyArray<ConsentScope> = ["session", "always", "deny"];
 const ACCEPTED_SCOPES: ReadonlyArray<ConsentScope> = ["once", "session", "always", "deny"];
 const ALWAYS_ASK_SCOPES: ReadonlyArray<ConsentScope> = ["once", "deny"];
 const MAX_POST_BYTES = 16 * 1024;
+const MAX_TOKENS = 200;
 const TOKEN_TTL_MS = 5 * 60_000;
 const HEX_TOKEN_RE = /^[0-9a-f]{48}$/;
 
-const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const escapeHtml = (s: string | undefined) =>
+  (s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 function safeTokenMatch(provided: string | null, expected: string): boolean {
   if (!provided || !HEX_TOKEN_RE.test(provided) || !HEX_TOKEN_RE.test(expected)) return false;
@@ -135,7 +137,8 @@ export async function startConsentPage(
       if (
         origin &&
         origin !== `http://127.0.0.1:${port}` &&
-        origin !== `http://localhost:${port}`
+        origin !== `http://localhost:${port}` &&
+        origin !== `http://[::1]:${port}`
       ) {
         res.writeHead(403, SECURITY_HEADERS).end();
         return;
@@ -144,6 +147,7 @@ export async function startConsentPage(
       const chunks: Buffer[] = [];
       let tooLarge = false;
       req.on("data", (chunk: Buffer) => {
+        if (tooLarge) return;
         size += chunk.length;
         if (size > MAX_POST_BYTES) {
           tooLarge = true;
@@ -215,6 +219,11 @@ export async function startConsentPage(
   return {
     issueUrl(opts) {
       pruneExpired();
+      while (tokens.size >= MAX_TOKENS) {
+        const oldest = tokens.keys().next().value;
+        if (oldest === undefined) break;
+        tokens.delete(oldest);
+      }
       const token = NodeCrypto.randomBytes(24).toString("hex");
       tokens.set(token, {
         token,

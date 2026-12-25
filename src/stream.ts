@@ -120,11 +120,19 @@ export class StreamHub {
   }
 
   ack(streamId: string, seq: number): void {
-    const sub = this.byStream.get(streamId)?.subscribers.get(streamId);
-    if (!sub || !Number.isInteger(seq)) return;
+    const loop = this.byStream.get(streamId);
+    const sub = loop?.subscribers.get(streamId);
+    if (!loop || !sub || !Number.isInteger(seq)) return;
     // Cap ack at the last sent sequence so future acks cannot bypass MAX_IN_FLIGHT.
     const clamped = Math.min(seq, sub.seq);
-    if (clamped > sub.acked) sub.acked = clamped;
+    if (clamped > sub.acked) {
+      const wasFull = sub.seq - sub.acked >= MAX_IN_FLIGHT;
+      sub.acked = clamped;
+      if (wasFull && sub.seq - sub.acked < MAX_IN_FLIGHT) {
+        loop.intervalMs = sub.minIntervalMs;
+        this.schedule(loop, 0);
+      }
+    }
   }
 
   /** After an action: capture soon, at full speed. */
@@ -136,9 +144,16 @@ export class StreamHub {
   }
 
   stopAll(): void {
-    for (const loop of this.loops.values()) {
-      for (const sub of loop.subscribers.values()) sub.sink.ended();
+    for (const loop of [...this.loops.values()]) {
+      const subs = [...loop.subscribers.values()];
       this.endLoop(loop);
+      for (const sub of subs) {
+        try {
+          sub.sink.ended();
+        } catch {
+          // Isolate sink callback errors.
+        }
+      }
     }
   }
 
@@ -174,8 +189,15 @@ export class StreamHub {
     loop.running = false;
     if (loop.stopped) return;
     if (!frame) {
-      for (const sub of loop.subscribers.values()) sub.sink.ended();
+      const subs = [...loop.subscribers.values()];
       this.endLoop(loop);
+      for (const sub of subs) {
+        try {
+          sub.sink.ended();
+        } catch {
+          // Isolate sink callback errors.
+        }
+      }
       return;
     }
     const now = this.now();
@@ -209,6 +231,7 @@ export class StreamHub {
         at: now,
       });
     }
+    if (loop.subscribers.size === 0 || loop.stopped) return;
     const fastest = Math.min(...[...loop.subscribers.values()].map((s) => s.minIntervalMs));
     loop.intervalMs = changed
       ? fastest

@@ -36,27 +36,36 @@ export class Handoffs {
     }
     desk.take(run, [window], "handoff", true);
     desk.audit(run, window, { type: "handoff", message });
-    // The user has to see the window to do their part, but not in the middle of a sentence elsewhere.
-    if ((await desk.hooks.idleMs()) > AWAY_MS) {
-      const bring = () => desk.drive(run, "bring_to_front", windowArgs(window));
-      await desk.inForeground(run, window, bring, { stays: true }).catch((error: unknown) => {
-        if (!(error instanceof UserActiveError)) throw error;
-      });
-    }
-    // Without a banner to press Continue on, the agent has to ask the user itself.
-    if (!desk.overlay.handoff(windowId, message)) return { status: "handoff", message };
-    const ended = new Promise<End>((resolve) => this.waiting.set(windowId, resolve));
-    const timer = setTimeout(
-      () => this.end(windowId, "timed_out"),
-      num(args.timeout_ms) ?? HANDOFF_MS,
-    );
+    // Reserve the slot immediately before any awaits so concurrent handoffs on the same window cannot race.
+    let resolveEnd: ((end: End) => void) | undefined;
+    const ended = new Promise<End>((resolve) => {
+      resolveEnd = resolve;
+    });
+    this.waiting.set(windowId, (end) => resolveEnd?.(end));
+    // Renew the write lease periodically for the duration of the handoff (which can outlast HOLD_MS = 60s).
+    const renew = setInterval(() => {
+      if (!run.signal.aborted) desk.take(run, [window], "handoff", true);
+    }, 30_000);
+    renew.unref();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      // The user has to see the window to do their part, but not in the middle of a sentence elsewhere.
+      if ((await desk.hooks.idleMs()) > AWAY_MS) {
+        const bring = () => desk.drive(run, "bring_to_front", windowArgs(window));
+        await desk.inForeground(run, window, bring, { stays: true }).catch((error: unknown) => {
+          if (!(error instanceof UserActiveError)) throw error;
+        });
+      }
+      // Without a banner to press Continue on, the agent has to ask the user itself.
+      if (!desk.overlay.handoff(windowId, message)) return { status: "handoff", message };
+      timer = setTimeout(() => this.end(windowId, "timed_out"), num(args.timeout_ms) ?? HANDOFF_MS);
       const end = await orStopped(ended, run.signal);
       return {
         status: "ok",
         result: end === "continued" ? { continued: true } : { continued: false, [end]: true },
       };
     } finally {
+      clearInterval(renew);
       clearTimeout(timer);
       this.waiting.delete(windowId);
       desk.overlay.handoff(windowId);

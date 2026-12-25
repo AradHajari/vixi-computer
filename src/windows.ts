@@ -121,7 +121,10 @@ export class WindowDirectory {
     return [...this.targets.values()].filter((window) => window.isShown);
   }
 
+  private listing = 0;
+
   async list(): Promise<ComputerApp[]> {
+    const seq = ++this.listing;
     const listedAt = this.now();
     const [appsResult, windowsResult] = await Promise.all([
       this.read("list_apps"),
@@ -139,10 +142,10 @@ export class WindowDirectory {
     }
     const windows = mainFirst(windowsResult.data.windows);
     const pid = rawApps.find((app) => app.active)?.pid;
-    const windowId = windows
-      .filter((w) => w.pid === pid && !w.layer)
-      .toSorted((a, b) => (b.z_index ?? -1) - (a.z_index ?? -1))[0]?.window_id;
-    this.front = pid === undefined ? undefined : { pid, windowId };
+    const ownWindows = windows.filter((w) => w.pid === pid && (!w.layer || w.layer === 8));
+    const windowId = ownWindows.toSorted(
+      (a, b) => (b.layer ?? 0) - (a.layer ?? 0) || (b.z_index ?? -1) - (a.z_index ?? -1),
+    )[0]?.window_id;
     const targets = new Map<number, AppWindow>();
     for (const w of windows) {
       if (w.window_id === undefined || w.pid === undefined) continue;
@@ -163,9 +166,13 @@ export class WindowDirectory {
         ...(bounds ? { bounds } : {}),
       });
     }
-    this.targets = targets;
-    this.listedAt = listedAt;
-    this.onList();
+    // Discard stale out-of-order list() completions so they cannot wipe newer windows from memory.
+    if (seq === this.listing) {
+      this.front = pid === undefined ? undefined : { pid, windowId };
+      this.targets = targets;
+      this.listedAt = listedAt;
+      this.onList();
+    }
     return [...apps.values()].filter((app) => !isBlockedApp(app));
   }
 

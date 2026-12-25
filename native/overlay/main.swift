@@ -14,6 +14,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
   private var missing: [UInt32: Double] = [:]
   private var timer: Timer?
   private var trackUntil = 0.0
+  private var isInteractive = true
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     let workspace = NSWorkspace.shared.notificationCenter
@@ -48,6 +49,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
     case .handoff(let window, let message):
       sessions[window]?.handoff(message, strings: strings)
     case .interactive(let on):
+      isInteractive = on
       for session in sessions.values { session.interactive(on) }
     case .remove(let window):
       close(window)
@@ -57,6 +59,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
   private func open(_ id: UInt32, app: String) -> Session {
     if let session = sessions[id] { return session }
     let session = Session(id: id, app: app, strings: strings)
+    session.interactive(isInteractive)
     sessions[id] = session
     follow()
     return session

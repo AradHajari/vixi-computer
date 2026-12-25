@@ -51,7 +51,7 @@ export function acquireLock(home = computerHome()): (() => void) | undefined {
   ensurePrivateDir(home);
   const lockPath = NodePath.join(home, "daemon.lock");
   const token = `${process.pid}:${NodeCrypto.randomBytes(8).toString("hex")}`;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       NodeFS.writeFileSync(lockPath, token, { flag: "wx", mode: 0o600 });
       return () => {
@@ -71,7 +71,18 @@ export function acquireLock(home = computerHome()): (() => void) | undefined {
         continue;
       }
       if (!content) {
-        // Another starter may be mid-write; back off briefly rather than racing to delete.
+        // Another starter may be mid-write; back off briefly, then remove a genuinely stale 0-byte lock.
+        if (attempt < 2) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+          continue;
+        }
+        try {
+          if (NodeFS.readFileSync(lockPath, "utf8").trim() === "") {
+            NodeFS.rmSync(lockPath, { force: true });
+          }
+        } catch {
+          // Already replaced.
+        }
         continue;
       }
       const holder = Number(content.split(":")[0]);
@@ -147,10 +158,20 @@ export function driverPool(
   const get = async (session: string): Promise<McpStdioDriver> => {
     clearTimeout(timers.get(session));
     timers.set(session, setTimeout(() => void end(session, "done"), IDLE_SESSION_MS).unref());
-    const last = sessions.get(session) ?? open(session);
-    const driver = await last.catch(() => undefined);
-    if (driver?.alive) return driver;
-    // Of several calls that find it dead, or not started, the first one starts another.
+    const gen = generation;
+    const existing = sessions.get(session);
+    const last = existing ?? open(session);
+    try {
+      const driver = await last;
+      if (driver.alive) return driver;
+    } catch (error) {
+      // Only retry a cold start if another caller/restart replaced the session while we waited.
+      if (!existing && generation === gen && sessions.get(session) === last) {
+        sessions.delete(session);
+        throw error;
+      }
+    }
+    // Of several calls that find it dead, or after a restart, the first one starts another.
     const next = sessions.get(session);
     return next === undefined || next === last ? open(session) : next;
   };
@@ -216,9 +237,15 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       for (const socket of connections) send(socket, { event: "consent", request });
     },
   });
-  const mac = process.platform === "darwin";
+  const mac = process.platform === "darwin" && !process.env.VIXI_CUA_DRIVER;
+  // Load user-blocked apps immediately so live streams cannot bypass blocked.json before the first tool.call.
+  try {
+    blockApps(readBlocked(home));
+  } catch {
+    // tool.call will still surface a malformed blocked.json error.
+  }
   const language = await systemLanguage();
-  const overlay = mac ? new NativeOverlay(language) : noOverlay;
+  const overlay = process.platform === "darwin" ? new NativeOverlay(language) : noOverlay;
   const drivers = driverPool();
   const app = mac ? new AppClient(appSocket()) : undefined;
   const engine = new ComputerEngine({
@@ -241,23 +268,31 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
             restore: (front) => app.bringForward(front),
           },
         }
-      : {}),
+      : {
+          // Without the macOS idle sensor, allow foreground actions rather than looping 20s and failing user_active.
+          foreground: { idleMs: async () => 5000 },
+        }),
   });
 
   let shuttingDown = false;
   let server: NodeNet.Server;
   let idle: ReturnType<typeof setTimeout> | undefined;
+  let lastRestartAt = 0;
 
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearTimeout(idle);
     engine.stream.stopAll();
     await Promise.race([
       engine.stop().catch(() => undefined),
       new Promise((resolve) => setTimeout(resolve, 1500)),
     ]);
     overlay.close();
-    await drivers.close().catch(() => undefined);
+    await Promise.race([
+      drivers.close().catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 2000)),
+    ]);
     if (mac) await stopMacApp();
     server.close();
     if (process.platform !== "win32") NodeFS.rmSync(socketPath, { force: true });
@@ -294,10 +329,15 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
             request.params.callId,
           )
           .then((outcome) => {
-            // Once the person has given the permission only a new driver sees it.
+            // Once the person has given the permission only a new driver sees it (rate-limited to avoid tight loops).
             const missing = outcome.status === "setup_required" ? outcome.missing : [];
-            if (missing.some((one) => one === "accessibility" || one === "screen_recording"))
+            if (
+              missing.some((one) => one === "accessibility" || one === "screen_recording") &&
+              Date.now() - lastRestartAt > 5000
+            ) {
+              lastRestartAt = Date.now();
               void drivers.restart(drivers.generation);
+            }
             return outcome;
           });
       case "tool.cancel":
@@ -310,6 +350,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       case "stop":
         return engine.stop(request.params?.threadId);
       case "stream.subscribe": {
+        blockApps(readBlocked(home));
         const streamId: string = engine.stream.subscribe(
           request.params.windowId,
           {
@@ -407,11 +448,20 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     socket.on("error", () => socket.destroy());
   });
 
-  if (process.platform !== "win32") NodeFS.rmSync(socketPath, { force: true });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, () => resolve());
-  });
+  if (process.platform !== "win32") {
+    ensurePrivateDir(NodePath.dirname(socketPath));
+    NodeFS.rmSync(socketPath, { force: true });
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, () => resolve());
+    });
+  } catch (error) {
+    overlay.close();
+    release();
+    throw error;
+  }
   if (process.platform !== "win32") NodeFS.chmodSync(socketPath, 0o600);
 
   exitWhenIdle();

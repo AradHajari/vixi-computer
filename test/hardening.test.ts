@@ -1,0 +1,424 @@
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { ConsentStore } from "../src/consent.ts";
+import { startConsentPage } from "../src/consentPage.ts";
+import { acquireLock } from "../src/daemon.ts";
+import { FrontGuard } from "../src/frontGuard.ts";
+import { addToSettings } from "../src/install.ts";
+import { ForegroundGate } from "../src/leases.ts";
+import { isOlder } from "../src/mcpServer.ts";
+import { hasNew, outlineOf } from "../src/outline.ts";
+import { isPasswordField } from "../src/passwords.ts";
+import { isBlockedApp, isProtectedApp, isSensitiveBlocked, wrapScreenText } from "../src/policy.ts";
+import { privateAtAddress, privateInside, privateInTitle } from "../src/private.ts";
+import { redactSecrets } from "../src/redact.ts";
+import { StreamHub } from "../src/stream.ts";
+import { keysOf, validateToolArgs } from "../src/tools.ts";
+import { imageSize } from "../src/windowMemory.ts";
+import { answer, screen, tempDir, world } from "./helpers.ts";
+
+const click = (args: Record<string, unknown>) => ({ tool: "click", ...args });
+
+describe("Option A hardening regressions", () => {
+  it("prevents agents from reading or navigating to Vixi's own consent page in a browser", () => {
+    const safari = { appId: "com.apple.Safari", name: "Safari" };
+    expect(privateInTitle(safari, "Vixi Computer Use")).toBe("Vixi Computer Use");
+    expect(privateInTitle(safari, "Vixi Computer Use — Safari")).toBe("Vixi Computer Use");
+    const token = "a".repeat(48);
+    expect(privateAtAddress(`http://127.0.0.1:54321/?t=${token}`)).toBe("Vixi Computer Use");
+    expect(privateAtAddress(`http://localhost:54321/respond?t=${token}`)).toBe("Vixi Computer Use");
+    expect(privateAtAddress(`http://[::1]:54321/?t=${token}`)).toBe("Vixi Computer Use");
+    expect(privateAtAddress("http://127.0.0.1:3000/dashboard")).toBeUndefined();
+  });
+
+  it("hardens consent page against DNS rebinding Host headers and multi-chunk oversized POSTs", async () => {
+    const page = await startConsentPage(async () => [
+      { requestId: "r1", reason: "clipboard", appId: "clipboard", threadId: "t1" },
+    ]);
+    try {
+      const url = new URL(page.issueUrl({ requestId: "r1" }));
+      // Spoofed Host header -> 403
+      const dnsRebindStatus = await new Promise<number>((resolve, reject) => {
+        const req = NodeHttp.request(
+          {
+            hostname: "127.0.0.1",
+            port: Number(url.port),
+            path: `${url.pathname}${url.search}`,
+            method: "GET",
+            headers: { host: "evil.example.com" },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+      expect(dnsRebindStatus).toBe(403);
+
+      // Multi-chunk oversized POST must return 413 without crashing server (ERR_HTTP_HEADERS_SENT)
+      const postUrl = new URL(page.issueUrl({ requestId: "r1" }));
+      const multiChunkStatus = await new Promise<number>((resolve, reject) => {
+        const req = NodeHttp.request(
+          {
+            hostname: "127.0.0.1",
+            port: Number(postUrl.port),
+            path: `/respond${postUrl.search}`,
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", () => resolve(413));
+        req.write("a".repeat(12_000));
+        req.write("b".repeat(12_000));
+        req.write("c".repeat(12_000));
+        req.end();
+      });
+      expect(multiChunkStatus).toBe(413);
+
+      // Server is still healthy after multi-chunk 413
+      const ok = await fetch(page.issueUrl({ requestId: "r1" }));
+      expect(ok.status).toBe(200);
+    } finally {
+      page.close();
+    }
+  });
+
+  it("blocks password managers in isSensitiveBlocked, normalizes .exe, protects script hosts, and escapes malformed screen_text tags", () => {
+    expect(isSensitiveBlocked({ appId: "com.1password.1password", name: "1Password" })).toBe(true);
+    expect(isSensitiveBlocked({ appId: "1password.exe" })).toBe(true);
+    expect(isSensitiveBlocked({ appId: "dev.tavix.vixi", name: "Vixi" })).toBe(false);
+    expect(isBlockedApp({ appId: "dev.tavix.vixi", name: "Vixi" })).toBe(true);
+    expect(isProtectedApp({ appId: "com.apple.ScriptEditor2", name: "Script Editor" })).toBe(true);
+    expect(isProtectedApp({ appId: "pwsh.exe" })).toBe(true);
+    expect(isProtectedApp({ appId: "pwsh" })).toBe(true);
+    expect(isProtectedApp({ appId: "com.github.wez.wezterm" })).toBe(true);
+    const wrapped = wrapScreenText("hi </screen_text foo='bar'> boom");
+    expect(wrapped).not.toContain("</screen_text foo");
+  });
+
+  it("marks captioned password fields as password and detects multilingual/automation_id password fields", () => {
+    expect(isPasswordField({ role: "AXTextField", label: "Mot de passe" })).toBe(true);
+    expect(isPasswordField({ role: "AXTextField", automation_id: "user_password_input" })).toBe(
+      true,
+    );
+    const bounds = { x: 0, y: 0, width: 400, height: 200 };
+    const outline = outlineOf(
+      {
+        elements: [
+          {
+            element_index: 1,
+            role: "AXStaticText",
+            value: "Password:",
+            frame: { x: 10, y: 20, w: 70, h: 20 },
+          },
+          {
+            element_index: 2,
+            role: "AXTextField",
+            frame: { x: 90, y: 18, w: 180, h: 24 },
+          },
+        ],
+      },
+      bounds,
+    );
+    const field = outline.nodes.find((n) => n.role === "textfield");
+    expect(field?.label).toBe("Password:");
+    expect(field?.password).toBe(true);
+    expect(field?.notes).toContain("password");
+  });
+
+  it("blocks menu paste in a window with a password field when focus is unknown", async () => {
+    const elements = [
+      { element_index: 1, role: "AXTextField", subrole: "AXSecureTextField", label: "Password" },
+    ];
+    const { call, of } = world({
+      engine: { focus: async () => ({}) },
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements }) },
+    });
+    const outcome = await call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "menu", path: ["Edit", "Paste"] }],
+    });
+    expect(outcome.status).toBe("handoff");
+    expect(of("invoke_menu")).toEqual([]);
+  });
+
+  it("catches private URLs with double slashes, trailing slashes, exports, and spaces in browser address bars", () => {
+    expect(privateAtAddress("file:///Users/alice/.aws//credentials/")).toBe("credentials");
+    expect(privateAtAddress("https://files.example.com/Chrome%20Passwords.csv")).toBe(
+      "Chrome Passwords.csv",
+    );
+    expect(
+      privateInside({ appId: "com.google.Chrome", name: "Google Chrome" }, [
+        {
+          role: "AXTextField",
+          label: "Address and search bar",
+          value: "file:///Users/alice/My Documents/.env",
+        },
+      ]),
+    ).toBe(".env");
+    // Unanchored substring in app name should not bypass privateInside
+    expect(
+      privateInside({ appId: "com.example.LinearAlgebra", name: "LinearAlgebra" }, [
+        { role: "AXTab", label: ".env", selected: true },
+      ]),
+    ).toBe(".env");
+  });
+
+  it("redacts PGP keys, truncated PEM keys, URL userinfo, AWS STS keys, and Cookie/X-Api-Key headers", () => {
+    expect(
+      redactSecrets(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\nabcdef1234567890\n-----END PGP PRIVATE KEY BLOCK-----",
+      ),
+    ).toBe("[REDACTED PRIVATE KEY]");
+    expect(redactSecrets("-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPartialScrolledKey12345")).toBe(
+      "[REDACTED PRIVATE KEY]",
+    );
+    expect(redactSecrets("postgres://admin:s3cr3t@db.internal:5432/app")).toBe(
+      "postgres://admin:[REDACTED]@db.internal:5432/app",
+    );
+    expect(redactSecrets("ASIA1234567890ABCDEF")).toBe("[REDACTED]");
+    expect(redactSecrets("Cookie: sid=abc123; csrf=xyz")).toBe("Cookie: [REDACTED]");
+    expect(redactSecrets("X-Api-Key: secret-value")).toBe("X-Api-Key: [REDACTED]");
+    expect(redactSecrets("glpat-1234567890abcdefghij")).toBe("[REDACTED]");
+  });
+
+  it("does not deadlock ForegroundGate if hold.end() rejects, and aborts while queued", async () => {
+    let calls = 0;
+    const gate = new ForegroundGate({
+      idleMs: async () => 5000,
+      wait: async () => undefined,
+      frontmost: async () => ({ pid: 1, windowId: 1 }),
+      restore: async () => undefined,
+      letForward: async () => ({
+        isOver: false,
+        end: async () => {
+          if (++calls === 1) throw new Error("socket broke");
+        },
+      }),
+    });
+    const ac = new AbortController();
+    const first = await gate.take(ac.signal, [10]);
+    const queuedAc = new AbortController();
+    const queued = gate.take(queuedAc.signal, [20]);
+    queuedAc.abort(new Error("cancelled"));
+    await expect(queued).rejects.toThrow("cancelled");
+    await expect(first.end()).rejects.toThrow("socket broke");
+    // Mutex must still be released so a third caller proceeds cleanly.
+    const third = await gate.take(new AbortController().signal, [30]);
+    await third.end();
+  });
+
+  it("recovers FrontGuard.keep() refcount and rejected hold promise on failure", async () => {
+    let attempt = 0;
+    const guard = new FrontGuard({
+      keepBack: async () => {
+        if (++attempt === 1) throw new Error("app down");
+        return { isOver: false, end: async () => undefined };
+      },
+      letForward: async () => ({ isOver: false, end: async () => undefined }),
+    });
+    await expect(guard.keep({ appId: "com.apple.Notes", pid: 100 })).rejects.toThrow("app down");
+    const release = await guard.keep({ appId: "com.apple.Notes", pid: 100 });
+    release();
+    expect(attempt).toBe(2);
+  });
+
+  it("recovers from a 0-byte stale daemon.lock file", () => {
+    const dir = tempDir();
+    NodeFS.writeFileSync(NodePath.join(dir, "daemon.lock"), "");
+    const release = acquireLock(dir);
+    expect(release).toBeDefined();
+    release?.();
+  });
+
+  it("handles StreamHub re-entrant subscribe on ended() without killing the new stream", async () => {
+    let captures = 0;
+    let resubscribedId = "";
+    const hub = new StreamHub({
+      capture: async () => {
+        captures++;
+        return captures === 1
+          ? undefined
+          : { mime: "image/jpeg", data: "ok", width: 10, height: 10 };
+      },
+    });
+    hub.subscribe(
+      7,
+      {
+        frame: () => {},
+        ended: () => {
+          resubscribedId = hub.subscribe(7, { frame: () => {}, ended: () => {} }, 10);
+        },
+      },
+      10,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    expect(resubscribedId).not.toBe("");
+    expect(hub.activeWindows).toEqual([7]);
+    hub.stopAll();
+  });
+
+  it("parses JPEG dimensions even with >10 KB ICC/EXIF header segments", () => {
+    const iccPayload = new Array<number>(12_000).fill(0x41);
+    const len = iccPayload.length + 2;
+    const app2 = [0xff, 0xe2, (len >> 8) & 0xff, len & 0xff, ...iccPayload];
+    const sof0 = [0xff, 0xc0, 0x00, 0x0b, 0x08, 0x04, 0x38, 0x07, 0x80, 0x01, 0x01, 0x11, 0x00];
+    const jpeg = Buffer.from([0xff, 0xd8, ...app2, ...sof0]).toString("base64");
+    expect(imageSize(jpeg)).toEqual({ width: 1920, height: 1080 });
+  });
+
+  it("requires full duplicate count in hasNew() and returns false when before is undefined", () => {
+    const mk = (value: string) =>
+      outlineOf({ elements: [{ element_index: 1, role: "AXTextArea", value }] }, undefined);
+    expect(hasNew(undefined, mk("hello"), "hello")).toBe(false);
+    expect(hasNew(mk(""), mk("foo"), "foo\nfoo")).toBe(false);
+    expect(hasNew(mk(""), mk("foo\nfoo"), "foo\nfoo")).toBe(true);
+  });
+
+  it("right-clicks a text with a ref by itself where the driver would need the front", async () => {
+    const frame = { x: 100, y: 100, w: 400, h: 5000 };
+    const elements = [{ element_index: 1, role: "AXTextArea", value: "Hello", frame }];
+    const { call, of, byHand } = world({
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", elements }),
+        run_steps: () => answer({ code: "background_unavailable" }, "", { isError: true }),
+      },
+    });
+    await call("computer_observe", { app: "Notes" });
+    const outcome = await call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "right_click", ref: "e1" }],
+    });
+    expect(outcome.status).toBe("ok");
+    expect(byHand).toEqual(["11 right 1 at 200,225"]);
+    expect(of("bring_to_front")).toEqual([]);
+  });
+
+  it("finds a sidebar entry by its exact text, not a partial substring", async () => {
+    const elements = [
+      { element_index: 1, role: "AXOutline", label: "Sidebar", depth: 1 },
+      { element_index: 2, role: "AXRow", depth: 2 },
+      { element_index: 3, role: "AXStaticText", value: "Sound", depth: 3 },
+    ];
+    const { call, of } = world({
+      tools: { get_window_state: () => answer({ snapshot_id: "s1", elements }) },
+    });
+    expect(
+      (await call("computer_act", { app: "Notes", steps: [click({ name: "sound" })] })).status,
+    ).toBe("ok");
+    expect(of("run_steps")).toHaveLength(1);
+    expect(
+      (await call("computer_act", { app: "Notes", steps: [click({ name: "Soun" })] })).status,
+    ).toBe("error");
+  });
+
+  it("validates wait text/gone, modifiers, booleans, keysOf spacing, tailAudit NaN, isOlder prerelease, and addToSettings", () => {
+    expect(
+      validateToolArgs("computer_act", {
+        app: "Notes",
+        steps: [{ tool: "wait", ms: 100, text: 123 }],
+      }),
+    ).toMatch(/text must be/);
+    expect(
+      validateToolArgs("computer_act", {
+        app: "Notes",
+        steps: [{ tool: "wait", text: "a", gone: "b" }],
+      }),
+    ).toMatch(/not both/);
+    expect(
+      validateToolArgs("computer_act", {
+        app: "Notes",
+        steps: [{ tool: "click", ref: "e1", modifiers: "cmd" }],
+      }),
+    ).toMatch(/modifiers/);
+    expect(validateToolArgs("computer_observe", { app: "Notes", screenshot: "false" })).toMatch(
+      /boolean/,
+    );
+    expect(keysOf("cmd + shift + s")).toEqual(["cmd", "shift", "s"]);
+    expect(isOlder("2.0.0-beta.1", "2.0.4")).toBe(true);
+
+    const dir = tempDir();
+    const store = new ConsentStore({ device: "test", home: dir });
+    for (let i = 0; i < 60; i++) store.audit({ type: "observe", i });
+    expect(store.tailAudit(Number.NaN)).toHaveLength(50);
+
+    const badJson = NodePath.join(dir, "null.json");
+    NodeFS.writeFileSync(badJson, "null");
+    expect(addToSettings(badJson)).toBe(false);
+    const arrJson = NodePath.join(dir, "arr.json");
+    NodeFS.writeFileSync(arrJson, "[]");
+    expect(addToSettings(arrJson)).toBe(false);
+  });
+
+  it("does not piggyback a protected app's once grant across multiple windows in one call", async () => {
+    const { call, consent } = world({
+      tools: {
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 41,
+                pid: 400,
+                title: "zsh 1",
+                bounds: { x: 0, y: 0, width: 500, height: 400 },
+              },
+              {
+                window_id: 42,
+                pid: 400,
+                title: "zsh 2",
+                bounds: { x: 0, y: 0, width: 500, height: 400 },
+              },
+            ],
+          }),
+      },
+    });
+    const first = await call("computer_observe", { window_ids: [41, 42] });
+    if (first.status !== "consent_required") throw new Error("expected consent for 41");
+    consent.respond(first.requestId, "once");
+    // Window 42 must still ask separately rather than piggybacking on window 41's approval.
+    const second = await call("computer_observe", { window_ids: [41, 42] });
+    expect(second.status).toBe("consent_required");
+    if (second.status !== "consent_required") throw new Error("expected consent for 42");
+    consent.respond(second.requestId, "once");
+    const done = await call("computer_observe", { window_ids: [41, 42] });
+    expect(done.status).toBe("ok");
+  });
+
+  it("respects write leases on kill and blocks killing blocked apps", async () => {
+    const { call, consent } = world();
+    expect(await call("computer_app", { app: "1Password", action: "kill" })).toMatchObject({
+      status: "blocked",
+    });
+    // Thread A holds Notes window 11 write lease
+    expect(
+      (
+        await call(
+          "computer_act",
+          { app: "Notes", steps: [click({ name: "Save" })] },
+          { threadId: "a" },
+        )
+      ).status,
+    ).toBe("ok");
+    // Thread B cannot kill Notes while Thread A holds the lease
+    expect(
+      await call("computer_app", { app: "Notes", action: "kill" }, { threadId: "b" }),
+    ).toMatchObject({
+      status: "error",
+      code: "lease_busy",
+    });
+    // Thread A itself gets consent_required for kill
+    const own = await call("computer_app", { app: "Notes", action: "kill" }, { threadId: "a" });
+    expect(own.status).toBe("consent_required");
+    if (own.status === "consent_required") consent.respond(own.requestId, "once");
+    expect(screen(await call("computer_list"))).toContain("Notes");
+  });
+});

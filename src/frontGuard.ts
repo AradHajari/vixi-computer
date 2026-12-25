@@ -42,7 +42,13 @@ export class FrontGuard {
     this.kept.set(key, kept);
     clearTimeout(kept.timer);
     kept.uses += 1;
-    await this.start(kept);
+    try {
+      await this.start(kept);
+    } catch (error) {
+      kept.uses -= 1;
+      if (kept.uses <= 0) this.kept.delete(key);
+      throw error;
+    }
     return () => {
       kept.uses -= 1;
       if (kept.uses > 0) return;
@@ -57,14 +63,28 @@ export class FrontGuard {
   private async start(kept: Kept): Promise<void> {
     const { hold } = kept;
     // Another call may have replaced it in the meantime.
-    if (hold && (await hold).isOver && kept.hold === hold) kept.hold = undefined;
-    kept.hold ??= this.holds.keepBack(kept.app);
+    if (hold) {
+      const settled = await hold.catch(() => undefined);
+      if ((!settled || settled.isOver) && kept.hold === hold) kept.hold = undefined;
+    }
+    if (!kept.hold) {
+      const created = this.holds.keepBack(kept.app);
+      kept.hold = created;
+      try {
+        await created;
+      } catch (error) {
+        if (kept.hold === created) kept.hold = undefined;
+        throw error;
+      }
+      return;
+    }
     await kept.hold;
   }
 
   private async stop(kept: Kept): Promise<void> {
     const { hold } = kept;
     kept.hold = undefined;
-    await (await hold)?.end();
+    const resolved = await hold?.catch(() => undefined);
+    await resolved?.end().catch(() => undefined);
   }
 }

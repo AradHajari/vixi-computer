@@ -159,7 +159,6 @@ export class AppClient implements Pen, Holds, Dock {
   private hold(request: unknown): Promise<Hold> {
     const socket = NodeNet.createConnection(this.socketPath);
     socket.unref();
-    const hold = { isOver: false, end: () => (socket.end(), closed) };
     const closed = new Promise<void>((resolve) => {
       socket.on("error", () => undefined);
       socket.on("close", () => {
@@ -167,11 +166,34 @@ export class AppClient implements Pen, Holds, Dock {
         resolve();
       });
     });
+    const hold = {
+      isOver: false,
+      end: () => {
+        socket.end();
+        return Promise.race([
+          closed,
+          new Promise<void>((resolve) => {
+            setTimeout(() => {
+              socket.destroy();
+              resolve();
+            }, ANSWER_MS).unref();
+          }),
+        ]);
+      },
+    };
     socket.write(`${JSON.stringify(request)}\n`);
     return new Promise((resolve) => {
-      const done = () => resolve(hold);
-      socket.once("data", done);
-      setTimeout(done, ANSWER_MS).unref();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(hold);
+      };
+      // Keep the socket flowing so unread response chunks can never stall socket "close".
+      socket.on("data", done);
+      const timer = setTimeout(done, ANSWER_MS);
+      timer.unref();
       void closed.then(done);
     });
   }
@@ -182,6 +204,7 @@ export class AppClient implements Pen, Holds, Dock {
     { signal, silenceMs }: { signal?: AbortSignal; silenceMs: number },
     read: (answer: Answer) => { value: T } | void,
   ): Promise<T> {
+    if (signal?.aborted) return Promise.reject(new PenError("stopped", "stopped"));
     return new Promise((resolve, reject) => {
       const socket = NodeNet.createConnection(this.socketPath);
       const end = () => {
@@ -191,7 +214,6 @@ export class AppClient implements Pen, Holds, Dock {
       const fail = (error: unknown) => (end(), reject(error));
       const lost = (message: string) => () => fail(new PenError("unavailable", message));
       const stop = () => fail(new PenError("stopped", "stopped"));
-      if (signal?.aborted) return stop();
       signal?.addEventListener("abort", stop, { once: true });
       socket.setEncoding("utf8");
       socket.setTimeout(silenceMs, lost("the app went quiet"));
@@ -203,7 +225,9 @@ export class AppClient implements Pen, Holds, Dock {
         const lines = (buffer + chunk).split("\n");
         buffer = lines.pop() ?? "";
         try {
-          if (buffer.length > MAX_LINE) throw new PenError("unavailable", "bad answer");
+          if (buffer.length > MAX_LINE || lines.some((l) => l.length > MAX_LINE)) {
+            throw new PenError("unavailable", "bad answer");
+          }
           for (const line of lines) {
             const settled = read(JSON.parse(line) as Answer);
             if (settled) return (end(), resolve(settled.value));

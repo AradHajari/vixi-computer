@@ -54,7 +54,9 @@ final class Server {
     }
     umask(mask)
     guard bound == 0, listen(listener, 16) == 0 else {
-      throw PenError(code: "socket", message: String(cString: strerror(errno)))
+      let err = errno
+      close(listener)
+      throw PenError(code: "socket", message: String(cString: strerror(err)))
     }
     Thread.detachNewThread { [self] in
       while true {
@@ -186,12 +188,18 @@ private final class Peer {
   func readLine(max: Int) -> Data? {
     var chunk = [UInt8](repeating: 0, count: 65_536)
     var line = Data()
-    while line.last != 0x0A {
+    while true {
       let count = read(handle.fileDescriptor, &chunk, chunk.count)
-      guard count > 0, line.count + count <= max else { return nil }
+      if count < 0 && errno == EINTR { continue }
+      guard count > 0 else { return nil }
+      if let nl = chunk[..<count].firstIndex(of: 0x0A) {
+        guard line.count + nl + 1 <= max else { return nil }
+        line.append(contentsOf: chunk[...nl])
+        return line
+      }
+      guard line.count + count <= max else { return nil }
       line.append(contentsOf: chunk[..<count])
     }
-    return line
   }
 
   /// Leaves out what is nil.
@@ -207,7 +215,11 @@ private final class Peer {
 
   func waitForEnd() {
     var byte: UInt8 = 0
-    _ = read(handle.fileDescriptor, &byte, 1)
+    while true {
+      let count = read(handle.fileDescriptor, &byte, 1)
+      if count < 0 && errno == EINTR { continue }
+      break
+    }
     leave()
   }
 

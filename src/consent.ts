@@ -377,13 +377,17 @@ export class ConsentStore {
   }
 
   tailAudit(limit = 50): ReadonlyArray<Record<string, unknown>> {
+    const safeLimit =
+      typeof limit === "number" && Number.isFinite(limit)
+        ? Math.max(1, Math.min(Math.trunc(limit), 500))
+        : 50;
     try {
       const lines = NodeFS.readFileSync(this.auditPath, "utf8")
         .trimEnd()
         .split("\n")
         .filter(Boolean);
       const out: Record<string, unknown>[] = [];
-      for (const line of lines.slice(-Math.max(1, Math.min(limit, 500)))) {
+      for (const line of lines.slice(-safeLimit)) {
         try {
           const parsed = JSON.parse(line) as unknown;
           if (typeof parsed === "object" && parsed !== null) {

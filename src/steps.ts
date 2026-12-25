@@ -30,6 +30,7 @@ import {
   hasNew,
   isBlank,
   isPressedAt,
+  middleOf,
   type Node,
 } from "./outline.ts";
 import type { CursorMessage, WindowPoint } from "./overlay.ts";
@@ -732,16 +733,20 @@ export class StepRunner {
       const isNameBox = this.nameBox(run, window, cell) === node.ref;
       // Each names the field: where the keyboard does not go there, nothing is sent to what has it instead.
       const { ref } = node;
+      const value = String(args.value);
       return [
         { tool: "click", args: { ref } },
         { tool: "press", args: { ref, key: all } },
-        { tool: "type", args: { ref, text: String(args.value) } },
+        value.length === 0
+          ? { tool: "press", args: { ref, key: "backspace" } }
+          : { tool: "type", args: { ref, text: value } },
         ...(isNameBox ? [{ tool: "press", args: { ref, key: "return" } } as const] : []),
       ];
     }
     if (tool === "menu") {
       const path = args.path as string[];
       const { at = -1, items = [] } = menuItems(failure) ?? {};
+      if (at < 0 || at >= path.length) return undefined;
       const item = items.find((other) => other !== path[at] && plain(other) === plain(path[at]));
       return item === undefined
         ? undefined
@@ -788,32 +793,34 @@ export class StepRunner {
       if (!(await still())) return done(MOVED);
       return done(await this.canvas.draw(run, now(), step.args));
     }
-    const missing = await this.locate(run, window, step);
+    const missing = await this.locate(run, now(), step);
     if (missing) return done(missing);
 
-    const message = await this.message(run, window, step);
-    const seen = await desk.show(run, window, message);
+    const message = await this.message(run, now(), step);
+    const seen = await desk.show(run, now(), message);
     if (!(await still())) return done(MOVED);
-    const isBlind = () => !desk.memory(run).shot(window.windowId, now().bounds);
+    const current = now();
+    const isBlind = () => !desk.memory(run).shot(current.windowId, current.bounds);
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
-    const watch = seen ? this.accompany(window, message, step) : undefined;
+    const watch = seen ? this.accompany(current, message, step) : undefined;
     try {
       // Without a try from behind, as the click it starts from would be made twice.
-      const failure = step.args.from ? IN_FRONT : await this.send(run, window, step, { last });
+      const failure = step.args.from ? IN_FRONT : await this.send(run, current, step, { last });
       if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
       const inFront = async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
-          if (!(await desk.raise(run, window))) return COVERED;
-          await this.wake(run, window);
+          const fresh = now();
+          if (!(await desk.raise(run, fresh))) return COVERED;
+          await this.wake(run, fresh);
           const { from } = step.args as { from?: Args };
           if (from) {
             const first = { tool: "click", args: from } as const;
-            const missed = await this.send(run, window, first, { last: false });
+            const missed = await this.send(run, now(), first, { last: false, inForeground: true });
             if (missed) return missed;
           }
-          return await this.send(run, window, step, { last, inForeground: true });
+          return await this.send(run, now(), step, { last, inForeground: true });
         } finally {
           desk.overlay.interactive(true);
         }
@@ -925,6 +932,10 @@ export class StepRunner {
     if (step.tool === "type" && !named(step) && isTakenForHidden(failure) && window.isShown) {
       return this.send(run, window, step, { ...how, byHand: true }, true);
     }
+    // In front the driver says it did, and no menu opens.
+    if (step.tool === "right_click" && named(step) && needsForeground(failure)) {
+      return this.send(run, window, step, { ...how, byHand: true }, true);
+    }
     if (!isStale(failure)) return failure;
     // The driver has read the window since. The refs outlast that, if what they mean is still there.
     await this.reader.refresh(run, window);
@@ -951,7 +962,7 @@ export class StepRunner {
     run: Run,
     window: AppWindow,
     step: Step,
-    mustType = false,
+    must = false,
   ): Promise<(() => Promise<void>) | undefined> {
     const { desk } = this;
     const { pen } = desk;
@@ -965,7 +976,12 @@ export class StepRunner {
       return () => pen.click(windowId, { at, count, isRight, modifiers }, run.signal);
     };
     if (tool === "hover") return at && click(at, 0);
-    if (named(step)) return undefined;
+    if (named(step)) {
+      const [node] = memory.find(windowId, args);
+      const isInText = must && tool === "right_click" && node && TAKES_TEXT.test(node.role);
+      const middle = isInText && middleOf(node.frame, window.bounds);
+      return middle ? click(middle, 1, true) : undefined;
+    }
     const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
     if (!isBlank(outline)) {
       if (window.layer !== 0) return undefined;
@@ -975,10 +991,12 @@ export class StepRunner {
       if (at && isDriverClick(at)) return undefined;
       const isForDriver = async () =>
         !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
-      if (tool === "type" && !mustType && (await isForDriver())) return undefined;
+      if (tool === "type" && !must && (await isForDriver())) return undefined;
     }
     const count = tool === "double_click" ? 2 : ((args.count ?? 1) as Click["count"]);
     if (at) return click(at, count, tool === "right_click");
+    // Never fall through to key presses for click tools if pixel-to-point mapping returned undefined.
+    if (tool !== "type" && tool !== "press") return undefined;
     const [key = "", ...held] = keysOf(String(args.key)).reverse();
     const press: KeyPress[] =
       tool === "type"
@@ -1136,8 +1154,6 @@ export class StepRunner {
       if (password !== undefined || fileDialog) {
         return password || this.desk.memory(run).isPasswordAt(windowId, at);
       }
-      // Nobody knows what has the keyboard, and a menu command that pastes is rare.
-      if (step.tool === "menu") return false;
     }
     // Then a password field anywhere in the window is one too many. Vixi's own session: a read ends the agent's tokens.
     const look = await this.desk.system("get_window_state", {

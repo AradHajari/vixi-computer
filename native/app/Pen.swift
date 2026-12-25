@@ -11,11 +11,13 @@ struct PenJob {
 
   /// Each stroke as x, y, x, y and so on.
   init(window: UInt32, strokes flat: [[Double]], ms: Double?) throws {
+    guard flat.allSatisfy({ $0.count >= 4 && $0.count % 2 == 0 }) else {
+      throw PenError(code: "invalid", message: "a stroke needs pairs of coordinates")
+    }
     strokes = flat.map { flat in
       stride(from: 0, to: flat.count - 1, by: 2).map { CGPoint(x: flat[$0], y: flat[$0 + 1]) }
     }
-    guard !strokes.isEmpty, strokes.allSatisfy({ $0.count > 1 }),
-      strokes.reduce(0, { $0 + $1.count }) <= Self.maxPoints
+    guard !strokes.isEmpty, strokes.reduce(0, { $0 + $1.count }) <= Self.maxPoints
     else { throw PenError(code: "invalid", message: "a stroke needs at least two points") }
     self.window = window
     duration = ms.map { min(max($0, 0), 10_000) / 1000 }
@@ -41,7 +43,7 @@ final class Pen {
   }
 
   func draw() throws {
-    var target = try find()
+    var target = try find(job.strokes[0])
     let app = NSRunningApplication(processIdentifier: target.pid)
     isInFreeform = app?.bundleIdentifier == "com.apple.freeform"
     let order = Order(of: target)
@@ -53,7 +55,7 @@ final class Pen {
     target.prime(at: job.strokes[0][0])
     for stroke in job.strokes {
       if stopped() { throw PenError(code: "stopped", message: "stopped") }
-      target = try find()
+      target = try find(stroke)
       try draw(stroke, in: target)
     }
   }
@@ -101,10 +103,10 @@ final class Pen {
   }
 
   /// The window as it is now: it may have moved since the last stroke.
-  private func find() throws -> Target {
+  private func find(_ stroke: [CGPoint]) throws -> Target {
     let target = try Target.find(job.window)
     let inside = CGRect(origin: .zero, size: target.frame.size)
-    guard job.strokes.allSatisfy({ $0.allSatisfy(inside.contains) }) else {
+    guard stroke.allSatisfy(inside.contains) else {
       throw PenError(code: "invalid", message: "a point lies outside the window")
     }
     return target

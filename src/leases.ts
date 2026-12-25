@@ -142,11 +142,19 @@ export class ForegroundGate {
     apps: ReadonlyArray<number>,
     { stays = false } = {},
   ): Promise<Turn> {
+    signal.throwIfAborted();
     const before = this.tail;
     let free = () => {};
     this.tail = new Promise((resolve) => (free = resolve));
-    await before;
     try {
+      await new Promise<void>((resolve, reject) => {
+        const stop = () => reject(signal.reason ?? new Error("stopped"));
+        signal.addEventListener("abort", stop, { once: true });
+        void before.then(() => {
+          signal.removeEventListener("abort", stop);
+          resolve();
+        });
+      });
       // Where the front stays, the user goes on typing in the new window.
       const { front, hold } = await this.inPause(signal, !stays);
       const pids = new Set(apps);
@@ -154,8 +162,11 @@ export class ForegroundGate {
         try {
           if (!keepsFront && signal.reason !== TAKEN_OVER) await this.giveBack(front, pids);
         } finally {
-          await hold?.end();
-          free();
+          try {
+            await hold?.end();
+          } finally {
+            free();
+          }
         }
       };
       return { pids, end };
@@ -181,6 +192,7 @@ export class ForegroundGate {
 
   /** The window the user is in, and leave to have the front, once they pause. */
   private async inPause(signal: AbortSignal, holdsKeys: boolean) {
+    const deadline = this.now() + this.maxWaitMs;
     let left = this.maxWaitMs;
     for (;;) {
       signal.throwIfAborted();
@@ -192,9 +204,12 @@ export class ForegroundGate {
         // of what the agent types, if that is in the same app.
         if (!(await this.isWanted())) return { front, hold };
         await hold?.end();
+        if (this.now() >= deadline || left <= 0) throw new UserActiveError();
+        await this.hooks.wait(50, signal);
+        left -= 50;
         continue;
       }
-      if (left <= 0) throw new UserActiveError();
+      if (left <= 0 || this.now() >= deadline) throw new UserActiveError();
       const pause = Math.max(50, this.idleRequiredMs - idle);
       await this.hooks.wait(pause, signal);
       left -= pause;

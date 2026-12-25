@@ -344,14 +344,17 @@ final class Cursor {
     let measured = (words as NSString).size(withAttributes: [.font: Self.font])
     let textWidth = min(ceil(measured.width) + 1, 280 - 2 * side - chevronWidth - dotsWidth)
     let box = CGRect(
-      x: 0, y: 0, width: 2 * side + chevronWidth + textWidth + dotsWidth, height: 22)
+      x: 0, y: 0, width: max(24, 2 * side + chevronWidth + textWidth + dotsWidth), height: 22)
     tag.bounds = box
     tag.cornerRadius = 11
+    let shadowRect = box.insetBy(dx: 4, dy: 4)
+    let shadowR = max(0, min(7, shadowRect.width / 2, shadowRect.height / 2))
     tag.shadowPath = CGPath(
-      roundedRect: box.insetBy(dx: 4, dy: 4), cornerWidth: 7, cornerHeight: 7, transform: nil)
+      roundedRect: shadowRect, cornerWidth: shadowR, cornerHeight: shadowR, transform: nil)
+    let ringRect = box.insetBy(dx: -0.5, dy: -0.5)
+    let ringR = max(0, min(11.5, ringRect.width / 2, ringRect.height / 2))
     tagRing.path = CGPath(
-      roundedRect: box.insetBy(dx: -0.5, dy: -0.5), cornerWidth: 11.5, cornerHeight: 11.5,
-      transform: nil)
+      roundedRect: ringRect, cornerWidth: ringR, cornerHeight: ringR, transform: nil)
     tagText.string = words
     tagText.frame = CGRect(
       x: side + chevronWidth, y: (22 - ceil(measured.height)) / 2, width: textWidth,

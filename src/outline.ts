@@ -61,6 +61,17 @@ export function parseRect(raw: unknown): Rect | undefined {
 export const contains = ({ x, y, width, height }: Rect, at: WindowPoint) =>
   at.x >= x && at.y >= y && at.x <= x + width && at.y <= y + height;
 
+/** The middle of the part that is in the window: a long text goes on below it. */
+export function middleOf(frame: Rect | undefined, window: Rect | undefined) {
+  if (!frame || !window) return undefined;
+  const [left, top] = [Math.max(frame.x, 0), Math.max(frame.y, 0)];
+  const right = Math.min(frame.x + frame.width, window.width);
+  const bottom = Math.min(frame.y + frame.height, window.height);
+  return right > left && bottom > top
+    ? { x: (left + right) / 2, y: (top + bottom) / 2 }
+    : undefined;
+}
+
 /** "AXTextField" and "text field" are the same role to an agent. */
 export const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-]/g, "");
 
@@ -173,7 +184,12 @@ function withCaptions(nodes: Node[]): Node[] {
     });
   const named = nodes.map((node) => {
     const caption = FIELD.test(node.role) && !node.label && captionOf(node);
-    return caption ? { ...node, label: says(caption) } : node;
+    if (!caption) return node;
+    const label = says(caption);
+    const password = node.password || isPasswordField({ role: node.role, label });
+    const notes =
+      password && !node.notes.includes("password") ? [...node.notes, "password"] : node.notes;
+    return { ...node, label, password, notes };
   });
   const names = new Set(named.flatMap(({ role, label }) => (FIELD.test(role) ? label : [])));
   return named.filter((node) => !captions.includes(node) || !names.has(says(node)));
@@ -295,15 +311,24 @@ export function* everyNode(nodes: ReadonlyArray<Node>): Generator<Node> {
   }
 }
 
-/** Whether some text is in a window that was not there before, or once more than it was: each of its lines. */
+/** Whether some text is in a window that was not there before, or enough more times than it was: each of its lines. */
 export function hasNew(before: Outline | undefined, after: Outline, text: string): boolean {
-  const count = (outline: Outline | undefined, line: string) =>
-    [...everyNode(outline?.nodes ?? [])].reduce(
+  if (!before) return false;
+  const count = (outline: Outline, line: string) =>
+    [...everyNode(outline.nodes)].reduce(
       (sum, { label, value }) => sum + (value ?? label).split(line).length - 1,
       0,
     );
-  const lines = [...new Set(text.split(/\s*[\n\t]\s*/).filter(Boolean))];
-  return lines.length > 0 && lines.every((line) => count(after, line) > count(before, line));
+  const needed = new Map<string, number>();
+  for (const line of text.split(/\s*[\n\t]\s*/).filter(Boolean)) {
+    needed.set(line, (needed.get(line) ?? 0) + 1);
+  }
+  return (
+    needed.size > 0 &&
+    [...needed.entries()].every(
+      ([line, times]) => count(after, line) >= count(before, line) + times,
+    )
+  );
 }
 
 // Refs

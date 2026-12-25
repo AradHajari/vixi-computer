@@ -33,7 +33,16 @@ import Carbon.HIToolbox
     tap = KeyTap(.cgSessionEventTap) { [weak self] in self?.passes($0) ?? true }
     guard tap != nil else { return }
     Self.latest = self
-    after(Self.limit) { self.isThrough = true }
+    after(Self.limit) { [weak self] in
+      guard let self, !self.isThrough else { return }
+      // Flush held keys before opening the gate so subsequent keys cannot overtake them.
+      for event in self.held {
+        event.setIntegerValueField(.eventSourceUserData, value: self.handedOver)
+        event.post(tap: .cgSessionEventTap)
+      }
+      self.held = []
+      self.isThrough = true
+    }
   }
 
   /// Hands over what was held back, and what is typed until that has arrived. If the user's window is not back to take it,

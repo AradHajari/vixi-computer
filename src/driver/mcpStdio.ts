@@ -230,6 +230,7 @@ export class McpStdioDriver implements Driver {
         this.pending.delete(id);
         reject(new DriverTransportError("timeout", `${method} did not answer in ${timeoutMs} ms`));
       }, timeoutMs);
+      timer.unref();
       this.pending.set(id, {
         resolve: (value) => {
           clearTimeout(timer);
@@ -255,8 +256,9 @@ export class McpStdioDriver implements Driver {
     args: Record<string, unknown>,
     { signal, timeoutMs }: DriverCallOptions = {},
   ): Promise<DriverResult> {
-    const id = ++this.nextId;
     const aborted = () => new DriverTransportError("aborted", `${name} was stopped`);
+    if (signal?.aborted) return Promise.reject(aborted());
+    const id = ++this.nextId;
     let sent = false;
     const answer = this.tail.then(() => {
       if (signal?.aborted) throw aborted();
@@ -267,11 +269,15 @@ export class McpStdioDriver implements Driver {
     return new Promise((resolve, reject) => {
       const stop = () => {
         if (sent && !this.closed) {
-          this.send({
-            jsonrpc: "2.0",
-            method: "notifications/cancelled",
-            params: { requestId: id },
-          });
+          try {
+            this.send({
+              jsonrpc: "2.0",
+              method: "notifications/cancelled",
+              params: { requestId: id },
+            });
+          } catch {
+            // Transport already closed/broken.
+          }
           setTimeout(() => {
             this.pending.get(id)?.reject(aborted());
             this.pending.delete(id);
@@ -303,7 +309,16 @@ export class McpStdioDriver implements Driver {
     const timedOut = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => resolve("timeout"), graceMs);
     });
-    if ((await Promise.race([exited, timedOut])) === "timeout") child.kill("SIGTERM");
+    if ((await Promise.race([exited, timedOut])) === "timeout") {
+      child.kill("SIGTERM");
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const killTimeout = new Promise<"timeout">((resolve) => {
+        killTimer = setTimeout(() => resolve("timeout"), 1000);
+        killTimer.unref();
+      });
+      if ((await Promise.race([exited, killTimeout])) === "timeout") child.kill("SIGKILL");
+      clearTimeout(killTimer);
+    }
     clearTimeout(timer);
   }
 }

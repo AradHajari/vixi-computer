@@ -105,6 +105,7 @@ export class NativeOverlay implements Overlay {
     const id = this.nextId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => settle(UNSEEN), ANSWER_MS);
+      timer.unref();
       const settle = (arrival: Arrival) => {
         clearTimeout(timer);
         this.waiting.delete(id);
@@ -138,8 +139,11 @@ export class NativeOverlay implements Overlay {
 
   /** The overlay takes everything down and exits when its input ends. */
   close(): void {
-    this.child?.stdin?.end();
+    const child = this.child;
     this.child = undefined;
+    for (const settle of [...this.waiting.values()]) settle(UNSEEN);
+    this.waiting.clear();
+    child?.stdin?.end();
   }
 
   private start(): ChildLike | undefined {
@@ -150,18 +154,26 @@ export class NativeOverlay implements Overlay {
     const gone = () => {
       if (this.child !== child) return;
       this.child = undefined;
-      for (const settle of this.waiting.values()) settle(UNSEEN);
+      for (const settle of [...this.waiting.values()]) settle(UNSEEN);
+      this.waiting.clear();
       this.emit({ event: "disconnected" });
     };
     child.once("exit", gone);
     child.once("error", gone);
-    child.stdin?.on("error", gone);
+    child.stdin?.on("error", () => {
+      child.kill();
+      gone();
+    });
     let buffer = "";
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
       const lines = (buffer + chunk).split("\n");
       buffer = lines.pop() ?? "";
-      if (buffer.length > MAX_LINE) child.kill();
+      if (buffer.length > MAX_LINE || lines.some((l) => l.length > MAX_LINE)) {
+        buffer = "";
+        child.kill();
+        return;
+      }
       for (const line of lines) this.receive(line);
     });
     return child;

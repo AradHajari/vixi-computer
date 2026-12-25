@@ -1,12 +1,12 @@
 // The windows there are, and computer_app: starting an app, bringing a window to the front, quitting and killing.
 import { fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import { safeName } from "./labels.ts";
-import { wrapScreenText } from "./policy.ts";
+import { isBlockedApp, wrapScreenText } from "./policy.ts";
 import { pause } from "./presence.ts";
 import { PRIVATE_TITLE, privateInTitle } from "./private.ts";
 import { Refused, type ToolOutcome } from "./protocol.ts";
 import { together, type Reader } from "./reader.ts";
-import { mainFirst, type AppWindow, type Target } from "./windows.ts";
+import { blocked, mainFirst, type AppWindow, type Target } from "./windows.ts";
 
 const LAUNCH_WAIT_MS = 15_000;
 /** An app without a window this long after its start is not going to show one by itself. */
@@ -54,10 +54,12 @@ export class Apps {
     const { desk } = this;
     const target = (await desk.windows.resolve(args))[0]!;
     const action = args.action as "focus" | "quit" | "kill";
-    // The whole app goes, and with it what other agents are doing in it.
-    desk.claimApp(run, target, action === "quit");
+    // Check blocked apps and user Stop/write leases before asking consent or starting a 60s FrontGuard hold.
+    if (isBlockedApp(target)) throw new Refused(blocked(target.name));
+    desk.checkApp(run, target, action === "quit" || action === "kill");
     if (action === "kill") desk.requireConsent(run, target, "app:kill", "kill_app");
     else desk.admit(run, target, `app:${action}`);
+    desk.claimApp(run, target, action === "quit" || action === "kill");
     const result = await {
       focus: () => this.focus(run, target),
       quit: () => this.quit(run, target),
@@ -104,9 +106,9 @@ export class Apps {
     // Its name may be a translation or a path, so what it may do is decided by what the system knows it as.
     const app = await desk.windows.installed(wanted);
     const wasRunning = (await desk.windows.list()).some(({ appId }) => appId === app.appId);
-    desk.claimApp(run, app, false);
     desk.admit(run, app, "app:launch");
-    const byId = /^[\w-]+(\.[\w-]+)+$/.test(app.appId);
+    desk.claimApp(run, app, false);
+    const byId = desk.platform === "darwin" && /^[\w-]+(\.[\w-]+)+$/.test(app.appId);
     // Some apps put a window that is there on top when they are opened again, which is over the user's.
     const [main] = desk.windows.ofApp(app);
     const started = main?.isShown

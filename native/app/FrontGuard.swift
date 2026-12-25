@@ -70,9 +70,13 @@ import AppKit
 
   /// With `staying` the app that came is meant to stay. macOS may say only later that it has come.
   func endLift(staying: Bool) {
-    lifts -= 1
+    lifts = max(0, lifts - 1)
     if staying { choseAt = Date() }
-    users = NSWorkspace.shared.frontmostApplication
+    if let front = NSWorkspace.shared.frontmostApplication,
+      staying || !kept.contains(where: { $0.isSame(as: front) })
+    {
+      users = front
+    }
   }
 
   private func start() {
@@ -111,6 +115,9 @@ import AppKit
     timer = nil
     detour?.end()
     detour = nil
+    taker = nil
+    isAgentsMenu = false
+    held = []
   }
 
   /// Sends the user's keys on to their app while a menu has them that an agent opened. One that the user opened may have them.
@@ -120,7 +127,10 @@ import AppKit
       isAgentsMenu = now.map(isAgents) == true && -clickedAt.timeIntervalSinceNow > Self.choiceTime
     }
     if let taker, isAgentsMenu, lifts == 0 {
-      detour = detour ?? KeyDetour(from: taker) { [unowned self] in users?.processIdentifier }
+      if detour == nil || detour?.isDone == true || detour?.owner != taker {
+        detour?.end()
+        detour = KeyDetour(from: taker) { [unowned self] in users?.processIdentifier }
+      }
     } else {
       detour?.end()
       detour = nil
@@ -148,7 +158,11 @@ import AppKit
     guard let users, users != app, !users.isTerminated, !isChosen, lifts == 0,
       kept.contains(where: { $0.isSame(as: app) })
     else { return users = app }
-    KeyWindow.bringForward(users.processIdentifier, nil)
+    // Keep synchronous AX IPC off the main thread so CGEventTaps never stall or time out.
+    let targetPid = users.processIdentifier
+    DispatchQueue.global(qos: .userInteractive).async {
+      KeyWindow.bringForward(targetPid, nil)
+    }
   }
 
   /// Notices when the user asks for another app.

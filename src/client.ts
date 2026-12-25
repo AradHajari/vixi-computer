@@ -19,7 +19,7 @@ export class DaemonError extends Error {
 }
 
 export interface DaemonClient {
-  request(call: DaemonCall): Promise<unknown>;
+  request(call: DaemonCall, options?: { readonly timeoutMs?: number }): Promise<unknown>;
   onEvent(listener: (event: DaemonEvent) => void): () => void;
   onClose(listener: () => void): () => void;
   close(): void;
@@ -33,10 +33,15 @@ export function defaultSocketPath(): string {
 }
 
 export function connectDaemon(socketPath = defaultSocketPath()): Promise<DaemonClient> {
-  if (process.platform !== "win32") {
-    ensurePrivateDir(NodePath.dirname(socketPath));
-  }
   return new Promise((resolve, reject) => {
+    try {
+      if (process.platform !== "win32") {
+        ensurePrivateDir(NodePath.dirname(socketPath));
+      }
+    } catch (error) {
+      reject(error);
+      return;
+    }
     const socket = NodeNet.createConnection(socketPath);
     socket.once("error", reject);
     socket.once("connect", () => {
@@ -57,16 +62,16 @@ function wrap(socket: NodeNet.Socket): DaemonClient {
   socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
     buffer += chunk;
-    if (Buffer.byteLength(buffer, "utf8") > MAX_BUFFER_BYTES) {
-      buffer = "";
-      socket.destroy();
-      return;
-    }
     let newline: number;
     while ((newline = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
       if (line.length === 0) continue;
+      if (Buffer.byteLength(line, "utf8") > MAX_BUFFER_BYTES) {
+        buffer = "";
+        socket.destroy();
+        return;
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
@@ -76,7 +81,13 @@ function wrap(socket: NodeNet.Socket): DaemonClient {
       if (typeof parsed !== "object" || parsed === null) continue;
       const message = parsed as DaemonResponse | DaemonEvent;
       if ("event" in message && typeof message.event === "string") {
-        for (const listener of listeners) listener(message);
+        for (const listener of listeners) {
+          try {
+            listener(message);
+          } catch {
+            // Isolate listener errors from protocol dispatch.
+          }
+        }
         continue;
       }
       if (!("id" in message) || typeof message.id !== "number") continue;
@@ -84,27 +95,66 @@ function wrap(socket: NodeNet.Socket): DaemonClient {
       if (!entry) continue;
       pending.delete(message.id);
       if (message.ok) entry.resolve(message.result);
-      else entry.reject(new DaemonError(message.error.code, message.error.message));
+      else {
+        const err = (message as { error?: { code?: string; message?: string } }).error;
+        entry.reject(new DaemonError(err?.code ?? "internal", err?.message ?? "daemon error"));
+      }
+    }
+    if (buffer.length > MAX_BUFFER_BYTES) {
+      buffer = "";
+      socket.destroy();
     }
   });
   socket.on("close", () => {
     closed = true;
     for (const entry of pending.values()) entry.reject(new DaemonError("closed", "daemon closed"));
     pending.clear();
-    for (const listener of closeListeners) listener();
+    for (const listener of closeListeners) {
+      try {
+        listener();
+      } catch {
+        // Isolate close listener errors.
+      }
+    }
   });
   socket.on("error", () => socket.destroy());
 
   return {
-    request: (call) =>
+    request: (call, options) =>
       new Promise((resolve, reject) => {
         if (closed || socket.destroyed || !socket.writable) {
           reject(new DaemonError("closed", "daemon closed"));
           return;
         }
         const id = nextId++;
-        pending.set(id, { resolve, reject });
-        socket.write(`${JSON.stringify({ ...call, id })}\n`);
+        let payload: string;
+        try {
+          payload = `${JSON.stringify({ ...call, id })}\n`;
+        } catch (error) {
+          reject(error);
+          return;
+        }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        if (options?.timeoutMs !== undefined && options.timeoutMs > 0) {
+          timer = setTimeout(() => {
+            pending.delete(id);
+            reject(
+              new DaemonError("timeout", `daemon request timed out after ${options.timeoutMs} ms`),
+            );
+          }, options.timeoutMs);
+          timer.unref();
+        }
+        pending.set(id, {
+          resolve: (value) => {
+            clearTimeout(timer);
+            resolve(value);
+          },
+          reject: (error) => {
+            clearTimeout(timer);
+            reject(error);
+          },
+        });
+        socket.write(payload);
       }),
     onEvent: (listener) => {
       listeners.add(listener);

@@ -227,10 +227,10 @@ final class Banner {
   }
 
   private func layout() {
-    guard open, let content = panel.contentView else { return }
+    guard open, window.width > 0, window.height > 0, let content = panel.contentView else { return }
     let fit = content.fittingSize
     let width = min(ceil(fit.width), window.width * 0.92, 560)
-    let height = max(44, ceil(fit.height))
+    let height = min(max(44, ceil(fit.height)), max(44, window.height - 32))
     panel.setFrame(
       NSRect(
         x: (window.midX - width / 2).rounded(), y: window.maxY - 16 - height, width: width,

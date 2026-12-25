@@ -28,15 +28,23 @@ final class Outline {
     let box = CGRect(origin: .zero, size: size)
     layer.frame = box
     line.frame = box
-    line.path = CGPath(
-      roundedRect: box.insetBy(dx: 1.5, dy: 1.5), cornerWidth: radius - 1.5,
-      cornerHeight: radius - 1.5, transform: nil)
+    let strokeRect = box.insetBy(dx: 1.5, dy: 1.5)
+    if strokeRect.width > 0, strokeRect.height > 0 {
+      let r = max(0, min(radius - 1.5, strokeRect.width / 2, strokeRect.height / 2))
+      line.path = CGPath(roundedRect: strokeRect, cornerWidth: r, cornerHeight: r, transform: nil)
+    } else {
+      line.path = nil
+    }
     // An inner shadow is the shadow of a frame around the window: a wide ring with the window cut out of it.
     glow.frame = box
-    let hole = CGPath(
-      roundedRect: box.insetBy(dx: 4, dy: 4), cornerWidth: radius - 4, cornerHeight: radius - 4,
-      transform: nil)
-    glow.shadowPath = CGPath(rect: box.insetBy(dx: -40, dy: -40), transform: nil).subtracting(hole)
+    let holeRect = box.insetBy(dx: 4, dy: 4)
+    if holeRect.width > 0, holeRect.height > 0 {
+      let hr = max(0, min(radius - 4, holeRect.width / 2, holeRect.height / 2))
+      let hole = CGPath(roundedRect: holeRect, cornerWidth: hr, cornerHeight: hr, transform: nil)
+      glow.shadowPath = CGPath(rect: box.insetBy(dx: -40, dy: -40), transform: nil).subtracting(hole)
+    } else {
+      glow.shadowPath = nil
+    }
     CATransaction.commit()
   }
 

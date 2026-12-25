@@ -11,7 +11,9 @@ const dist = join(root, "dist");
 const PROGRAMS = { "vixi-overlay": "native/overlay", "vixi-computer-use": "native/app" };
 
 async function build([name, directory]) {
-  const sources = readdirSync(join(root, directory)).map((file) => join(root, directory, file));
+  const sources = readdirSync(join(root, directory))
+    .filter((file) => file.endsWith(".swift"))
+    .map((file) => join(root, directory, file));
   const slices = await Promise.all(
     ["arm64", "x86_64"].map(async (arch) => {
       const out = join(dist, `${name}.${arch}`);

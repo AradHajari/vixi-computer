@@ -18,15 +18,27 @@ export function resolvedMcpEntry(): { command: string; args: readonly string[] }
 export function addToSettings(path: string, entry = resolvedMcpEntry()): boolean {
   let settings: Record<string, unknown> = {};
   try {
-    settings = JSON.parse(NodeFS.readFileSync(path, "utf8")) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(path, "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false;
+    settings = parsed as Record<string, unknown>;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
   }
-  const servers = { ...(settings.mcpServers as Record<string, unknown> | undefined) };
+  const rawServers = settings.mcpServers;
+  if (
+    rawServers !== undefined &&
+    (typeof rawServers !== "object" || rawServers === null || Array.isArray(rawServers))
+  ) {
+    return false;
+  }
+  const servers = { ...(rawServers as Record<string, unknown> | undefined) };
   if (servers[NAME]) return true;
   servers[NAME] = entry;
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-  NodeFS.writeFileSync(path, `${JSON.stringify({ ...settings, mcpServers: servers }, null, 2)}\n`);
+  const dir = NodePath.dirname(path);
+  NodeFS.mkdirSync(dir, { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  NodeFS.writeFileSync(tmp, `${JSON.stringify({ ...settings, mcpServers: servers }, null, 2)}\n`);
+  NodeFS.renameSync(tmp, path);
   return true;
 }
 

@@ -59,11 +59,12 @@ export function sanitizeDaemonEnv(env: NodeJS.ProcessEnv = process.env): Record<
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) continue;
+    const upper = process.platform === "win32" ? key.toUpperCase() : key;
     if (
-      ALLOWED_DAEMON_ENV_EXACT.has(key) ||
-      key.startsWith("LC_") ||
-      key.startsWith("XDG_") ||
-      key.startsWith("VIXI_COMPUTER_")
+      ALLOWED_DAEMON_ENV_EXACT.has(upper) ||
+      upper.startsWith("LC_") ||
+      upper.startsWith("XDG_") ||
+      upper.startsWith("VIXI_COMPUTER_")
     ) {
       out[key] = value;
     }
@@ -71,11 +72,19 @@ export function sanitizeDaemonEnv(env: NodeJS.ProcessEnv = process.env): Record<
   return out;
 }
 
-/** Whether version `a` is older than `b`, both "1.2.3". */
+/** Whether version `a` is older than `b`, both "1.2.3" (tolerates prerelease suffixes). */
 export function isOlder(a: string, b: string): boolean {
-  const [x, y] = [a, b].map((v) => v.split(".").map(Number));
+  const parse = (v: string) =>
+    v
+      .split("-")[0]!
+      .split(".")
+      .map((part) => {
+        const n = Number(part);
+        return Number.isFinite(n) ? n : 0;
+      });
+  const [x, y] = [parse(a), parse(b)];
   for (let i = 0; i < 3; i++) {
-    const difference = (x![i] ?? 0) - (y![i] ?? 0);
+    const difference = (x[i] ?? 0) - (y[i] ?? 0);
     if (difference !== 0) return difference < 0;
   }
   return false;
@@ -87,24 +96,35 @@ export async function connectOrStartDaemon(
 ): Promise<DaemonClient> {
   const running = await connectDaemon(socketPath).catch(() => undefined);
   if (running) {
-    const answer = (await running.request({ method: "version" }).catch(() => undefined)) as
-      { version?: string } | undefined;
-    if (!isOlder(answer?.version ?? "0", VERSION)) return running;
+    const answer = (await running
+      .request({ method: "version" }, { timeoutMs: 3000 })
+      .catch(() => undefined)) as { version?: string } | undefined;
+    if (answer?.version && !isOlder(answer.version, VERSION)) return running;
     const gone = new Promise<void>((resolve) => running.onClose(resolve));
-    await running.request({ method: "shutdown" }).catch(() => undefined);
-    await gone;
+    await running.request({ method: "shutdown" }, { timeoutMs: 3000 }).catch(() => undefined);
+    await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    running.close();
   }
   const child = NodeChildProcess.spawn(process.execPath, [CLI_PATH, "serve"], {
     cwd: NodeOS.homedir(),
     env: sanitizeDaemonEnv(process.env),
     detached: true,
     stdio: "ignore",
+    windowsHide: true,
+  });
+  let spawnFailed = false;
+  child.once("error", () => {
+    spawnFailed = true;
+  });
+  child.once("exit", () => {
+    spawnFailed = true;
   });
   child.unref();
   for (let attempt = 0; attempt < 60; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     const client = await connectDaemon(socketPath).catch(() => undefined);
     if (client) return client;
+    if (spawnFailed && attempt >= 2) break;
   }
   throw new Error("could not start the vixi-computer daemon");
 }
@@ -244,17 +264,31 @@ export async function runMcpServer(): Promise<void> {
   const outgoing = new Map<number, (message: JsonRpc) => void>();
   const inFlight = new Map<number | string, AbortController>();
   let consentPage: ConsentPageHandle | undefined;
+  let startingConsentPage: Promise<ConsentPageHandle> | undefined;
+
+  const getConsentPage = () => {
+    if (consentPage) return Promise.resolve(consentPage);
+    startingConsentPage ??= startConsentPage(async (call) => (await getDaemon()).request(call))
+      .then((page) => {
+        consentPage = page;
+        return page;
+      })
+      .finally(() => {
+        startingConsentPage = undefined;
+      });
+    return startingConsentPage;
+  };
 
   const caller = (): CallerContext => ({
     threadId: process.env.VIXI_THREAD_ID ?? `mcp-${process.pid}`,
     autoApprove: approvalMode === "auto",
   });
   const write = (message: JsonRpc) => process.stdout.write(`${JSON.stringify(message)}\n`);
-  /** Asks the user through the client. A cancelled call takes its question back. */
+  /** Asks the user through the client. Returns undefined if the client errored on elicitation (fall back to consent page). */
   const elicit = async (
     outcome: Extract<ToolOutcome, { status: "consent_required" }>,
     signal: AbortSignal,
-  ): Promise<ConsentScope> => {
+  ): Promise<ConsentScope | undefined> => {
     const id = nextOutgoing++;
     const reply = await new Promise<JsonRpc | undefined>((resolve) => {
       outgoing.set(id, resolve);
@@ -265,7 +299,8 @@ export async function runMcpServer(): Promise<void> {
     if (outgoing.delete(id)) {
       write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
     }
-    const result = reply?.result as { action?: string; content?: { scope?: unknown } } | undefined;
+    if (!reply || reply.error !== undefined) return undefined;
+    const result = reply.result as { action?: string; content?: { scope?: unknown } } | undefined;
     return parseElicitationScope(result, outcome.reason);
   };
 
@@ -315,6 +350,8 @@ export async function runMcpServer(): Promise<void> {
         const scope = await elicit(outcome, signal);
         // Not an answer of the user's.
         signal.throwIfAborted();
+        // If the client errored on elicitation/create, fall back to the consent page instead of poisoning with "deny".
+        if (scope === undefined) break;
         await (
           await getDaemon()
         ).request({ method: "consent.respond", params: { requestId, scope } });
@@ -327,11 +364,11 @@ export async function runMcpServer(): Promise<void> {
     }
     const content = toMcpContent(outcome);
     if (outcome.status === "consent_required" || outcome.status === "setup_required") {
-      consentPage ??= await startConsentPage(async (call) => (await getDaemon()).request(call));
+      const page = await getConsentPage();
       const url =
         outcome.status === "setup_required"
-          ? consentPage.issueUrl({ setupActions: outcome.actions })
-          : consentPage.issueUrl({ requestId: outcome.requestId });
+          ? page.issueUrl({ setupActions: outcome.actions })
+          : page.issueUrl({ requestId: outcome.requestId });
       content.push({
         type: "text",
         text: `Ask the user to open ${url} (single-use link, valid 5 minutes) to ${outcome.status === "setup_required" ? "finish setup" : "allow or deny this"}, then call the tool again.`,
@@ -373,27 +410,32 @@ export async function runMcpServer(): Promise<void> {
   };
 
   let buffer = "";
+  let droppingOversized = false;
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk: string) => {
     buffer += chunk;
-    if (Buffer.byteLength(buffer, "utf8") > MAX_STDIN_BYTES) {
-      buffer = "";
-      return;
-    }
     let newline: number;
     while ((newline = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
-      if (!line.trim()) continue;
+      if (droppingOversized) {
+        droppingOversized = false;
+        continue;
+      }
+      if (!line.trim() || Buffer.byteLength(line, "utf8") > MAX_STDIN_BYTES) continue;
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
         continue;
       }
-      if (typeof parsed !== "object" || parsed === null) continue;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
       const message = parsed as JsonRpc;
-      if (message.method === undefined && typeof message.id === "number") {
+      if (
+        message.method === undefined &&
+        typeof message.id === "number" &&
+        (message.result !== undefined || message.error !== undefined)
+      ) {
         const answer = outgoing.get(message.id);
         outgoing.delete(message.id);
         answer?.(message);
@@ -409,21 +451,33 @@ export async function runMcpServer(): Promise<void> {
         }
         continue;
       }
-      if (message.id === undefined) continue;
+      if (message.id === undefined || message.method === undefined) continue;
       const id = message.id;
       const controller = new AbortController();
       inFlight.set(id, controller);
       handle(message, controller.signal)
         .then(
-          (result) => write({ jsonrpc: "2.0", id, result }),
-          (error: Error & { code?: number }) =>
+          (result) => {
+            if (!controller.signal.aborted) write({ jsonrpc: "2.0", id, result });
+          },
+          (error: Error & { code?: unknown }) => {
+            if (controller.signal.aborted) return;
+            const code =
+              typeof error.code === "number" && Number.isInteger(error.code) ? error.code : -32603;
             write({
               jsonrpc: "2.0",
               id,
-              error: { code: error.code ?? -32603, message: error.message },
-            }),
+              error: { code, message: error.message },
+            });
+          },
         )
-        .finally(() => inFlight.delete(id));
+        .finally(() => {
+          if (inFlight.get(id) === controller) inFlight.delete(id);
+        });
+    }
+    if (buffer.length > MAX_STDIN_BYTES) {
+      buffer = "";
+      droppingOversized = true;
     }
   });
   let isLeaving = false;
@@ -433,10 +487,13 @@ export async function runMcpServer(): Promise<void> {
     isLeaving = true;
     consentPage?.close();
     const params = { threadId: caller().threadId };
-    await daemon?.request({ method: "stop", params }).catch(() => undefined);
+    await daemon?.request({ method: "stop", params }, { timeoutMs: 2000 }).catch(() => undefined);
     daemon?.close();
     process.exit(0);
   };
   process.stdin.on("end", () => void leave());
+  process.stdin.on("error", () => void leave());
   process.stdout.on("error", () => void leave());
+  process.once("SIGINT", () => void leave());
+  process.once("SIGTERM", () => void leave());
 }

@@ -223,7 +223,12 @@ function range(args: Readonly<Record<string, unknown>>, key: string, min: number
 }
 
 /** The keys of "cmd+shift+s", the last one of which is not a modifier. A plus sign may be one: "cmd++". */
-export const keysOf = (key: string): string[] => key.trim().split(/(?<=.)\+(?=.)/);
+export const keysOf = (key: string): string[] =>
+  key
+    .trim()
+    .split(/(?<=.)\+(?=.)/)
+    .map((part) => (part === " " ? part : part.trim()))
+    .filter(Boolean);
 
 /** Models leave out a step's tool now and then in a long list. These arguments belong to one tool only. */
 const TELLING = { strokes: "draw", points: "draw", key: "press", path: "menu" } as const;
@@ -302,6 +307,11 @@ function checkStep({ tool, args }: Step): string | undefined {
   if (cells && !isWithinReach(cells)) {
     return `a range goes to the right and down, by at most ${MAX_RANGE} cells`;
   }
+  if (args.modifiers !== undefined) {
+    if (!Array.isArray(args.modifiers) || !args.modifiers.every(isText)) {
+      return "modifiers must be a list of key names";
+    }
+  }
   const whole = given.length === pixels.length;
   const isNamed = NAMED.some((key) => isText(args[key]));
   if (args.count !== undefined && args.count !== 1) {
@@ -318,7 +328,7 @@ function checkStep({ tool, args }: Step): string | undefined {
     case "hover":
       return whole ? undefined : `give ${pixels.join(", ")}`;
     case "type":
-      return typeof args.text === "string" ? undefined : "text is required";
+      return typeof args.text === "string" ? range(args, "delay_ms", 0, 2000) : "text is required";
     case "set_value":
       return isNamed && args.value !== undefined ? undefined : "give ref and value";
     case "press":
@@ -332,17 +342,25 @@ function checkStep({ tool, args }: Step): string | undefined {
       if (isOneOf(args.direction, ["up", "down", "left", "right"])) {
         return "direction must be up, down, left or right";
       }
+      if (args.amount !== undefined && (!isNumber(args.amount) || args.amount <= 0)) {
+        return "amount must be a positive number";
+      }
       return whole || given.length === 0 ? undefined : "give both x and y";
     case "draw":
       return checkStrokes(args);
-    case "wait":
+    case "wait": {
+      if (args.text !== undefined && !isText(args.text)) return "text must be a non-empty string";
+      if (args.gone !== undefined && !isText(args.gone)) return "gone must be a non-empty string";
+      if (args.text !== undefined && args.gone !== undefined)
+        return "give either text or gone, not both";
       return (
         range(args, "ms", 0, MAX_WAIT_MS) ??
         range(args, "timeout_ms", 0, MAX_WAIT_MS) ??
-        (args.ms === undefined && !isText(args.text) && !isText(args.gone)
+        (args.ms === undefined && args.text === undefined && args.gone === undefined
           ? "give ms, text or gone"
           : undefined)
       );
+    }
   }
 }
 
@@ -373,6 +391,11 @@ export function validateToolArgs(name: ComputerToolName, raw: unknown): string |
     return "window_id must be a window's id from computer_list";
   }
   if (args.app !== undefined && typeof args.app !== "string") return "app must be a string";
+  for (const flag of ["screenshot", "high_res", "changes", "full_screen"] as const) {
+    if (args[flag] !== undefined && typeof args[flag] !== "boolean") {
+      return `${flag} must be a boolean`;
+    }
+  }
   const targeted = isText(args.app) || args.window_id !== undefined;
   switch (name) {
     case "computer_list":
