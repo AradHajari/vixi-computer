@@ -35,13 +35,11 @@ import Carbon.HIToolbox
     Self.latest = self
     after(Self.limit) { [weak self] in
       guard let self, !self.isThrough else { return }
-      // Flush held keys before opening the gate so subsequent keys cannot overtake them.
-      for event in self.held {
-        event.setIntegerValueField(.eventSourceUserData, value: self.handedOver)
-        event.post(tap: .cgSessionEventTap)
-      }
+      // Never replay buffered user keys globally while the agent's window may still be in front:
+      // discard buffered events and reopen the tap so subsequent typing reaches whatever is focused.
       self.held = []
       self.isThrough = true
+      self.tap?.close()
     }
   }
 

@@ -270,8 +270,8 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           },
         }
       : {
-          // Without the macOS idle sensor, allow foreground actions rather than looping 20s and failing user_active.
-          foreground: { idleMs: async () => 5000 },
+          // Without macOS keyboard-isolation and focus-restoration safeguards, never fabricate idle or steal foreground.
+          canForeground: false,
         }),
   });
 

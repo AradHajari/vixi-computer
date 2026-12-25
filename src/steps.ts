@@ -393,9 +393,17 @@ export class StepRunner {
         (await trail.updateWithin(CLOSE_MS, run.signal)) ? trail.top() : undefined,
       ...(failure ? { failure } : {}),
     });
+    let mutated = false;
     const enter = (window: AppWindow | undefined) => {
       if (!window) return undefined;
-      this.desk.take(run, [window], "act", true);
+      try {
+        this.desk.take(run, [window], "act", true);
+      } catch (error) {
+        if (mutated && error instanceof Refused && error.outcome.status === "consent_required") {
+          throw new Refused({ ...error.outcome, noRetry: true });
+        }
+        throw error;
+      }
       used.delete(window.windowId);
       used.set(window.windowId, window);
       return window;
@@ -416,7 +424,10 @@ export class StepRunner {
         },
       );
       foreground ||= done.foreground;
-      if (!done.failure) field = this.fieldAfter(run, window, step, field);
+      if (!done.failure) {
+        mutated = true;
+        field = this.fieldAfter(run, window, step, field);
+      }
       return done.failure;
     };
 
@@ -785,6 +796,7 @@ export class StepRunner {
     try {
       const failure = await this.send(run, current, step, { last, byHand });
       if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
+      if (!desk.canForeground) return done(failure);
       const inFront = async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);

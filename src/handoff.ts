@@ -44,7 +44,13 @@ export class Handoffs {
     this.waiting.set(windowId, (end) => resolveEnd?.(end));
     // Renew the write lease periodically for the duration of the handoff (which can outlast HOLD_MS = 60s).
     const renew = setInterval(() => {
-      if (!run.signal.aborted) desk.take(run, [window], "handoff", true);
+      if (run.signal.aborted) return;
+      try {
+        desk.take(run, [window], "handoff", true);
+      } catch {
+        // Lease revoked, app blocked, or consent withdrawn: terminate handoff cleanly instead of crashing the daemon.
+        this.end(windowId, "window_closed");
+      }
     }, 30_000);
     renew.unref();
     let timer: ReturnType<typeof setTimeout> | undefined;

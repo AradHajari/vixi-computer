@@ -50,6 +50,8 @@ const SENSITIVE_BLOCKED = new Set([
   "coreservicesuiagent",
   "com.apple.coreservicesuiagent",
   "authorizationhosthelper",
+  "com.apple.accessibility.universalaccessauthwarn",
+  "universalaccessauthwarn",
   "usernotificationcenter",
   "com.apple.usernotificationcenter",
   "consent",

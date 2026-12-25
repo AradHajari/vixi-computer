@@ -355,6 +355,17 @@ export async function runMcpServer(): Promise<void> {
         await (
           await getDaemon()
         ).request({ method: "consent.respond", params: { requestId, scope } });
+        if (outcome.noRetry) {
+          outcome = {
+            status: "error",
+            code: "stale_observation",
+            message:
+              scope === "deny"
+                ? "User denied access to the window opened mid-batch; earlier steps already ran."
+                : "Access was granted mid-batch; earlier steps already ran. Call computer_observe and run only the remaining steps.",
+          };
+          break;
+        }
         outcome = await run();
       }
       signal.throwIfAborted();

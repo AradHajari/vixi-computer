@@ -202,8 +202,8 @@ export class ComputerEngine {
     const spent = new Map<string, number>();
     desk.requireConsent(run, desktop, "full_screen", "full_screen", spent);
     const refuseSensitive = async () => {
-      await desk.windows.list();
-      for (const window of desk.windows.shown()) {
+      const { shown } = await desk.windows.listSnapshot();
+      for (const window of shown) {
         refusePrivate(window, privateInTitle(window, window.title));
         if (isSensitiveBlocked(window)) throw new Refused(blocked(window.name));
       }
@@ -393,7 +393,12 @@ export class ComputerEngine {
   private async captureWindow(windowId: number): Promise<CapturedFrame | undefined> {
     const { windows, now } = this.desk;
     if (!windows.known(windowId) || now() - windows.listedAt > LIST_MS) {
-      await windows.list().catch(() => undefined);
+      try {
+        await windows.list();
+      } catch {
+        // Never capture using stale cached window metadata when refresh fails.
+        return undefined;
+      }
     }
     const window = windows.known(windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;

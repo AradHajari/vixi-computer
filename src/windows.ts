@@ -122,8 +122,10 @@ export class WindowDirectory {
   }
 
   private listing = 0;
+  private committedListing = 0;
 
-  async list(): Promise<ComputerApp[]> {
+  /** Lists open windows and returns both the filtered app list and an immutable snapshot of all shown windows. */
+  async listSnapshot(): Promise<{ apps: ComputerApp[]; shown: AppWindow[] }> {
     const seq = ++this.listing;
     const listedAt = this.now();
     const [appsResult, windowsResult] = await Promise.all([
@@ -166,14 +168,22 @@ export class WindowDirectory {
         ...(bounds ? { bounds } : {}),
       });
     }
-    // Discard stale out-of-order list() completions so they cannot wipe newer windows from memory.
-    if (seq === this.listing) {
+    // Only prevent older completions from overwriting a newer COMMITTED snapshot (a failing newer call never invalidates this one).
+    if (seq >= this.committedListing) {
+      this.committedListing = seq;
       this.front = pid === undefined ? undefined : { pid, windowId };
       this.targets = targets;
       this.listedAt = listedAt;
       this.onList();
     }
-    return [...apps.values()].filter((app) => !isBlockedApp(app));
+    return {
+      apps: [...apps.values()].filter((app) => !isBlockedApp(app)),
+      shown: [...targets.values()].filter((window) => window.isShown),
+    };
+  }
+
+  async list(): Promise<ComputerApp[]> {
+    return (await this.listSnapshot()).apps;
   }
 
   /** What the system knows an app as, running or not, by its id, name or path. */

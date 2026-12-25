@@ -100,7 +100,8 @@ export const TAKEN_OVER = "taken over";
  * input, and give the front back afterwards, unless the user has moved on to another window themselves or taken over.
  */
 export class ForegroundGate {
-  private tail = Promise.resolve();
+  private locked = false;
+  private readonly waiters: Array<{ grant: () => void; cancelled: boolean }> = [];
   private readonly hooks: ForegroundHooks;
   private readonly idleRequiredMs: number;
   private readonly maxWaitMs: number;
@@ -136,25 +137,54 @@ export class ForegroundGate {
     }
   }
 
+  private acquireSlot(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (!this.locked) {
+      this.locked = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const waiter = {
+        cancelled: false,
+        grant: () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        waiter.cancelled = true;
+        reject(signal.reason ?? new Error("stopped"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
+  }
+
+  private releaseSlot(): void {
+    while (this.waiters.length > 0) {
+      const next = this.waiters.shift()!;
+      if (!next.cancelled) {
+        next.grant();
+        return;
+      }
+    }
+    this.locked = false;
+  }
+
   /** Takes the front in a pause of the user's. Nobody else gets it until the turn ends. */
   async take(
     signal: AbortSignal,
     apps: ReadonlyArray<number>,
     { stays = false } = {},
   ): Promise<Turn> {
-    signal.throwIfAborted();
-    const before = this.tail;
-    let free = () => {};
-    this.tail = new Promise((resolve) => (free = resolve));
+    await this.acquireSlot(signal);
+    let released = false;
+    const free = () => {
+      if (released) return;
+      released = true;
+      this.releaseSlot();
+    };
     try {
-      await new Promise<void>((resolve, reject) => {
-        const stop = () => reject(signal.reason ?? new Error("stopped"));
-        signal.addEventListener("abort", stop, { once: true });
-        void before.then(() => {
-          signal.removeEventListener("abort", stop);
-          resolve();
-        });
-      });
       // Where the front stays, the user goes on typing in the new window.
       const { front, hold } = await this.inPause(signal, !stays);
       const pids = new Set(apps);

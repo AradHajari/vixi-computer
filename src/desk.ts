@@ -118,6 +118,8 @@ export interface DeskOptions {
   readonly words?: Words;
   readonly now?: () => number;
   readonly foreground?: Partial<ForegroundHooks>;
+  /** Whether foreground takeover is allowed (requires idle detection, key holding, and focus restoration). */
+  readonly canForeground?: boolean;
 }
 
 export class Desk {
@@ -133,6 +135,7 @@ export class Desk {
   readonly dock: Dock | undefined;
   readonly onScreen: NonNullable<DeskOptions["onScreen"]>;
   readonly isLocked: () => Promise<boolean>;
+  readonly canForeground: boolean;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
   readonly now: () => number;
@@ -164,6 +167,7 @@ export class Desk {
     this.dock = options.dock;
     this.onScreen = options.onScreen ?? (async () => []);
     this.isLocked = options.isLocked ?? (async () => false);
+    this.canForeground = options.canForeground ?? true;
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;

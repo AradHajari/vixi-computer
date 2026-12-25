@@ -557,4 +557,103 @@ describe("Option A hardening regressions", () => {
       expect(done.join()).not.toContain("click");
     });
   });
+
+  it("preserves foreground mutex exclusion when a queued middle waiter B is cancelled between A and C", async () => {
+    const events: string[] = [];
+    const gate = new ForegroundGate({
+      idleMs: async () => 5000,
+      wait: async () => undefined,
+      frontmost: async () => ({ pid: 1 }),
+      restore: async () => undefined,
+      letForward: async () => undefined,
+    });
+    const a = new AbortController();
+    const b = new AbortController();
+    const c = new AbortController();
+    let releaseA!: () => void;
+    const holdA = new Promise<void>((resolve) => (releaseA = resolve));
+
+    const runA = gate.run(
+      async () => {
+        events.push("A-enter");
+        await holdA;
+        events.push("A-exit");
+      },
+      a.signal,
+      [10],
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    const runB = gate
+      .run(async () => void events.push("B-enter"), b.signal, [20])
+      .catch(() => "B-aborted");
+    const runC = gate.run(async () => void events.push("C-enter"), c.signal, [30]);
+    b.abort(new Error("cancelled"));
+    expect(await runB).toBe("B-aborted");
+    await new Promise((r) => setTimeout(r, 10));
+    // C MUST NOT have entered while A still holds the foreground!
+    expect(events).toEqual(["A-enter"]);
+    releaseA();
+    await Promise.all([runA, runC]);
+    expect(events).toEqual(["A-enter", "A-exit", "C-enter"]);
+  });
+
+  it("strips values from direct and caption-promoted password fields in outlines", () => {
+    const direct = outlineOf(
+      {
+        elements: [
+          {
+            element_index: 1,
+            role: "AXTextField",
+            label: "Password",
+            value: "samplePlainText",
+            frame: { x: 10, y: 10, w: 100, h: 24 },
+          },
+        ],
+      },
+      { x: 0, y: 0, width: 400, height: 300 },
+    );
+    expect(direct.nodes[0]?.password).toBe(true);
+    expect(direct.nodes[0]?.value).toBeUndefined();
+
+    const captioned = outlineOf(
+      {
+        elements: [
+          { element_index: 1, role: "AXGroup", frame: { x: 0, y: 0, w: 400, h: 100 } },
+          {
+            element_index: 2,
+            parent_index: 1,
+            role: "AXStaticText",
+            value: "Password:",
+            frame: { x: 10, y: 20, w: 70, h: 20 },
+          },
+          {
+            element_index: 3,
+            parent_index: 1,
+            role: "AXTextField",
+            value: "captionedSecret",
+            frame: { x: 90, y: 18, w: 180, h: 24 },
+          },
+        ],
+      },
+      { x: 0, y: 0, width: 400, height: 300 },
+    );
+    const field = captioned.nodes.find((n) => n.role === "textfield");
+    expect(field?.password).toBe(true);
+    expect(field?.value).toBeUndefined();
+  });
+
+  it("requires multiline hasNew matches in order and blocks universalAccessAuthWarn and Finder selected .env", () => {
+    const mk = (val: string) =>
+      outlineOf({ elements: [{ element_index: 1, role: "AXTextArea", value: val }] }, undefined);
+    expect(hasNew(mk(""), mk("second\nfirst"), "first\nsecond")).toBe(false);
+    expect(hasNew(mk(""), mk("first\nsecond"), "first\nsecond")).toBe(true);
+    expect(isSensitiveBlocked({ appId: "com.apple.accessibility.universalAccessAuthWarn" })).toBe(
+      true,
+    );
+    expect(
+      privateInside({ appId: "com.apple.finder", name: "Finder" }, [
+        { role: "AXRow", label: ".env", selected: true },
+      ]),
+    ).toBeTruthy();
+  });
 });

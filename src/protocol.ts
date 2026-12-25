@@ -72,6 +72,8 @@ export type ToolOutcome<T = unknown> =
       readonly windowId?: number;
       readonly operation?: string;
       readonly reason: ConsentReason;
+      /** True when earlier steps in a batch already executed, so clients must not auto-replay from step 0. */
+      readonly noRetry?: boolean;
     }
   | { readonly status: "not_found"; readonly message: string }
   | { readonly status: "blocked"; readonly message: string }

@@ -157,7 +157,7 @@ function nodeOf(raw: RawElement, origin: Rect | undefined, children: Node[]): No
     role,
     id: text(raw.automation_id),
     label: raw.subrole === "AXCloseButton" ? "close window" : label || text(raw.help),
-    ...(!shown || (code && code.test(shown)) ? {} : { value: shown }),
+    ...(password || !shown || (code && code.test(shown)) ? {} : { value: shown }),
     notes,
     password,
     ...(raw.in_web_content === true ? { web: true } : {}),
@@ -209,6 +209,10 @@ function withCaptions(nodes: Node[]): Node[] {
     const password = node.password || isPasswordField({ role: node.role, label });
     const notes =
       password && !node.notes.includes("password") ? [...node.notes, "password"] : node.notes;
+    if (password) {
+      const { value: _redacted, ...rest } = node;
+      return { ...rest, label, password, notes };
+    }
     return { ...node, label, password, notes };
   });
   const names = new Set(named.flatMap(({ role, label }) => (FIELD.test(role) ? label : [])));
@@ -331,27 +335,37 @@ export function* everyNode(nodes: ReadonlyArray<Node>): Generator<Node> {
   }
 }
 
-/** Whether some text is in a window that was not there before, or enough more times than it was: each of its lines. */
+/** Whether some text is in a window that was not there before, preserving line order for multiline input. */
 export function hasNew(before: Outline | undefined, after: Outline, text: string): boolean {
   if (!before) return false;
+  const lines = text
+    .trim()
+    .split(/\s*[\n\t]\s*/)
+    .filter(Boolean);
+  if (lines.length === 0) return false;
   const count = (outline: Outline, line: string) =>
     [...everyNode(outline.nodes)].reduce(
       (sum, { label, value }) => sum + (value ?? label).split(line).length - 1,
       0,
     );
   const needed = new Map<string, number>();
-  for (const line of text
-    .trim()
-    .split(/\s*[\n\t]\s*/)
-    .filter(Boolean)) {
-    needed.set(line, (needed.get(line) ?? 0) + 1);
-  }
-  return (
-    needed.size > 0 &&
-    [...needed.entries()].every(
-      ([line, times]) => count(after, line) >= count(before, line) + times,
-    )
+  for (const line of lines) needed.set(line, (needed.get(line) ?? 0) + 1);
+  const allAdded = [...needed.entries()].every(
+    ([line, times]) => count(after, line) >= count(before, line) + times,
   );
+  if (!allAdded) return false;
+  if (lines.length === 1) return true;
+  // Require multiline fragments to appear in order in the post-edit window text (never accept reversed lines).
+  const joinedAfter = [...everyNode(after.nodes)]
+    .map(({ label, value }) => value ?? label)
+    .join("\n");
+  let pos = 0;
+  for (const line of lines) {
+    const idx = joinedAfter.indexOf(line, pos);
+    if (idx < 0) return false;
+    pos = idx + line.length;
+  }
+  return true;
 }
 
 // Refs
@@ -501,7 +515,8 @@ function changedPart(was: string, is: string): string {
 
 /** A node without its role, which things in one line share. */
 function words(node: Node, { maxChars, scale }: Writing, was?: Node): string {
-  const { ref, label, value, notes, frame, role } = node;
+  const { ref, label, notes, frame, role, password } = node;
+  const value = password ? undefined : node.value;
   const [x, y] = frame ? [frame.x + frame.width / 2, frame.y + frame.height / 2] : [-1, -1];
   const isPlaced = scale && ref && !label && role !== "text" && x >= 0 && y >= 0;
   const at = isPlaced ? `at ${Math.round(x * scale.x)},${Math.round(y * scale.y)}` : "";

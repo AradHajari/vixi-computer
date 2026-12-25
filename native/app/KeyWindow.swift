@@ -25,12 +25,12 @@ enum KeyWindow {
     return Place(pid: pid, window: app.element(kAXFocusedWindowAttribute)?.windowNumber)
   }
 
-  /// Whether the user's keys go where they went before, or to an app that they chose since and no agent works in. That takes
-  /// a moment after a window has come to the front, and longer in an app that is busy.
+  /// Whether the user's keys go back to the exact original process and window before buffered keys are replayed.
   static func isBack(_ before: Place?) -> Bool {
+    guard let before else { return false }
     let deadline = Date(timeIntervalSinceNow: 1)
     repeat {
-      if let now = place, now == before || now.pid != before?.pid && !FrontGuard.keeps(now.pid) {
+      if let now = place, now == before {
         return true
       }
       Thread.sleep(forTimeInterval: 0.005)

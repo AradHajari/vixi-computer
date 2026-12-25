@@ -238,11 +238,27 @@ export function privateInside(
   elements: ReadonlyArray<RawElement>,
 ): string | undefined {
   const kind = kindOf(app);
-  if (kind === "list" || kind === "letters") return undefined;
+  if (kind === "letters") return undefined;
   for (const raw of elements) {
     const role = plainRole(text(raw.role));
     const label = [raw.label, raw.title, raw.description].map(text).find(Boolean) ?? "";
     const value = text(raw.value);
+    if (kind === "list") {
+      // File managers (e.g. Finder): catch selected private files and Quick Look / Preview pane titles.
+      if (raw.selected === true || value === "1") {
+        const file =
+          privateInTitle(app, label) ??
+          privateInTitle(app, value) ??
+          privateAtAddress(value) ??
+          privateAtAddress(label);
+        if (file) return file;
+      }
+      if (role === "text" && label && /preview|quick look/i.test(text(raw.description))) {
+        const file = privateInTitle(app, label) ?? privateInTitle(app, value);
+        if (file) return file;
+      }
+      continue;
+    }
     if (kind === "browser") {
       const isBar = !raw.in_web_content && /^(?:textfield|combobox|searchfield)$/.test(role);
       const looksLikeAddress =
