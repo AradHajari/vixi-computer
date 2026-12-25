@@ -104,6 +104,10 @@ export function missOf(result: DriverResult): Failure | undefined {
   return isElsewhere({ code: "", message }) ? { code: "", message } : undefined;
 }
 
+/** Whether the driver did not find something inside its window, as what is scrolled out of sight. */
+export const isOutside = ({ code, message }: Failure): boolean =>
+  /\belement_outside_target_window\b/.test(`${code} ${message}`);
+
 /** Whether the driver has forgotten the read a token is from. */
 export const isStale = ({ message }: Failure): boolean => /element_token is stale/.test(message);
 

@@ -8,6 +8,7 @@ import {
   failureOf,
   isAddressRefused,
   isElsewhere,
+  isOutside,
   isIgnored,
   isShort,
   isStale,
@@ -29,6 +30,7 @@ import {
   everyNode,
   hasNew,
   isBlank,
+  listAround,
   isPressedAt,
   middleOf,
   type Node,
@@ -151,6 +153,9 @@ const writes = ({ args }: Step, text: unknown) =>
   String(args.text ?? args.value ?? "").includes(String(text));
 const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
 const MOST_TIMES = 50;
+/** How often a list is scrolled for something in it, and how far one notch of the wheel goes. */
+const MOST_SCROLLS = 10;
+const NOTCH = 60;
 /** The toolbars F6 may go through on its way to the address box. */
 const MOST_BARS = 12;
 /** One way to do a step may lead to the next, but not on and on. */
@@ -901,12 +906,45 @@ export class StepRunner {
     if (step.tool === "right_click" && named(step) && needsForeground(failure)) {
       return this.send(run, window, step, { ...how, byHand: true }, true);
     }
+    if (node && isOutside(failure)) {
+      return (await this.reveal(run, window, step))
+        ? this.send(run, window, step, how, true)
+        : (this.hidden(window, node) ?? failure);
+    }
     if (!isStale(failure)) return failure;
     // The driver has read the window since. The refs outlast that, if what they mean is still there.
     await this.reader.refresh(run, window);
     return (
       (await this.locate(run, window, step)) ?? (await this.send(run, window, step, how, true))
     );
+  }
+
+  /** Scrolls the list that something is in until it can be seen. A long way off, the agent has to know where it goes. */
+  private async reveal(run: Run, window: AppWindow, step: Step): Promise<boolean> {
+    const { windowId, bounds } = window;
+    const memory = this.desk.memory(run);
+    for (let tries = 0; tries < MOST_SCROLLS; tries++) {
+      const outline = await this.reader.refresh(run, window);
+      const [node] = memory.find(windowId, step.args);
+      if (!node) return false;
+      if (middleOf(node.frame, bounds)) return true;
+      const around = listAround(outline, (other) => other === node, bounds);
+      if (!around) return false;
+      const { list, direction } = around;
+      // Less than a page, or it could be passed over.
+      const amount = Math.max(1, Math.floor((list.frame!.height * 0.6) / NOTCH));
+      const args = { ref: list.ref, direction, amount };
+      const how = { last: true };
+      if (await this.byDriver(run, window, { tool: "scroll", args }, how, true)) return false;
+    }
+    await this.reader.refresh(run, window);
+    const [node] = memory.find(windowId, step.args);
+    return middleOf(node?.frame, bounds) !== undefined;
+  }
+
+  private hidden({ bounds }: AppWindow, { frame, label }: Node): Failure | undefined {
+    if (!bounds || middleOf(frame, bounds)) return undefined;
+    return { code: "", message: `${JSON.stringify(label)} is out of sight: scroll to it first` };
   }
 
   /** Whether an app never says what has its keyboard. The driver then cannot check what it types, and types nothing. */

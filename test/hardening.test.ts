@@ -492,4 +492,69 @@ describe("Option A hardening regressions", () => {
       expect((await call("computer_observe", args)).status).toBe("consent_required");
     });
   });
+
+  describe("an entry that is scrolled out of sight", () => {
+    const REFUSED =
+      'found the same AXButton "General" again, but: Background input refused (element_outside_target_window): take a fresh snapshot';
+    /** A sidebar with room for one entry, which a scroll moves by one. macOS gives those out of sight no size. */
+    const sidebar = (at: number, moves = true) => {
+      const names = ["General", "Sound", "Keyboard"];
+      const read = () => [
+        {
+          element_index: 1,
+          role: "AXOutline",
+          label: "Sidebar",
+          frame: { x: 100, y: 50, w: 200, h: 100 },
+        },
+        ...names.map((label, i) => ({
+          element_index: i + 2,
+          parent_index: 1,
+          role: "AXButton",
+          label,
+          frame: i === at ? { x: 110, y: 60, w: 100, h: 30 } : { x: -350, y: 811, w: 0, h: 0 },
+        })),
+      ];
+      const done: string[] = [];
+      const it = world({
+        tools: {
+          get_window_state: () => answer({ snapshot_id: "s1", elements: read() }),
+          run_steps: ({ steps }) => {
+            const [{ tool, args }] = steps as [{ tool: string; args: Record<string, unknown> }];
+            const row = Number(String(args.element_token).split(":")[1]) - 2;
+            if (tool === "scroll") {
+              done.push(`scroll ${String(args.direction)}`);
+              if (moves) at += args.direction === "up" ? -1 : 1;
+              return answer({ steps: [] });
+            }
+            if (row !== at) return answer({}, REFUSED, { isError: true });
+            done.push(`${tool} ${names[row]}`);
+            return answer({ steps: [] });
+          },
+        },
+      });
+      return { ...it, done };
+    };
+
+    it("is scrolled to, whichever way it is, and clicked once", async () => {
+      for (const [at, name, way] of [
+        [2, "General", "up"],
+        [0, "Keyboard", "down"],
+      ] as const) {
+        const { call, done } = sidebar(at);
+        const outcome = await call("computer_act", { app: "Notes", steps: [click({ name })] });
+        expect(outcome.status).toBe("ok");
+        expect(done).toEqual([`scroll ${way}`, `scroll ${way}`, `click ${name}`]);
+      }
+    });
+
+    it("is not looked for without end, and the agent hears why", async () => {
+      const { call, done } = sidebar(2, false);
+      const steps = [click({ name: "General" })];
+      const outcome = await call("computer_act", { app: "Notes", steps });
+      expect(outcome).toMatchObject({ status: "error" });
+      expect(JSON.stringify(outcome)).toContain("out of sight: scroll to it first");
+      expect(done.length).toBeLessThanOrEqual(10);
+      expect(done.join()).not.toContain("click");
+    });
+  });
 });

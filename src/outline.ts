@@ -72,6 +72,26 @@ export function middleOf(frame: Rect | undefined, window: Rect | undefined) {
     : undefined;
 }
 
+const SCROLLS = /^(outline|list|table|scrollarea|collection)$/;
+
+/** The list something is scrolled out of sight in, and which way it is from there. */
+export function listAround(
+  { nodes }: Outline,
+  isWanted: (node: Node) => boolean,
+  window: Rect | undefined,
+): { list: Node; direction: "up" | "down" } | undefined {
+  const isSeen = (node: Node) => middleOf(node.frame, window) !== undefined;
+  for (const list of [...everyNode(nodes)].toReversed()) {
+    if (!list.ref || !SCROLLS.test(list.role) || !isSeen(list)) continue;
+    const inside = [...everyNode(list.children)];
+    const at = inside.findIndex(isWanted);
+    if (at < 0) continue;
+    const seen = inside.findIndex((node) => node.ref !== undefined && isSeen(node));
+    return isSeen(inside[at]!) ? undefined : { list, direction: at < seen ? "up" : "down" };
+  }
+  return undefined;
+}
+
 /** "AXTextField" and "text field" are the same role to an agent. */
 export const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-]/g, "");
 
