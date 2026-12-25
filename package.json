@@ -1,6 +1,6 @@
 {
   "name": "vixi-computer",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "description": "Background, per-window computer use for coding agents over MCP, without stealing your mouse or keyboard focus.",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
