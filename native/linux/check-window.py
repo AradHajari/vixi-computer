@@ -18,7 +18,11 @@ def children(node):
 
 def single_window_app(pid):
     desktop = Atspi.get_desktop(0)
-    matches = [app for app in children(desktop) if app.get_process_id() == pid]
+    # On GNOME a Qt process may also register an empty GTK application.
+    matches = [
+        app for app in children(desktop)
+        if app.get_process_id() == pid and app.get_child_count() != 0
+    ]
     if len(matches) != 1 or matches[0].get_child_count() != 1:
         return None
     return matches[0]
