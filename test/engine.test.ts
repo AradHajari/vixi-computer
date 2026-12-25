@@ -996,19 +996,29 @@ describe("typing", () => {
       "11 left 0 at 5,10",
     ]);
     expect(of("run_steps")).toEqual([]);
-    // Elsewhere too, except for a click on a button, which the driver presses without a mouse, and typing.
+    // Elsewhere too, except for a click on a button, which the driver presses without a mouse, one that holds Shift, which works
+    // only in front, and typing.
     elements = ELEMENTS;
     await call("computer_observe", { app: "Notes", screenshot: true });
     await call("computer_act", {
       app: "Notes",
-      steps: [...steps.slice(0, 4), click({ x: 60, y: 40 }), steps.at(-1), press("tab")],
+      steps: [
+        ...steps.slice(0, 4),
+        click({ x: 100, y: 200, modifiers: ["cmd"] }),
+        click({ x: 60, y: 40 }),
+        steps.at(-1),
+        press("tab"),
+      ],
     });
-    expect(sent(of("run_steps"))).toEqual([["click", 60, 40]]);
+    expect(sent(of("run_steps"))).toEqual([
+      ["click", 100, 200, ["shift"]],
+      ["click", 60, 40],
+    ]);
     expect(byHand.slice(8).map((step) => step.replace(/ at .*/, ""))).toEqual([
-      "11 shift+left 1",
       "11 left 2",
       "11 left 3",
       "11 right 1",
+      "11 cmd+left 1",
       "11 left 0",
       "11 tab",
     ]);
