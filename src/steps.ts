@@ -881,16 +881,16 @@ export class StepRunner {
       const memory = desk.memory(run);
       const [node] = memory.find(window.windowId, step.args);
       // A press can reach the system focus even when its ref names another control.
-      const targeted =
-        (step.tool === "type" || step.tool === "set_value") &&
+      const targeted = (step.tool === "type" || step.tool === "set_value") && named(step);
+      const field =
         node !== undefined &&
         /^(text(field|box|area)?|entry)$/.test(node.role) &&
         !!memory.token(window.windowId, node, step.tool === "type");
-      if (!(await linuxInputSafe(window.pid, run.signal, targeted))) {
+      if ((targeted && !field) || !(await linuxInputSafe(window.pid, run.signal, targeted))) {
         return {
           code: PASSWORD_FIELD,
           message:
-            "Cannot verify a safe text field. Use one window and a text field ref, or let the user type.",
+            "Cannot verify a writable field. Use one window with an editable text field, or let the user type.",
         };
       }
     }

@@ -38,19 +38,31 @@ def can_type(app, targeted):
             return False
         if role in (Atspi.Role.TEXT, Atspi.Role.ENTRY):
             state = node.get_state_set()
-            if state.contains(Atspi.StateType.EDITABLE):
-                if qt:
-                    destination |= targeted or state.contains(Atspi.StateType.FOCUSED)
-                elif (
-                    role == Atspi.Role.TEXT
-                    and not state.contains(Atspi.StateType.MULTI_LINE)
-                    and not state.contains(Atspi.StateType.SINGLE_LINE)
-                ):
-                    # Some GTK entries expose identical states for plain and hidden input.
+            has = state.contains
+            # Qt can report both flags on the same read-only control.
+            writable = has(Atspi.StateType.EDITABLE) and not has(Atspi.StateType.READ_ONLY)
+            if (
+                not qt
+                and writable
+                and role == Atspi.Role.TEXT
+                and not has(Atspi.StateType.MULTI_LINE)
+                and not has(Atspi.StateType.SINGLE_LINE)
+            ):
+                # Some GTK entries expose identical states for plain and hidden input.
+                return False
+            if targeted and has(Atspi.StateType.SHOWING):
+                # A failed edit can fall through to another field. GTK can give
+                # two fields identical bounds, so check every visible candidate.
+                if not writable or "EditableText" not in node.get_interfaces():
                     return False
+                destination = True
+            elif not targeted and has(Atspi.StateType.FOCUSED):
+                if not writable:
+                    return False
+                destination = True
         pending.extend(children(node))
         if not pending:
-            return not qt or destination
+            return destination or (not targeted and not qt)
     return False
 
 

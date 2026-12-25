@@ -103,6 +103,8 @@ app process. The Linux driver can combine several windows in one reply, so Vixi 
 For typing and some window checks Vixi uses the system Python 3 with AT-SPI bindings (`python3-gi` and
 `gir1.2-atspi-2.0` on Ubuntu). Some single-line GTK fields look identical to password fields and require manual input.
 For Qt apps, use a text field ref to type. Sending keys requires an accessible, focused editable field.
+If a form mixes editable and read-only fields, or a field lacks accessible editing controls, Vixi may ask you to type.
+This prevents an edit intended for one field from ending up in another.
 On Wayland, only X11 apps running through XWayland are visible. Some keys and app commands may be refused.
 Full-screen capture is disabled because Vixi cannot check native Wayland windows for private content.
 

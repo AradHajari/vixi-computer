@@ -187,6 +187,24 @@ describe("Linux window capture", () => {
     expect(of("run_steps")).toHaveLength(0);
   });
 
+  it("never falls back to the focused field for a non-text target", async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
+    const check = vi.spyOn(linux, "linuxInputSafe").mockResolvedValue(true);
+    const button = { role: "button", element_index: 1, parent_index: 0, label: "Save" };
+    const { call, of } = world({
+      engine,
+      tools: {
+        get_window_state: () => answer({ ...state, snapshot_id: "s1", elements: [root, button] }),
+      },
+    });
+    await call("computer_observe", { window_id: 21 });
+    const steps = [{ tool: "type", ref: "e1", text: "example" }];
+    expect((await call("computer_act", { window_id: 21, steps })).status).toBe("handoff");
+    expect(check).not.toHaveBeenCalled();
+    expect(of("run_steps")).toHaveLength(0);
+  });
+
   it("returns the approved clipboard text from the structured reply", async () => {
     const { call, consent } = world({
       engine,
