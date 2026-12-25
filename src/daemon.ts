@@ -113,7 +113,12 @@ export function readBlocked(home = computerHome()): string[] {
 }
 
 async function startDriver(): Promise<McpStdioDriver> {
-  const env = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHECK: "0" };
+  const env = {
+    CUA_DRIVER_RS_TELEMETRY_ENABLED: "0",
+    CUA_DRIVER_RS_UPDATE_CHECK: "0",
+    // Also apply the daemon's X11-only policy when started directly with serve.
+    ...(process.platform === "linux" ? { CUA_DRIVER_RS_ENABLE_WAYLAND: undefined } : {}),
+  };
   const own = process.env.VIXI_CUA_DRIVER;
   if (own) return McpStdioDriver.start({ command: own, env });
   const root = driverRoot();

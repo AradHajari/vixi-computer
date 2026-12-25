@@ -22,6 +22,8 @@ export interface ComputerApp {
 export interface HealthReport {
   readonly platform: "darwin" | "linux" | "win32";
   readonly driverVersion?: string;
+  /** A usable desktop on which only some windows are accessible. */
+  readonly limitation?: string;
   readonly ok: boolean;
   readonly missing: ReadonlyArray<PermissionName>;
   readonly actions?: ReadonlyArray<SetupAction>;

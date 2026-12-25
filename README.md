@@ -17,7 +17,7 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
   the window and waits.
 - **Draws like a hand.** One press, the whole curve, one release, so a painting app gets a stroke and not a row of dashes.
 - **Reads little, and once.** A window is a short outline in which every control has a ref that stays the same. After steps the
-  agent gets only what changed. The whole tool list is 1,373 tokens.
+  agent gets only what changed. The tool list and server instructions take about 1,400 tokens with `o200k_base`.
 - **Batches its steps.** One `computer_act` call runs up to 50 of them, in several windows and apps if need be, and goes on in
   the dialogs they open.
 - **Careful by default.** Password managers are off limits, password fields can't be typed into, and terminals, System
@@ -95,7 +95,11 @@ Blender says nothing about its windows to macOS, so all 671 steps go by pictures
 ## Quick start
 
 On macOS you need macOS 14 or newer, Node.js 22 or newer, and Apple's command line tools (`xcode-select --install`).
-Linux support is experimental. Windows is untested. The overlay and pen require macOS.
+The overlay and pen require macOS. Windows is untested.
+
+Linux support is experimental. Use an unlocked X11 desktop with AT-SPI and `loginctl`. On Wayland, setup reports
+limited access. Only X11 apps running through XWayland are visible, some keys may be refused, and full-screen
+capture is disabled because Vixi cannot check native Wayland windows for private content.
 
 ```sh
 git clone https://github.com/AradHajari/vixi-computer.git

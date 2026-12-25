@@ -66,6 +66,7 @@ export function healthFromDriver(
   if (failed.has("tcc_screen_recording") || failed.has("screen_capture_capability"))
     missing.add("screen_recording");
   if (failed.has("session_active") || failed.has("windowserver_connection")) missing.add("display");
+  if (platform === "linux" && failed.has("wayland_backend")) missing.add("display");
   return {
     platform,
     ...(typeof raw.driver_version === "string" ? { driverVersion: raw.driver_version } : {}),
@@ -114,7 +115,10 @@ const SETUP: Readonly<
     screen_recording: {
       label: "Accept the desktop portal's screen capture prompt, or use an X11 session",
     },
-    display: { label: DESKTOP },
+    display: {
+      label:
+        "Unlock an active desktop that loginctl can verify. For full access use an X11 session",
+    },
   },
 };
 

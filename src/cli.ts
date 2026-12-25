@@ -46,7 +46,7 @@ async function setup(): Promise<void> {
     await askForPermissions(app);
   }
   const health = (await ask({ method: "health" })) as HealthReport;
-  if (health.ok) return say("Ready.");
+  if (health.ok) return say(health.limitation ? `Limited: ${health.limitation}` : "Ready.");
   for (const action of health.actions ?? []) say(`Still missing: ${action.label}`);
   process.exitCode = 1;
 }

@@ -58,7 +58,10 @@ const whyUnread = ({ data }: DriverResult) => String(data.degraded_reason);
 
 /** The driver did not get to what is in a window, which is not the same as an app that says nothing about it. */
 export const isUnread = (result: DriverResult) =>
-  result.data.degraded === true && whyUnread(result).includes("ax_window_unresolved");
+  (result.data.degraded === true &&
+    /ax_window_unresolved|identity_unproven/.test(whyUnread(result))) ||
+  (result.data.screenshot_error as { code?: string } | undefined)?.code ===
+    "surface_identity_unproven";
 
 export const isGone = ({ text }: DriverResult) =>
   /is not a live window|window_id_not_found/.test(text);
@@ -88,7 +91,7 @@ export class Reader {
       {
         ...windowArgs(window),
         ...TREE,
-        ...(picture ? pictureArgs({}) : { include_screenshot: false }),
+        ...(picture ? this.pictureArgs({}) : { include_screenshot: false }),
       },
       signal ? { signal } : undefined,
     );
@@ -108,7 +111,7 @@ export class Reader {
   }
 
   async read(run: Run, window: AppWindow, look: Look): Promise<Reading> {
-    const state = await this.state(run, window, look.screenshot ? pictureArgs(look) : {});
+    const state = await this.state(run, window, look.screenshot ? this.pictureArgs(look) : {});
     const memory = this.desk.memory(run);
     const seen = memory.record(window, state);
     const { before, after } = seen;
@@ -174,9 +177,18 @@ export class Reader {
     return { text: `${header}\n${text}`, changed };
   }
 
+  private pictureArgs({ highRes }: Look): Args {
+    const args = { include_screenshot: true, max_image_dimension: highRes ? 0 : 1280 };
+    // The Linux driver returns PNG and rejects both encoding options.
+    if (this.desk.platform === "linux") return args;
+    return highRes
+      ? { ...args, screenshot_format: "png" }
+      : { ...args, screenshot_format: "jpeg", screenshot_quality: 75 };
+  }
+
   private async picture(run: Run, window: AppWindow, look: Look, state?: DriverResult) {
     const { desk } = this;
-    const result = state ?? (await this.state(run, window, pictureArgs(look)));
+    const result = state ?? (await this.state(run, window, this.pictureArgs(look)));
     const { image } = result;
     if (image) {
       const hash = frameHash(image.data);
@@ -239,10 +251,3 @@ function checkReadable(window: AppWindow, state: DriverResult): void {
   }
   refusePrivate(window, privateIn(window, state.data));
 }
-
-const pictureArgs = ({ highRes }: Look): Args => ({
-  include_screenshot: true,
-  ...(highRes
-    ? { screenshot_format: "png", max_image_dimension: 0 }
-    : { screenshot_format: "jpeg", screenshot_quality: 75, max_image_dimension: 1280 }),
-});

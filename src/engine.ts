@@ -86,6 +86,28 @@ export class ComputerEngine {
   }
 
   async health(signal?: AbortSignal): Promise<HealthReport> {
+    const report = await this.driverHealth(signal);
+    if (report.platform !== "linux" || !report.ok) return report;
+    const display = await this.desk.linuxDisplay();
+    if (!display) {
+      return {
+        ...report,
+        ok: false,
+        missing: ["display"],
+        actions: setupActions("linux", ["display"]),
+      };
+    }
+    if (display === "wayland") {
+      return {
+        ...report,
+        limitation:
+          "Only X11 apps running through XWayland are visible. Use an X11 session for desktop access.",
+      };
+    }
+    return report;
+  }
+
+  private async driverHealth(signal?: AbortSignal): Promise<HealthReport> {
     const { platform, drivers, now } = this.desk;
     let report: HealthReport = { platform, ok: false, missing: ["driver"] };
     try {
@@ -134,9 +156,10 @@ export class ComputerEngine {
     args: Args,
   ): Promise<ToolOutcome> {
     if (this.desk.now() >= this.healthyUntil) {
-      const setup = setupOutcome(this.desk.consent.device, await this.health(run.signal));
+      const setup = setupOutcome(this.desk.consent.device, await this.driverHealth(run.signal));
       if (setup) return setup;
     }
+    await this.desk.requireDisplay(args.full_screen === true);
     // What is typed would be lost there, and still pass for done.
     if (USES_WINDOWS.has(name) && (await this.desk.isLocked())) return fail("mac_locked", LOCKED);
     run.signal.throwIfAborted();
@@ -205,6 +228,7 @@ export class ComputerEngine {
     const spent = new Map<string, number>();
     desk.requireConsent(run, desktop, "full_screen", "full_screen", spent);
     const refuseSensitive = async () => {
+      await desk.requireDisplay(true);
       const { shown } = await desk.windows.listSnapshot();
       for (const window of shown) {
         refusePrivate(window, privateInTitle(window, window.title));
@@ -400,6 +424,7 @@ export class ComputerEngine {
     const { windows, control } = this.desk;
     const available = () => !control.refusal(windowId) && !this.handoffs.waitingFor(windowId);
     if (!available()) return undefined;
+    await this.desk.requireDisplay();
     const { shown } = await windows.listSnapshot();
     const window = shown.find((w) => w.windowId === windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;

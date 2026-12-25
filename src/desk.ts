@@ -1,7 +1,8 @@
 // What every tool works with: the driver, the windows and who may use them, and the cursor the user sees in them.
 import type { Dock, Focus } from "./appClient.ts";
-import type { ConsentStore } from "./consent.ts";
+import { setupActions, type ConsentStore } from "./consent.ts";
 import { WindowControl } from "./control.ts";
+import { linuxDisplay } from "./driver/linux.ts";
 import {
   DriverTransportError,
   type DriverCallOptions,
@@ -113,6 +114,7 @@ export interface DeskOptions {
   readonly onScreen?: () => Promise<ReadonlyArray<AppIdentity>>;
   /** Whether the lock screen is there. */
   readonly isLocked?: () => Promise<boolean>;
+  readonly linuxDisplay?: () => Promise<"x11" | "wayland" | undefined>;
   readonly platform?: HealthReport["platform"];
   /** What the cursor says, in the user's language. */
   readonly words?: Words;
@@ -135,6 +137,7 @@ export class Desk {
   readonly dock: Dock | undefined;
   readonly onScreen: NonNullable<DeskOptions["onScreen"]>;
   readonly isLocked: () => Promise<boolean>;
+  readonly linuxDisplay: NonNullable<DeskOptions["linuxDisplay"]>;
   readonly canForeground: boolean;
   readonly platform: HealthReport["platform"];
   readonly words: Words;
@@ -167,6 +170,7 @@ export class Desk {
     this.dock = options.dock;
     this.onScreen = options.onScreen ?? (async () => []);
     this.isLocked = options.isLocked ?? (async () => false);
+    this.linuxDisplay = options.linuxDisplay ?? linuxDisplay;
     this.canForeground = options.canForeground ?? true;
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
     this.words = options.words ?? ENGLISH;
@@ -192,6 +196,26 @@ export class Desk {
   }
 
   // Driver
+
+  /** Recheck after waits and between actions, even when driver permissions are cached. */
+  async requireDisplay(fullScreen = false): Promise<void> {
+    if (this.platform !== "linux") return;
+    const display = await this.linuxDisplay();
+    if (!display) {
+      throw new Refused({
+        status: "setup_required",
+        device: this.consent.device,
+        missing: ["display"],
+        actions: setupActions("linux", ["display"]),
+      });
+    }
+    if (fullScreen && display === "wayland") {
+      throw new Refused({
+        status: "blocked",
+        message: "Cannot check all Wayland windows for private content. Request one X11 window.",
+      });
+    }
+  }
 
   async drive(run: Run, tool: string, args: Args): Promise<DriverResult> {
     run.signal.throwIfAborted();

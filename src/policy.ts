@@ -61,9 +61,31 @@ const SENSITIVE_BLOCKED = new Set([
   "polkit-mate-authentication-agent-1",
   "lxpolkit",
   "gcr-prompter",
+  "gnome-shell",
+  "gnome shell",
+  "org.gnome.shell",
+  "plasmashell",
+  "plasma desktop",
+  "org.kde.plasmashell",
+  "kwin",
+  "kwin_x11",
+  "kwin_wayland",
+  "org.kde.kwin",
+  "kscreenlocker_greet",
+  // Linux process names may be truncated to 15 bytes when there is no desktop entry.
+  "kscreenlocker_g",
+  "xdg-desktop-por",
+  "polkit-gnome-au",
+  "polkit-kde-auth",
+  "polkit-mate-aut",
 ]);
 const SELF_BLOCKED_PREFIXES = ["com.t3tools.", "dev.tavix.", "com.trycua."];
-const SENSITIVE_BLOCKED_PREFIXES = ["org.freedesktop.policykit"];
+const SENSITIVE_BLOCKED_PREFIXES = [
+  "org.freedesktop.policykit",
+  "org.freedesktop.portal.",
+  "org.freedesktop.impl.portal.",
+  "xdg-desktop-portal",
+];
 
 const PROTECTED = new Set([
   "terminal",

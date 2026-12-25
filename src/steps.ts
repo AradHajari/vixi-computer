@@ -454,6 +454,7 @@ export class StepRunner {
         todo.splice(at + 1, 0, ...steps.map((other) => ({ index, step: other, ways: ways + 1 })));
       const next = todo[at + 1];
       if (delayMs > 0 && index > (todo[at - 1]?.index ?? index)) await pause(delayMs, run.signal);
+      await this.desk.requireDisplay();
       const last = !next;
       const wanted = this.windowOf(run, step);
       if (wanted !== undefined) trail.goTo(wanted);

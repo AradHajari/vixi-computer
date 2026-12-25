@@ -133,7 +133,7 @@ export class McpStdioDriver implements Driver {
   static async start(options: {
     readonly command: string;
     readonly args?: ReadonlyArray<string>;
-    readonly env?: Record<string, string>;
+    readonly env?: NodeJS.ProcessEnv;
     readonly spawn?: SpawnLike;
     readonly timeoutMs?: number;
   }): Promise<McpStdioDriver> {

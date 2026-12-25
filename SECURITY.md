@@ -54,6 +54,9 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   quoted, with its line breaks written as `\n`, so that text on the screen can't pass for the tool's own words or for
   another button.
 - The daemon starts with a short list of environment variables. The agent's API keys are not among them.
+- On Linux, Vixi checks the user's graphical session through `loginctl`. A locked, inactive or unverifiable session
+  blocks desktop access. This relies on the desktop reporting its lock state to logind. On Wayland, Vixi refuses
+  full-screen pictures because the driver can only check XWayland windows.
 
 ### 3. Other programs and web pages on your computer
 
