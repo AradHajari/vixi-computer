@@ -871,7 +871,8 @@ export class StepRunner {
   /**
    * How Vixi does a step itself, if it does. Keys, because the driver takes a third of a second for each and turns shortcuts
    * into menu commands, which act on something else than the field with the keyboard. Typing, where the driver cannot check
-   * it. And everything with a place on the picture, where the app does not say what is in its window.
+   * it. Several clicks in one step, because the driver makes two of three, and loses them where another window covers the
+   * place. And everything with a place on the picture, where the app does not say what is in its window.
    */
   private async byHand(
     run: Run,
@@ -894,7 +895,7 @@ export class StepRunner {
     if (named(step)) return undefined;
     const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
     if (!isBlank(outline)) {
-      if (at || window.layer !== 0) return undefined;
+      if (window.layer !== 0 || (at && (num(args.count) ?? 1) === 1)) return undefined;
       const isForDriver = async () =>
         !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
       if (tool === "type" && !mustType && (await isForDriver())) return undefined;

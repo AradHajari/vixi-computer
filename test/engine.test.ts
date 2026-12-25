@@ -996,12 +996,17 @@ describe("typing", () => {
       "11 left 0 at 5,10",
     ]);
     expect(of("run_steps")).toEqual([]);
-    // The driver does the rest, except for a hover, which it does not have, and keys, for which it takes long.
+    // The driver does the rest, except for a hover, which it does not have, several clicks, which it gets wrong, and keys, for
+    // which it takes long.
     elements = ELEMENTS;
     await call("computer_observe", { app: "Notes", screenshot: true });
-    await call("computer_act", { app: "Notes", steps: [steps[0], steps.at(-1), press("tab")] });
+    await call("computer_act", {
+      app: "Notes",
+      steps: [steps[0], steps[2], steps.at(-1), press("tab")],
+    });
     expect(sent(of("run_steps")).map(([tool]) => tool)).toEqual(["click"]);
     expect(byHand.slice(8).map((step) => step.replace(/ at .*/, ""))).toEqual([
+      "11 left 3",
       "11 left 0",
       "11 tab",
     ]);
