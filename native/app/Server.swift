@@ -84,7 +84,7 @@ final class Server {
       return peer.send(["code": "invalid", "error": "not a request"])
     }
     if request.user != nil {
-      let front = KeyWindow.users
+      let front = FrontGuard.pendingFront() ?? KeyWindow.users
       let pause = onMain { KeyHold.pause }
       peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window, "locked": isLocked])
     } else if request.screen != nil {
@@ -102,11 +102,15 @@ final class Server {
       KeyWindow.bringForward(window.pid, window.windowId)
       peer.send(["ok": true])
     } else if let app = request.keepBack {
-      onMain { FrontGuard.shared.keep(app) }
+      let id = onMain {
+        FrontGuard.shared.keep(app) { pid, windowId in
+          peer.send(["chosen": ["pid": pid, "windowId": windowId]])
+        }
+      }
       peer.send(["ok": true])
       peer.waitForEnd()
       // Not on the main thread: an app that hangs must not keep the guard from its other work.
-      onMain { FrontGuard.shared.release(app) }.forEach(KeyWindow.release)
+      onMain { FrontGuard.shared.release(id) }.forEach(KeyWindow.release)
     } else if let forward = request.letForward {
       let users = KeyWindow.place
       let hold = onMain {
@@ -149,7 +153,7 @@ final class Server {
     // It may have waited for another agent's stroke, and been cancelled since.
     if peer.isGone { throw PenError(code: "stopped", message: "stopped") }
     if let window = request.makeKey, let number = window.windowId {
-      KeyWindow.move(in: window.pid, to: number, again: window.again ?? false)
+      try KeyWindow.moveForAgent(in: window.pid, to: number, again: window.again ?? false)
       return
     }
     guard let window = request.windowId else {
@@ -205,7 +209,7 @@ private final class Peer {
     }
   }
 
-  /// Leaves out what is nil.
+  /// Leaves out what is nil. Thread-safe against concurrent notifications and disconnect.
   func send(_ fields: [String: Any?]) {
     let known = fields.compactMapValues { $0 }
     // A number that is infinite would not fail but end the program.
@@ -213,7 +217,10 @@ private final class Peer {
       var answer = try? JSONSerialization.data(withJSONObject: known)
     else { return }
     answer.append(0x0A)
-    do { try handle.write(contentsOf: answer) } catch { leave() }
+    lock.withLock {
+      guard !hasLeft else { return }
+      do { try handle.write(contentsOf: answer) } catch { hasLeft = true }
+    }
   }
 
   func waitForEnd() {

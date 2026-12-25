@@ -19,7 +19,7 @@ import {
   UserActiveError,
 } from "./leases.ts";
 import { noOverlay, type CursorMessage, type Overlay, type WindowPoint } from "./overlay.ts";
-import type { Pen } from "./pen.ts";
+import { PenError, type Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
 import { isBlockedApp, isProtectedApp, type AppIdentity } from "./policy.ts";
 import { orStopped, pause } from "./presence.ts";
@@ -150,6 +150,9 @@ export class Desk {
   readonly memories = new Map<string, WindowMemory>();
   private readonly gate: ForegroundGate;
   private readonly guard: FrontGuard | undefined;
+  /** When cua-driver last sent background input to each process (its send-back window lasts ~2 s). */
+  private readonly drivenAt = new Map<number, number>();
+  private readonly chosenAt = new Map<number, number>();
   /** Remote viewers of the windows: they get a new picture sooner when something happens. */
   private readonly live: Pick<StreamHub, "isWatching" | "bump">;
 
@@ -166,7 +169,7 @@ export class Desk {
     };
     this.makeKey = options.makeKey ?? (async () => undefined);
     this.cellAt = options.cellAt ?? (async () => undefined);
-    this.guard = options.holds && new FrontGuard(options.holds);
+    this.guard = options.holds && new FrontGuard(options.holds, (front) => this.onUserChose(front));
     this.dock = options.dock;
     this.onScreen = options.onScreen ?? (async () => []);
     this.isLocked = options.isLocked ?? (async () => false);
@@ -223,9 +226,17 @@ export class Desk {
   /** Keep the native app alive and check the keyboard after any wait for its startup. */
   usePen(run: Run, window: AppWindow, send: () => Promise<void>): Promise<void> {
     const guarded = async () => {
+      await Promise.all(run.kept.values());
       await this.checkKeyboard(window);
       run.signal.throwIfAborted();
-      return send();
+      try {
+        return await send();
+      } catch (error) {
+        if (error instanceof PenError && error.code === "user_active") {
+          throw new UserActiveError(error.message);
+        }
+        throw error;
+      }
     };
     return orStopped(this.drivers.during(guarded), run.signal);
   }
@@ -236,12 +247,34 @@ export class Desk {
     const session = threadId.slice(0, 64);
     await Promise.all(run.kept.values());
     const command = { ...args, ...(input && windowArgs(input)), session };
-    const result = await this.ask(threadId, tool, command, {
-      signal: run.signal,
-      ...(input && { beforeSend: () => this.checkKeyboard(input) }),
-    });
-    if (run.signal.aborted) throw new DriverTransportError("aborted", "stopped");
-    return result;
+    if (input) this.drivenAt.set(input.pid, this.now());
+    try {
+      const result = await this.ask(threadId, tool, command, {
+        signal: run.signal,
+        ...(input && { beforeSend: () => this.checkKeyboard(input) }),
+      });
+      if (run.signal.aborted) throw new DriverTransportError("aborted", "stopped");
+      return result;
+    } finally {
+      if (input) this.drivenAt.set(input.pid, this.now());
+    }
+  }
+
+  /** Disarms cua-driver's ~2 s send-back guard when the user switches to an app the driver just worked in. */
+  private onUserChose(front: Front): void {
+    const { pid } = front;
+    if (pid === undefined) return;
+    const now = this.now();
+    const driven = this.drivenAt.get(pid);
+    if (driven === undefined || now - driven > 5000) return;
+    if (now - (this.chosenAt.get(pid) ?? -Infinity) < 150) return;
+    this.chosenAt.set(pid, now);
+    void this.system("bring_to_front", windowArgs(front), {
+      beforeSend: async () => {
+        const current = await this.hooks.frontmost();
+        if (current?.pid !== pid) throw new UserActiveError("user switched away");
+      },
+    }).catch(() => undefined);
   }
 
   /** A call of Vixi's own, for no agent in particular. */

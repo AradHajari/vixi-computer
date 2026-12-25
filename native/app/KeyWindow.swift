@@ -38,11 +38,48 @@ enum KeyWindow {
     return false
   }
 
+  /// Whether the user is in, or just clicked into, another window of `pid`.
+  static func isBlockedByUser(pid: pid_t, window: CGWindowID) -> Bool {
+    if let front = KeyWindow.users, front.pid == pid, front.window != window { return true }
+    return FrontGuard.isChoosingOtherWindow(of: pid, not: window)
+  }
+
+  /// Moves the app's keyboard to `window` only while the user is not in or switching to another window of it.
+  @discardableResult
+  static func moveForAgent(in pid: pid_t, to window: CGWindowID, again: Bool = false) throws -> Bool {
+    try moveChecked(in: pid, to: window, again: again, guardUser: true)
+  }
+
+  /// If an in-flight background step left another window of the frontmost app key while `window` is visually on top,
+  /// give the keyboard back to `window`.
+  static func repairFocusedWindow(in pid: pid_t, to window: CGWindowID) {
+    guard users?.pid == pid, SkyLight.topWindow(of: pid) == window else { return }
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.3)
+    guard let focused = app.element(kAXFocusedWindowAttribute)?.windowNumber, focused != window
+    else { return }
+    move(in: pid, to: window, again: true)
+  }
+
   /// Gives an app's keyboard to one of its windows, without bringing either to the front. The app has to take itself for the
   /// active one: many drop the keys they get after the user has left them. A window that takes no keyboard, such as a palette,
   /// leaves it where it was. Returns whether there was anything to do. `again` does it in any case.
   @discardableResult
   static func move(in pid: pid_t, to window: CGWindowID, again: Bool = false) -> Bool {
+    (try? moveChecked(in: pid, to: window, again: again, guardUser: false)) ?? false
+  }
+
+  private static func moveChecked(
+    in pid: pid_t, to window: CGWindowID, again: Bool, guardUser: Bool
+  ) throws -> Bool {
+    func check() throws {
+      if guardUser && isBlockedByUser(pid: pid, window: window) {
+        throw PenError(
+          code: "user_active",
+          message: "another window of this app is in front. Wait until the user switches apps")
+      }
+    }
+    try check()
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var focused: CGWindowID? { app.element(kAXFocusedWindowAttribute)?.windowNumber }
@@ -52,25 +89,30 @@ enum KeyWindow {
       while !isDone(), Date() < deadline { Thread.sleep(forTimeInterval: 0.005) }
     }
     /// An app that is active already does not change its key window, and one that is busy sees only the last of the two.
-    func activate(_ window: CGWindowID) {
-      SkyLight.activate(window: window, false)
+    func activate(_ targetWindow: CGWindowID) throws {
+      try check()
+      SkyLight.activate(window: targetWindow, false)
       wait { !isActive }
-      SkyLight.activate(window: window, true)
-      SkyLight.makeKey(window: window)
-      wait { isActive && focused == window }
+      try check()
+      SkyLight.activate(window: targetWindow, true)
+      SkyLight.makeKey(window: targetWindow)
+      wait { isActive && focused == targetWindow }
     }
     let before = focused
     let wasActive = isActive
     if before == window, wasActive, !again { return false }
     // To be told that it is not active lets its open panels take the keyboard back later, and they come up with that.
     if wasActive, !again {
+      try check()
       SkyLight.moveKeys(to: window)
       wait { focused == window }
       if focused == window { return true }
     }
-    activate(window)
+    try activate(window)
     // While text is suggested as one types, the focused window is one of another process.
-    if let before, focused != window, SkyLight.owner(of: before) == pid { activate(before) }
+    if let before, focused != window, SkyLight.owner(of: before) == pid {
+      try activate(before)
+    }
     return true
   }
 

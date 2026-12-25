@@ -51,7 +51,7 @@ final class Pen {
       target.waitForApp()
       order.restore()
     }
-    target.activate()
+    try target.activate()
     target.prime(at: job.strokes[0][0])
     for stroke in job.strokes {
       if stopped() { throw PenError(code: "stopped", message: "stopped") }

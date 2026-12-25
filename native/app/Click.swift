@@ -25,7 +25,7 @@ struct Click: Decodable {
       target.waitForApp()
       order.restore()
     }
-    target.activate()
+    try target.activate()
     if count > 0 { target.prime(at: point) }
     try target.holding(modifiers) { flags in
       func move() { target.mouse(.mouseMoved, at: point, phase: 2, clicks: 0, flags: flags) }

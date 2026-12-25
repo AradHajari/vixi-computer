@@ -32,9 +32,16 @@ struct Keys {
     _ keys: [KeyPress], window: UInt32, mouse: CGPoint?, stopped: @escaping () -> Bool
   ) throws {
     let target = try Target.find(window)
-    target.activate(mouse: mouse)
+    try target.activate(mouse: mouse)
     let keyboard = Keys(target: try target.ofKeyboard(), stopped: stopped)
-    for key in keys { try keyboard.press(key) }
+    for key in keys {
+      if KeyWindow.isBlockedByUser(pid: target.pid, window: target.window) {
+        throw PenError(
+          code: "user_active",
+          message: "another window of this app is in front. Wait until the user switches apps")
+      }
+      try keyboard.press(key)
+    }
     // Whoever asks what has the keyboard next must not get the answer from before.
     keyboard.target.waitForApp()
   }

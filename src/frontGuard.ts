@@ -1,6 +1,6 @@
 // Keeps the apps agents work in behind the user's: one that opens a window may put itself in front, and what the user types
 // would go on there. The native app does it (native/app/FrontGuard.swift), for as long as it is asked to.
-import { HOLD_MS } from "./leases.ts";
+import { HOLD_MS, type Front } from "./leases.ts";
 
 export interface GuardedApp {
   readonly appId: string;
@@ -15,7 +15,7 @@ export interface Hold {
 
 /** What the native app does for as long as it is held to it. Each resolves once it does. */
 export interface Holds {
-  keepBack(app: GuardedApp): Promise<Hold>;
+  keepBack(app: GuardedApp, onChosen?: (front: Front) => void): Promise<Hold>;
   /** Lets any app have the front. With `holdsKeys` what the user types meanwhile goes to their own window afterwards. */
   letForward(holdsKeys: boolean): Promise<Hold>;
 }
@@ -30,9 +30,11 @@ interface Kept {
 export class FrontGuard {
   private readonly kept = new Map<string, Kept>();
   private readonly holds: Holds;
+  private readonly onChosen: ((front: Front) => void) | undefined;
 
-  constructor(holds: Holds) {
+  constructor(holds: Holds, onChosen?: (front: Front) => void) {
     this.holds = holds;
+    this.onChosen = onChosen;
   }
 
   /** Resolves once the app is kept back, to what lets go of it a while later. */
@@ -68,7 +70,7 @@ export class FrontGuard {
       if ((!settled || settled.isOver) && kept.hold === hold) kept.hold = undefined;
     }
     if (!kept.hold) {
-      const created = this.holds.keepBack(kept.app);
+      const created = this.holds.keepBack(kept.app, this.onChosen);
       kept.hold = created;
       try {
         await created;

@@ -19,39 +19,69 @@ import AppKit
 
   /// How long an app that was asked for may take to come, after the click or the key that did so.
   private static let choiceTime = 1.0
+  /// How long a clicked window of a kept app is protected from background focus theft and driver send-back.
+  private static let protectTime = 2.2
+  /// How long a freshly clicked window counts as the pending front before macOS finishes activating it.
+  private static let pendingTime = 0.6
   /// macOS does not say when an app takes the user's keys, so this asks. It costs 0.03 ms.
   private static let keyCheck = 0.01
   /// Whose panel Spotlight is, by version of macOS.
   private static let spotlight = ["com.apple.Spotlight", "com.apple.campo"]
 
-  private var kept: [App] = []
+  private struct Entry {
+    let id: UUID
+    let app: App
+    let onChosen: @Sendable (pid_t, CGWindowID) -> Void
+  }
+
+  private struct UserChoice {
+    let id: UInt64
+    let pid: pid_t
+    let window: CGWindowID
+    let previousPid: pid_t?
+    let at: Date
+    var pendingUntil: Date
+    var activated: Bool = false
+    var notified: Bool = false
+    var repairs: Int = 0
+  }
+
+  private var kept: [Entry] = []
   private var lifts = 0
   /// The app the user is in.
   private var users: NSRunningApplication?
   private var choseAt = Date.distantPast
   /// When the user last clicked on something that is not the app they are in.
   private var clickedAt = Date.distantPast
+  /// A window of a kept app that the user just clicked or switched to.
+  private var userChoice: UserChoice?
+  private var choiceSeq: UInt64 = 0
   /// The process that has their keys for a menu, and whether that is an agent's.
   private var taker: pid_t?
   private var isAgentsMenu = false
   private var detour: KeyDetour?
   private var held: NSEvent.ModifierFlags = []
   private var observers: [NSObjectProtocol] = []
+  private var tapPort: CFMachPort?
+  private var tapSource: CFRunLoopSource?
   private var monitor: Any?
   private var timer: Timer?
 
-  func keep(_ app: App) {
+  func keep(_ app: App, onChosen: @escaping @Sendable (pid_t, CGWindowID) -> Void = { _, _ in }) -> UUID {
     if kept.isEmpty { start() }
-    kept.append(app)
+    let id = UUID()
+    kept.append(Entry(id: id, app: app, onChosen: onChosen))
+    return id
   }
 
   /// Returns the processes that nobody keeps back any more.
-  func release(_ app: App) -> [pid_t] {
-    kept.firstIndex(of: app).map { _ = kept.remove(at: $0) }
+  func release(_ id: UUID) -> [pid_t] {
+    guard let index = kept.firstIndex(where: { $0.id == id }) else { return [] }
+    let app = kept.remove(at: index).app
     if kept.isEmpty { stop() }
     // The same app may be kept by its process as well as by its name.
     return NSWorkspace.shared.runningApplications.filter { one in
-      app.isSame(as: one) && !kept.contains { $0.isSame(as: one) }
+      app.isSame(as: one) && !kept.contains { $0.app.isSame(as: one) }
     }.map(\.processIdentifier)
   }
 
@@ -60,20 +90,51 @@ import AppKit
     onMain { shared.keeps(pid) }
   }
 
+  /// The window the user just clicked in a kept app, before macOS finishes activating it (or while guarding it).
+  nonisolated static func pendingFront() -> (pid: pid_t, window: CGWindowID)? {
+    onMain { shared.pendingFrontWindow() }
+  }
+
+  /// Whether the user just clicked another window of `pid`.
+  nonisolated static func isChoosingOtherWindow(of pid: pid_t, not window: CGWindowID) -> Bool {
+    onMain { shared.choosingOtherWindow(of: pid, not: window) }
+  }
+
   private func keeps(_ pid: pid_t) -> Bool {
     guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
-    return kept.contains { $0.isSame(as: app) }
+    return kept.contains { $0.app.isSame(as: app) }
+  }
+
+  private func pendingFrontWindow() -> (pid: pid_t, window: CGWindowID)? {
+    guard lifts == 0, let choice = userChoice,
+      Date() < choice.pendingUntil,
+      SkyLight.owner(of: choice.window) == choice.pid
+    else { return nil }
+    return (choice.pid, choice.window)
+  }
+
+  private func choosingOtherWindow(of pid: pid_t, not window: CGWindowID) -> Bool {
+    guard lifts == 0, let choice = userChoice,
+      choice.pid == pid, choice.window != window,
+      -choice.at.timeIntervalSinceNow < Self.choiceTime,
+      SkyLight.owner(of: choice.window) == pid
+    else { return false }
+    return true
   }
 
   /// For a step that needs the front: until it is over, any app may have it.
-  func lift() { lifts += 1 }
+  func lift() {
+    lifts += 1
+    userChoice = nil
+  }
 
   /// With `staying` the app that came is meant to stay. macOS may say only later that it has come.
   func endLift(staying: Bool) {
     lifts = max(0, lifts - 1)
+    userChoice = nil
     if staying { choseAt = Date() }
     if let front = NSWorkspace.shared.frontmostApplication,
-      staying || !kept.contains(where: { $0.isSame(as: front) })
+      staying || !kept.contains(where: { $0.app.isSame(as: front) })
     {
       users = front
     }
@@ -92,23 +153,58 @@ import AppKit
         let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         app.map(cameToFront)
       },
-      observe(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in choseAt = Date() },
+      observe(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
+        userChoice = nil
+        choseAt = Date()
+      },
     ]
-    // Clicks and modifier keys only: what the user types is none of its business.
-    monitor = NSEvent.addGlobalMonitorForEvents(
-      matching: [.leftMouseDown, .rightMouseDown, .flagsChanged]
-    ) { [unowned self] event in
-      MainActor.assumeIsolated { saw(event) }
-    }
+    startInputWatch()
     KeyDetour.learnShortcuts()
     timer = .scheduledTimer(withTimeInterval: Self.keyCheck, repeats: true) { [unowned self] _ in
       MainActor.assumeIsolated { keepKeys() }
     }
   }
 
+  /// Passive session event tap sees clicks before macOS activates the clicked app; falls back to NSEvent monitor.
+  private func startInputWatch() {
+    let mask: [CGEventType] = [.leftMouseDown, .rightMouseDown, .flagsChanged]
+    let port = CGEvent.tapCreate(
+      tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+      eventsOfInterest: mask.reduce(0) { $0 | 1 << $1.rawValue },
+      callback: { _, type, event, info in
+        MainActor.assumeIsolated {
+          Unmanaged<FrontGuard>.fromOpaque(info!).takeUnretainedValue().sawTap(type, event)
+        }
+        return Unmanaged.passUnretained(event)
+      },
+      userInfo: Unmanaged.passUnretained(self).toOpaque())
+    if let port {
+      let source = CFMachPortCreateRunLoopSource(nil, port, 0)
+      tapPort = port
+      tapSource = source
+      CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+      return
+    }
+    // Fallback when a tap cannot be created (e.g. before Accessibility is granted).
+    monitor = NSEvent.addGlobalMonitorForEvents(
+      matching: [.leftMouseDown, .rightMouseDown, .flagsChanged]
+    ) { [unowned self] event in
+      MainActor.assumeIsolated { saw(event) }
+    }
+  }
+
   private func stop() {
     observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
     observers = []
+    if let port = tapPort {
+      CGEvent.tapEnable(tap: port, enable: false)
+      if let source = tapSource {
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        tapSource = nil
+      }
+      CFMachPortInvalidate(port)
+      tapPort = nil
+    }
     monitor.map(NSEvent.removeMonitor)
     monitor = nil
     timer?.invalidate()
@@ -117,6 +213,7 @@ import AppKit
     detour = nil
     taker = nil
     isAgentsMenu = false
+    userChoice = nil
     held = []
   }
 
@@ -150,14 +247,149 @@ import AppKit
     UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid"
   ).map { unsafeBitCast($0, to: (@convention(c) (pid_t) -> pid_t).self) }
 
+  private func notifyChosen(_ choice: UserChoice, force: Bool = false) {
+    guard !choice.notified || force else { return }
+    if var current = userChoice, current.id == choice.id {
+      current.notified = true
+      userChoice = current
+    }
+    guard let app = NSRunningApplication(processIdentifier: choice.pid),
+      let entry = kept.first(where: { $0.app.isSame(as: app) })
+    else { return }
+    let notify = entry.onChosen
+    let pid = choice.pid
+    let window = choice.window
+    DispatchQueue.global(qos: .userInteractive).async {
+      notify(pid, window)
+    }
+  }
+
+  private func scheduleKeyRepair(_ choice: UserChoice) {
+    let id = choice.id
+    let pid = choice.pid
+    let window = choice.window
+    for delay in [0.0, 0.08, 0.22] {
+      after(delay) { [self] in
+        guard lifts == 0, userChoice?.id == id else { return }
+        DispatchQueue.global(qos: .userInteractive).async {
+          KeyWindow.repairFocusedWindow(in: pid, to: window)
+        }
+      }
+    }
+  }
+
+  /// Fallback if cua-driver reverted a click in 3-5 ms before AppKit delivered didActivateApplicationNotification.
+  private func scheduleActivationCheck(_ choice: UserChoice) {
+    let id = choice.id
+    for delay in [0.12, 0.30] {
+      after(delay) { [self] in
+        guard lifts == 0, var current = userChoice, current.id == id,
+          !current.activated, current.repairs == 0,
+          let prev = current.previousPid,
+          (NSEvent.pressedMouseButtons & 1) == 0,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == prev,
+          isOnScreen(current.window, owner: current.pid)
+        else { return }
+        current.repairs += 1
+        current.pendingUntil = Date().addingTimeInterval(Self.pendingTime)
+        userChoice = current
+        if let keptApp = NSRunningApplication(processIdentifier: current.pid) {
+          users = keptApp
+        }
+        notifyChosen(current, force: true)
+        let targetPid = current.pid
+        let targetWindow = current.window
+        DispatchQueue.global(qos: .userInteractive).async {
+          KeyWindow.bringForward(targetPid, targetWindow)
+        }
+        scheduleKeyRepair(current)
+      }
+    }
+  }
+
+  private func isOnScreen(_ window: CGWindowID, owner pid: pid_t) -> Bool {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
+    return all.contains {
+      $0[kCGWindowNumber as String] as? CGWindowID == window
+        && $0[kCGWindowOwnerPID as String] as? pid_t == pid
+    }
+  }
+
   private func cameToFront(_ app: NSRunningApplication) {
+    let pid = app.processIdentifier
+    let now = Date()
+    // Fallback if macOS delivered activation on the same turn before the tap callback ran.
+    let directClick: (pid: pid_t, window: CGWindowID, layer: Int)? = {
+      guard lifts == 0, keeps(pid) else { return nil }
+      let recent = (NSEvent.pressedMouseButtons & 1) != 0
+        || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < 0.25
+      guard recent, let hit = windowInfo(at: NSEvent.mouseLocation), hit.pid == pid, hit.layer == 0
+      else { return nil }
+      return hit
+    }()
+    if let directClick, userChoice?.pid != pid {
+      let prev = users?.processIdentifier
+      choseAt = now
+      clickedAt = now
+      choiceSeq += 1
+      userChoice = UserChoice(
+        id: choiceSeq, pid: pid, window: directClick.window,
+        previousPid: prev == pid ? nil : prev, at: now,
+        pendingUntil: now.addingTimeInterval(Self.pendingTime))
+    }
+
+    // If the driver's own send-back guard reverted a user-chosen kept app back to the previous app, restore it.
+    if lifts == 0, var choice = userChoice,
+      choice.previousPid == pid,
+      -choice.at.timeIntervalSinceNow < Self.protectTime,
+      choice.repairs < 3,
+      SkyLight.owner(of: choice.window) == choice.pid
+    {
+      choice.repairs += 1
+      choice.pendingUntil = now.addingTimeInterval(Self.pendingTime)
+      userChoice = choice
+      if let keptApp = NSRunningApplication(processIdentifier: choice.pid) {
+        users = keptApp
+      }
+      notifyChosen(choice, force: true)
+      let targetPid = choice.pid
+      let targetWindow = choice.window
+      DispatchQueue.global(qos: .userInteractive).async {
+        KeyWindow.bringForward(targetPid, targetWindow)
+      }
+      scheduleKeyRepair(choice)
+      return
+    }
+
     // The app switcher shows an app as Command comes up, before that key's event gets here.
     let isChosen =
       !held.isEmpty || -choseAt.timeIntervalSinceNow < Self.choiceTime || isSpotlightOpen
+      || directClick != nil
     held = []
     guard let users, users != app, !users.isTerminated, !isChosen, lifts == 0,
-      kept.contains(where: { $0.isSame(as: app) })
-    else { return users = app }
+      kept.contains(where: { $0.app.isSame(as: app) })
+    else {
+      let prevPid = self.users?.processIdentifier
+      self.users = app
+      if lifts == 0, kept.contains(where: { $0.app.isSame(as: app) }) {
+        if var choice = userChoice, choice.pid == pid {
+          choice.activated = true
+          userChoice = choice
+          notifyChosen(choice)
+          scheduleKeyRepair(choice)
+        } else if let top = SkyLight.topWindow(of: pid) {
+          choiceSeq += 1
+          let choice = UserChoice(
+            id: choiceSeq, pid: pid, window: top,
+            previousPid: prevPid == pid ? nil : prevPid, at: now,
+            pendingUntil: now.addingTimeInterval(Self.pendingTime), activated: true)
+          userChoice = choice
+          notifyChosen(choice)
+          scheduleKeyRepair(choice)
+        }
+      }
+      return
+    }
     // Keep synchronous AX IPC off the main thread so CGEventTaps never stall or time out.
     let targetPid = users.processIdentifier
     DispatchQueue.global(qos: .userInteractive).async {
@@ -165,17 +397,64 @@ import AppKit
     }
   }
 
-  /// Notices when the user asks for another app.
+  private func sawTap(_ type: CGEventType, _ event: CGEvent) {
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+      tapPort.map { CGEvent.tapEnable(tap: $0, enable: true) }
+      return
+    }
+    let sender = pid_t(event.getIntegerValueField(.eventSourceUnixProcessID))
+    if sender != 0 && (sender == driver.processIdentifier || sender == getpid()) { return }
+    if type == .flagsChanged {
+      var flags: NSEvent.ModifierFlags = []
+      if event.flags.contains(.maskCommand) { flags.insert(.command) }
+      if event.flags.contains(.maskControl) { flags.insert(.control) }
+      sawModifiers(flags)
+      return
+    }
+    let cg = event.location
+    let point = CGPoint(x: cg.x, y: CGDisplayBounds(CGMainDisplayID()).height - cg.y)
+    let plain = type == .leftMouseDown
+      && event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
+    sawClick(isLeft: type == .leftMouseDown, plain: plain, at: point)
+  }
+
+  /// Notices when the user asks for another app (fallback when CGEventTap is unavailable).
   private func saw(_ event: NSEvent) {
     if event.type == .flagsChanged {
-      let now = event.modifierFlags.intersection([.command, .control])
-      if !held.subtracting(now).isEmpty { choseAt = Date() }
-      held = now
-    } else if owner(at: NSEvent.mouseLocation) != users?.processIdentifier
-      || users?.bundleIdentifier == "com.apple.finder"
-    {
-      clickedAt = Date()
-      if event.type == .leftMouseDown { choseAt = clickedAt }
+      sawModifiers(event.modifierFlags.intersection([.command, .control]))
+    } else {
+      let plain = event.type == .leftMouseDown
+        && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+      sawClick(isLeft: event.type == .leftMouseDown, plain: plain, at: NSEvent.mouseLocation)
+    }
+  }
+
+  private func sawModifiers(_ now: NSEvent.ModifierFlags) {
+    if !held.subtracting(now).isEmpty { choseAt = Date() }
+    if !now.isEmpty || !held.isEmpty { userChoice = nil }
+    held = now
+  }
+
+  private func sawClick(isLeft: Bool, plain: Bool, at point: CGPoint) {
+    let now = Date()
+    let hit = windowInfo(at: point)
+    if let hit, hit.layer == 0, plain, keeps(hit.pid) {
+      let prev = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? users?.processIdentifier
+      clickedAt = now
+      choseAt = now
+      choiceSeq += 1
+      let choice = UserChoice(
+        id: choiceSeq, pid: hit.pid, window: hit.window,
+        previousPid: prev == hit.pid ? nil : prev, at: now,
+        pendingUntil: now.addingTimeInterval(Self.pendingTime))
+      userChoice = choice
+      if choice.previousPid != nil { scheduleActivationCheck(choice) }
+      return
+    }
+    userChoice = nil
+    if hit?.pid != users?.processIdentifier || users?.bundleIdentifier == "com.apple.finder" {
+      clickedAt = now
+      if isLeft { choseAt = clickedAt }
     }
   }
 
@@ -185,9 +464,13 @@ import AppKit
     return pids.contains { SkyLight.topWindow(of: $0) != nil }
   }
 
-  private func owner(at point: CGPoint) -> pid_t? {
+  private func windowInfo(at point: CGPoint) -> (pid: pid_t, window: CGWindowID, layer: Int)? {
     let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
-    let info = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(max(number, 0)))
-    return (info as? [[String: Any]])?.first?[kCGWindowOwnerPID as String] as? pid_t
+    guard number > 0 else { return nil }
+    let id = CGWindowID(number)
+    let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first
+    guard let pid = info?[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+    let layer = info?[kCGWindowLayer as String] as? Int ?? 0
+    return (pid, id, layer)
   }
 }

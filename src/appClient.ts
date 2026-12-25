@@ -3,7 +3,7 @@
 import * as NodeNet from "node:net";
 
 import type { GuardedApp, Hold, Holds } from "./frontGuard.ts";
-import type { Front } from "./leases.ts";
+import { UserActiveError, type Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
 import type { AppIdentity } from "./policy.ts";
 import { PenError, type Click, type Pen, type PenJob, type Presses } from "./pen.ts";
@@ -54,6 +54,7 @@ type Answer = {
   readonly apps?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly pid?: number;
   readonly windowId?: number;
+  readonly chosen?: { readonly pid?: number; readonly windowId?: number };
   readonly code?: string;
   readonly error?: string;
 };
@@ -146,7 +147,14 @@ export class AppClient implements Pen, Holds, Dock {
 
   /** Moves the keyboard of an app to one of its windows, behind the one the user is in. `again` also if it is there already. */
   makeKey(window: { pid: number; windowId: number; again?: boolean }): Promise<void> {
-    return this.ask({ makeKey: window }, { silenceMs: SILENCE_MS }, isDone).catch(() => undefined);
+    return this.ask({ makeKey: window }, { silenceMs: SILENCE_MS }, isDone).catch(
+      (error: unknown) => {
+        if (error instanceof PenError && error.code === "user_active") {
+          throw new UserActiveError(error.message);
+        }
+        return undefined;
+      },
+    );
   }
 
   reopen(pid: number): Promise<void> {
@@ -157,8 +165,8 @@ export class AppClient implements Pen, Holds, Dock {
     return this.ask({ quit: pid }, { silenceMs: ANSWER_MS }, isDone);
   }
 
-  keepBack({ appId, pid }: GuardedApp): Promise<Hold> {
-    return this.hold({ keepBack: { id: appId, pid } });
+  keepBack({ appId, pid }: GuardedApp, onChosen?: (front: Front) => void): Promise<Hold> {
+    return this.hold({ keepBack: { id: appId, pid } }, onChosen);
   }
 
   letForward(holdsKeys: boolean): Promise<Hold> {
@@ -166,9 +174,10 @@ export class AppClient implements Pen, Holds, Dock {
   }
 
   /** Lasts as long as its connection. Without an answer the native app does not do it, and nothing else is different. */
-  private hold(request: unknown): Promise<Hold> {
+  private hold(request: unknown, onChosen?: (front: Front) => void): Promise<Hold> {
     const socket = NodeNet.createConnection(this.socketPath);
     socket.unref();
+    socket.setEncoding("utf8");
     const closed = new Promise<void>((resolve) => {
       socket.on("error", () => undefined);
       socket.on("close", () => {
@@ -194,6 +203,7 @@ export class AppClient implements Pen, Holds, Dock {
     socket.write(`${JSON.stringify(request)}\n`);
     return new Promise((resolve) => {
       let settled = false;
+      let buffer = "";
       const done = () => {
         if (settled) return;
         settled = true;
@@ -201,7 +211,29 @@ export class AppClient implements Pen, Holds, Dock {
         resolve(hold);
       };
       // Keep the socket flowing so unread response chunks can never stall socket "close".
-      socket.on("data", done);
+      socket.on("data", (chunk: string) => {
+        done();
+        if (!onChosen) return;
+        const lines = (buffer + chunk).split("\n");
+        buffer = lines.pop() ?? "";
+        if (buffer.length > MAX_LINE) buffer = "";
+        for (const line of lines) {
+          if (!line || line.length > MAX_LINE) continue;
+          try {
+            const answer = JSON.parse(line) as Answer;
+            if (typeof answer.chosen?.pid === "number") {
+              onChosen({
+                pid: answer.chosen.pid,
+                ...(typeof answer.chosen.windowId === "number"
+                  ? { windowId: answer.chosen.windowId }
+                  : {}),
+              });
+            }
+          } catch {
+            // Ignore malformed notification lines on a hold socket.
+          }
+        }
+      });
       const timer = setTimeout(done, ANSWER_MS);
       timer.unref();
       void closed.then(done);

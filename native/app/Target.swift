@@ -190,8 +190,8 @@ struct Target {
 
   /// The app takes the window for the key one from now on, until no agent works in it any more. Apps such as Blender then look
   /// where the real mouse is, so `mouse` tells them again where the agent's was.
-  func activate(mouse: CGPoint? = nil) {
-    let isNew = KeyWindow.move(in: pid, to: window)
+  func activate(mouse: CGPoint? = nil) throws {
+    let isNew = try KeyWindow.moveForAgent(in: pid, to: window)
     if isNew, let mouse { self.mouse(.mouseMoved, at: mouse, phase: 2, clicks: 0) }
   }
 

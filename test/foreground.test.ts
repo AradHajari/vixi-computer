@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { HOLD_MS, type Front } from "../src/leases.ts";
+import { HOLD_MS, UserActiveError, type Front } from "../src/leases.ts";
+import { PenError } from "../src/pen.ts";
 import { answer, world, type WorldOptions } from "./helpers.ts";
 
 const click = (name: string) => ({ tool: "click", name });
@@ -433,5 +434,71 @@ describe("another window of the app the user is in", () => {
     expect((await call("computer_act", { app: "Notes", steps: [save] })).status).toBe("error");
     expect(of("invoke_menu")).toMatchObject([{ delivery_mode: "background" }]);
     expect(of("bring_to_front")).toEqual([]);
+  });
+
+  it("reports user_active with partial progress when native makeKey or pen refuses mid-click", async () => {
+    let keyCalls = 0;
+    const makeKey = vi.fn(async () => {
+      if (++keyCalls === 2) throw new UserActiveError("another window of this app is in front");
+    });
+    const { call, of } = user({ pid: 200, windowId: 21 }, 2000, { engine: { makeKey } });
+    const steps = [
+      { tool: "type", text: "a", window_id: 11 },
+      { tool: "type", text: "b", window_id: 52 },
+    ];
+    expect(await call("computer_act", { steps })).toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/^step 1 .*1 before it ran/),
+    });
+    expect(of("run_steps")).toHaveLength(1);
+
+    const { call: callPen } = user({ pid: 200, windowId: 21 }, 2000, {
+      press: async () => {
+        throw new PenError("user_active", "another window of this app is in front");
+      },
+    });
+    expect(await callPen("computer_act", act({ tool: "press", key: "a" }))).toMatchObject({
+      code: "user_active",
+    });
+  });
+
+  it("disarms the driver's send-back when the user chooses a recently driven app", async () => {
+    vi.useFakeTimers();
+    try {
+      let notify: ((front: Front) => void) | undefined;
+      const { call, of, at } = user(safari, 2000, {
+        engine: {
+          holds: {
+            keepBack: async (_app, onChosen) => {
+              notify = onChosen;
+              return { isOver: false, end: async () => undefined };
+            },
+            letForward: async () => ({ isOver: false, end: async () => undefined }),
+          },
+        },
+      });
+      await call("computer_act", { app: "Notes", steps: [click("Save")] });
+      expect(of("bring_to_front")).toEqual([]);
+
+      // User switched to another app: do not pull Notes forward.
+      notify?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toEqual([]);
+
+      // User chose Notes within the driver's send-back window: disarm it.
+      at.front = { pid: 100, windowId: 11 };
+      await vi.advanceTimersByTimeAsync(200);
+      notify?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toEqual([{ pid: 100, window_id: 11, session: "vixi" }]);
+
+      // After the driver's window has expired, no extra bring_to_front is sent.
+      await vi.advanceTimersByTimeAsync(6000);
+      notify?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

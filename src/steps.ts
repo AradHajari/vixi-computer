@@ -467,18 +467,22 @@ export class StepRunner {
         continue;
       }
       if (target && step.tool !== "wait") {
-        const refused = await this.desk.checkKeyboard(target).catch(asFailure);
+        const refused = await Promise.all(run.kept.values())
+          .then(() => this.desk.checkKeyboard(target))
+          .then(() => this.giveKeyboard(run, target, step))
+          .then(() => undefined, asFailure);
         if (refused) return outcome({ ...refused, index });
       }
-      await this.giveKeyboard(run, target, step);
       const clicked = isOpen && (await this.clicked(run, target, step, field));
       if (clicked) {
         insert(clicked);
         continue;
       }
-      if (await this.isKeptFromSheet(run, target, step)) {
+      const kept = await this.isKeptFromSheet(run, target, step).catch(asFailure);
+      if (kept === true) {
         return outcome({ code: "", message: KEPT, index });
       }
+      if (kept) return outcome({ ...kept, index });
       // What a click, a key or a menu opens has had the time of the cursor's way here to appear.
       const still = async () => {
         if (!moves) return true;
