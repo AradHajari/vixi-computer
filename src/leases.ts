@@ -86,9 +86,7 @@ export interface ForegroundHooks {
 }
 
 /** The front, from when it is taken until it is given back. */
-export interface Turn {
-  /** The apps it has put in front. */
-  readonly pids: Set<number>;
+interface Turn {
   end(options?: { keepsFront: boolean }): Promise<void>;
 }
 
@@ -199,7 +197,7 @@ export class ForegroundGate {
           }
         }
       };
-      return { pids, end };
+      return { end };
     } catch (error) {
       free();
       throw error;
@@ -207,7 +205,7 @@ export class ForegroundGate {
   }
 
   /** A burst of input in front. */
-  async busy<T>(work: () => Promise<T>): Promise<T> {
+  private async busy<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } finally {
@@ -216,7 +214,7 @@ export class ForegroundGate {
   }
 
   /** Whether the user is doing something just now. */
-  async isWanted(): Promise<boolean> {
+  private async isWanted(): Promise<boolean> {
     return (await this.idleMs()) < this.idleRequiredMs / 3;
   }
 

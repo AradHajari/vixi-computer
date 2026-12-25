@@ -100,17 +100,17 @@ What moves in the cursor, its halo and the dots while it types, stops when it re
 - **One keyboard per app** ([`KeyWindow.swift`](../native/app/KeyWindow.swift)). Text that is sent to an app goes to the app's
   key window, whichever window it was meant for. So before a step types in another window of the same app, Vixi tells the app
   that it has stopped being active, waits until it says so itself, and makes the other window the key one. The app takes itself
-  for active until the agent is done with it, and you see none of it. If the app is the one you are typing in, your keys would
-  move along. So Vixi waits for a pause of 1.5 seconds first, and as soon as you go on it finishes the step it is at, gives your
-  window the keyboard back, and does the next one in your next pause.
+  for active until the agent is done with it. If another window of that app is in front, Vixi returns `user_active`
+  before moving the keyboard. A pause cannot tell Vixi when you will resume typing. Menu commands run only in
+  the background because a slow menu can stay open longer than the keyboard hold.
 - **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
   forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. A click
   in front goes to whatever is on the screen at that place, so Vixi makes sure that the window has come before it clicks, and the
   step fails if it has not. If you don't pause within 20 seconds the agent gets `user_active`, and hears how many of its steps
   ran.
-- **What you type in that moment is still yours** ([`KeyHold.swift`](../native/app/KeyHold.swift)). Vixi holds the keys back
-  while the agent's window is in front, which is under a second, and sends them on in the same order when yours is there again.
-  They go to your window or nowhere. After 5 seconds it holds back no more, so that nothing can leave you without a keyboard.
+- **Temporary keyboard hold** ([`KeyHold.swift`](../native/app/KeyHold.swift)). Vixi holds the keys back
+  during a foreground action and sends them on in order if it can confirm your window has the keyboard again.
+  After 5 seconds the hold expires and discards buffered keys. New keys go to whichever window has focus.
   It keeps them in memory only and doesn't look at them. macOS shows nobody the keys for a password field, so while you are in
   one Vixi takes the front only after 30 seconds without input.
 - **Your input is told apart from the agent's.** What is posted to a process does not count as yours, and what a step does in

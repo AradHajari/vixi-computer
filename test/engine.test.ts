@@ -559,6 +559,21 @@ describe("permission", () => {
     expect(engine.leases.heldBy("t1")).toHaveLength(1);
   });
 
+  it("reports pending permissions even when the driver marks the reply as an MCP error", async () => {
+    const { engine } = world({
+      tools: {
+        health_report: () =>
+          answer({ status: "refused", refusal: { code: "permissions_pending" } }, "", {
+            isError: true,
+          }),
+      },
+    });
+    expect(await engine.health()).toMatchObject({
+      ok: false,
+      missing: ["accessibility", "screen_recording"],
+    });
+  });
+
   it("says what is missing before it does anything", async () => {
     const { call, of } = world({
       tools: {
@@ -1663,6 +1678,24 @@ describe("what an agent is not let into", () => {
     }
     NodeFS.writeFileSync(file, "{");
     expect(() => readBlocked(home)).toThrow("cannot be read");
+  });
+
+  it("stops between steps when the Mac locks", async () => {
+    let locked = false;
+    const { call, of } = world({
+      engine: { isLocked: async () => locked },
+      tools: {
+        run_steps: () => {
+          locked = true;
+          return answer({ steps: [] });
+        },
+      },
+    });
+    const step = click({ name: "Save" });
+    expect(await call("computer_act", { app: "Notes", steps: [step, step] })).toMatchObject({
+      code: "mac_locked",
+    });
+    expect(of("run_steps")).toHaveLength(1);
   });
 
   it("says that the Mac is locked", async () => {

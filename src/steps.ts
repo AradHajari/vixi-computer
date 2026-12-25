@@ -465,9 +465,8 @@ export class StepRunner {
       if (target && kindOf(target) !== "letters") {
         await this.reader.checkWindow(target, { signal: run.signal });
       }
-      if (step.tool === "wait") await this.desk.endTurn(run);
-      else if (target) {
-        const refused = await this.desk.takeIfBeside(run, target).catch(asFailure);
+      if (target && step.tool !== "wait") {
+        const refused = await this.desk.checkKeyboard(target).catch(asFailure);
         if (refused) return outcome({ ...refused, index });
       }
       // With a dialog on top of the picture's window it means no cell.
@@ -799,6 +798,7 @@ export class StepRunner {
     };
     if (step.tool === "draw") {
       if (!(await still())) return done(MOVED);
+      await desk.checkKeyboard(now());
       return done(await this.canvas.draw(run, now(), step.args));
     }
     const missing = await this.locate(run, now(), step);
@@ -810,15 +810,18 @@ export class StepRunner {
     const current = now();
     const isBlind = () => !desk.memory(run).shot(current.windowId, current.bounds);
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
+    // The user could have switched apps while the cursor moved or an element appeared.
+    await desk.checkKeyboard(current);
     const watch = seen ? this.accompany(current, message, step) : undefined;
     try {
       const failure = await this.send(run, current, step, { last, byHand });
       if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
-      if (!desk.canForeground) return done(failure);
+      if (!desk.canForeground || step.tool === "menu") return done(failure);
       const inFront = async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
+          await desk.checkKeyboard(now());
           if (!(await desk.raise(run, now()))) return COVERED;
           return await this.send(run, now(), step, { last, inForeground: true });
         } finally {
@@ -910,8 +913,8 @@ export class StepRunner {
     const { desk } = this;
     const { inForeground } = how;
     if (step.tool === "menu") {
-      const delivery_mode = inForeground ? "foreground" : "background";
-      const args = { ...windowArgs(window), path: step.args.path, delivery_mode };
+      // Foreground menu commands can outlast the native keyboard hold.
+      const args = { ...windowArgs(window), path: step.args.path, delivery_mode: "background" };
       return failureOf(await desk.drive(run, "invoke_menu", args));
     }
     const result = await desk.drive(run, "run_steps", {

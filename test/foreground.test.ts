@@ -288,98 +288,77 @@ describe("an app that an agent works in", () => {
 });
 
 describe("another window of the app the user is in", () => {
-  it("asks for a pause again for an app that has to come to the front on the way", async () => {
-    const front = { pid: 100, windowId: 11 };
-    const steps = [52, 11].map((window_id) => ({ ...click("Save"), window_id }));
-    const act = async (comesBack: boolean) => {
-      const made = user(safari, 2000, {
-        tools: {
-          run_steps: (args) => {
-            if (args.window_id === 52) {
-              if (comesBack) made.at.idle = 100;
-              return answer({ steps: [] });
-            }
-            if (args.foreground_fallback) made.at.front = front;
-            return refused(args);
-          },
-        },
+  const save = { tool: "menu", path: ["File", "Save"] };
+  const downloads = { app: "Safari", window_id: 52 };
+  const act = (step: object) => ({ ...downloads, steps: [step] });
+
+  it.each([100, 1500, 2500, 60000])(
+    "keeps the keyboard in the user's window after %i ms idle",
+    async (idle) => {
+      const makeKey = vi.fn();
+      const letForward = vi.fn();
+      const { call, of, at } = user(safari, idle, {
+        engine: { makeKey, foreground: { letForward } },
       });
-      return { ...made, outcome: await made.call("computer_act", { steps }) };
-    };
-    const typing = await act(true);
-    expect(typing.outcome).toMatchObject({ code: "user_active" });
-    expect(typing.at.front).toEqual(safari);
-    const away = await act(false);
-    expect(away.outcome.status).toBe("ok");
-    expect(away.at.restored).toEqual([safari]);
-  });
+      for (const step of [
+        save,
+        click("Save"),
+        { tool: "press", key: "cmd+s" },
+        { tool: "type", text: "hello" },
+      ]) {
+        expect(await call("computer_act", act(step))).toMatchObject({ code: "user_active" });
+      }
+      expect(makeKey).not.toHaveBeenCalled();
+      expect(letForward).not.toHaveBeenCalled();
+      expect(at.waited).toBe(0);
+      expect(at.front).toEqual(safari);
+      expect(of("invoke_menu")).toEqual([]);
+      expect(of("run_steps")).toEqual([]);
+      expect(of("bring_to_front")).toEqual([]);
+    },
+  );
 
-  const downloads = { app: "Safari", window_id: 52, steps: [click("Save")] };
-
-  it("waits for a pause, because the user's keys would follow", async () => {
+  it("keeps reads available and resumes when the user switches apps", async () => {
     const { call, of, at } = user(safari, 100);
-    expect(await call("computer_act", downloads)).toMatchObject({ code: "user_active" });
-    expect(of("run_steps")).toEqual([]);
-    expect(at.waited).toBeGreaterThan(5000);
+    expect((await call("computer_observe", downloads)).status).toBe("ok");
+    expect((await call("computer_act", { window_id: 51, steps: [click("Save")] })).status).toBe(
+      "ok",
+    );
+    at.front = { pid: 100, windowId: 11 };
+    expect((await call("computer_act", act(save))).status).toBe("ok");
+    expect(of("invoke_menu")).toMatchObject([{ delivery_mode: "background" }]);
+    expect(at.restored).toEqual([]);
   });
 
-  it("gives the user's window back afterwards", async () => {
-    const { call, at } = user(safari, 2000, {
+  it("reports partial progress when a later step would displace the user's window", async () => {
+    const { call, of } = user(safari, 2000);
+    const steps = [11, 52].map((window_id) => ({ ...click("Save"), window_id }));
+    expect(await call("computer_act", { steps })).toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/^step 1 .*1 before it ran/),
+    });
+    expect(of("run_steps")).toHaveLength(1);
+  });
+
+  it("checks again after the cursor moves", async () => {
+    const frontmost = vi
+      .fn()
+      .mockResolvedValueOnce({ pid: 100, windowId: 11 })
+      .mockResolvedValue(safari);
+    const { call, of } = user(safari, 2000, { engine: { foreground: { frontmost } } });
+    expect(await call("computer_act", act(click("Save")))).toMatchObject({ code: "user_active" });
+    expect(of("run_steps")).toEqual([]);
+  });
+
+  it("does not retry a slow menu in the foreground", async () => {
+    const { call, of } = user(safari, 2000, {
       tools: {
-        run_steps: () => {
-          at.front = { pid: 500, windowId: 52 };
-          return answer({ steps: [] });
-        },
+        invoke_menu: () =>
+          answer({ code: "background_unavailable" }, "background_unavailable", { isError: true }),
       },
     });
-    expect((await call("computer_act", downloads)).status).toBe("ok");
-    expect(at.restored).toEqual([safari]);
-  });
-
-  it("is left as soon as the user is back, and the rest waits for their next pause", async () => {
-    const steps = [click("Save"), { tool: "wait", ms: 1 }, click("Save"), click("Save")];
-    const act = async (stays: boolean) => {
-      const made = user(safari, 2000, {
-        tools: {
-          run_steps: () => {
-            made.at.front = { pid: 500, windowId: 52 };
-            // During the second click.
-            if (made.of("run_steps").length === 2) made.at.idle = 100;
-            return answer({ steps: [] });
-          },
-        },
-        engine: {
-          foreground: {
-            wait: async (ms) => {
-              made.log.push(`wait with ${made.at.front.windowId} in front`);
-              if (!stays) made.at.idle += ms;
-            },
-          },
-        },
-      });
-      return { ...made, outcome: await made.call("computer_act", { ...downloads, steps }) };
-    };
-    const paused = await act(false);
-    expect(paused.outcome.status).toBe("ok");
-    // Before the wait, when the user is back, and at the end.
-    expect(paused.at.restored).toEqual([safari, safari, safari]);
-    expect(paused.log).toContain("wait with 51 in front");
-    expect(paused.log).not.toContain("wait with 52 in front");
-    // One who goes on typing keeps the front, and the agent hears how far it got.
-    const typing = await act(true);
-    expect(typing.outcome).toMatchObject({
-      code: "user_active",
-      message: expect.stringMatching(/^step 3 \(click\) failed, 3 before it ran/),
-    });
-    expect(typing.at.front).toEqual(safari);
-    expect(typing.of("run_steps")).toHaveLength(2);
-  });
-
-  it("is like any other window when nobody is there, or when it is the user's own", async () => {
-    const away = user(safari, 60_000);
-    expect((await away.call("computer_act", downloads)).status).toBe("ok");
-    const own = user(safari, 100);
-    expect((await own.call("computer_act", { ...downloads, window_id: 51 })).status).toBe("ok");
-    expect([away.at.waited, own.at.waited]).toEqual([0, 0]);
+    expect((await call("computer_act", { app: "Notes", steps: [save] })).status).toBe("error");
+    expect(of("invoke_menu")).toMatchObject([{ delivery_mode: "background" }]);
+    expect(of("bring_to_front")).toEqual([]);
   });
 });

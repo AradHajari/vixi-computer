@@ -81,6 +81,9 @@ An agent can be wrong, or be talked into something by text it reads on the scree
 - **The agent acts as you** in the apps you allow. What you can do there, it can do. Marking screen text as untrusted helps a
   model to ignore instructions in it, and guarantees nothing. For anything that can't be undone, keep your MCP client's own
   confirmations on.
+- **Keyboard focus can change.** Vixi refuses input to a different window of the Mac app in front. Menu commands
+  run only in the background. Other actions sometimes need the front. If a foreground action lasts over five seconds,
+  the keyboard hold expires, buffered keys are discarded and new keys go to whichever window has focus.
 - **A menu that opens can take a key.** When an agent opens a menu in a window behind yours, macOS may give your keyboard to that
   menu. Vixi notices within about 10 ms and sends your keys on to your app
   ([ARCHITECTURE.md](docs/ARCHITECTURE.md#4-your-keyboard-pointer-and-front-window-stay-yours)). One pressed in between goes to the

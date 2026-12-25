@@ -16,7 +16,7 @@ import {
   leaseKey,
   type ForegroundHooks,
   type Front,
-  type Turn,
+  UserActiveError,
 } from "./leases.ts";
 import { noOverlay, type CursorMessage, type Overlay, type WindowPoint } from "./overlay.ts";
 import type { Pen } from "./pen.ts";
@@ -78,8 +78,6 @@ export interface Run {
   readonly held: Set<number>;
   /** The apps the user or the settings let it into, asked once for the whole call. */
   readonly admitted: Set<string>;
-  /** The front, while it has that for more than one step. */
-  turn?: Turn;
   /** The apps it keeps behind the user's, once they are. */
   readonly kept: Map<string, Promise<() => void>>;
 }
@@ -136,7 +134,7 @@ export class Desk {
   readonly cellAt: NonNullable<DeskOptions["cellAt"]>;
   readonly dock: Dock | undefined;
   readonly onScreen: NonNullable<DeskOptions["onScreen"]>;
-  readonly isLocked: () => Promise<boolean>;
+  private readonly isLocked: () => Promise<boolean>;
   readonly linuxDisplay: NonNullable<DeskOptions["linuxDisplay"]>;
   readonly canForeground: boolean;
   readonly platform: HealthReport["platform"];
@@ -199,6 +197,9 @@ export class Desk {
 
   /** Recheck after waits and between actions, even when driver permissions are cached. */
   async requireDisplay(fullScreen = false): Promise<void> {
+    if (this.platform === "darwin" && (await this.isLocked())) {
+      throw new Refused(fail("mac_locked", "This Mac is locked. Unlock it before continuing."));
+    }
     if (this.platform !== "linux") return;
     const display = await this.linuxDisplay();
     if (!display) {
@@ -400,10 +401,7 @@ export class Desk {
     burst: () => Promise<T>,
     options: { stays?: boolean } = {},
   ): Promise<T> {
-    await this.yieldFront(run);
-    if (!run.turn) return this.gate.run(burst, run.signal, pid === undefined ? [] : [pid], options);
-    if (pid !== undefined) run.turn.pids.add(pid);
-    return this.gate.busy(burst);
+    return this.gate.run(burst, run.signal, pid === undefined ? [] : [pid], options);
   }
 
   /**
@@ -429,35 +427,15 @@ export class Desk {
     }
   }
 
-  /**
-   * Input to another window of the very app the user is typing in would move their keys there too: macOS has one key window
-   * per app. So that waits for a pause and takes the front, and gives it back as soon as the user does something.
-   */
-  async takeIfBeside(run: Run, { pid, windowId }: AppWindow): Promise<void> {
+  /** macOS shares a keyboard between an app's windows. A pause cannot guarantee it is safe to move it. */
+  async checkKeyboard({ pid, windowId }: AppWindow): Promise<void> {
     if (this.platform !== "darwin") return;
-    await this.yieldFront(run);
-    if (!run.turn) {
-      const front = await this.hooks.frontmost();
-      if (front?.pid !== pid || front.windowId === windowId) return;
-      const turn = await this.gate.take(run.signal, []);
-      const after = await this.hooks.frontmost();
-      if (after?.pid !== pid || after.windowId === windowId) {
-        await turn.end();
-        return;
-      }
-      run.turn = turn;
+    const front = await this.hooks.frontmost();
+    if (front?.pid === pid && front.windowId !== windowId) {
+      throw new UserActiveError(
+        "another window of this app is in front. Wait until the user switches apps",
+      );
     }
-    run.turn.pids.add(pid);
-  }
-
-  async endTurn(run: Run): Promise<void> {
-    const { turn } = run;
-    delete run.turn;
-    await turn?.end();
-  }
-
-  private async yieldFront(run: Run): Promise<void> {
-    if (run.turn && (await this.gate.isWanted())) await this.endTurn(run);
   }
 
   bringForward(windowId: number): void {

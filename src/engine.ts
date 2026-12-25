@@ -48,8 +48,6 @@ const USES_WINDOWS: ReadonlySet<ComputerToolName> = new Set([
   "computer_act",
   "computer_app",
 ]);
-const LOCKED =
-  "this Mac is locked, and until somebody unlocks it macOS lets no app be read or used: tell the user, or try again later";
 
 export interface EngineOptions extends DeskOptions {
   readonly streamScheduler?: ConstructorParameters<typeof StreamHub>[0]["scheduler"];
@@ -113,7 +111,9 @@ export class ComputerEngine {
     try {
       const driver = await drivers.get(SYSTEM);
       const result = await driver.call("health_report", {}, signal ? { signal } : undefined);
-      if (!result.isError) report = healthFromDriver(result.data, platform);
+      // A structured permissions_pending refusal may also set MCP isError.
+      const health = healthFromDriver(result.data, platform);
+      if (!result.isError || !health.ok) report = health;
     } catch (error) {
       if (signal?.aborted) throw error;
     }
@@ -159,9 +159,9 @@ export class ComputerEngine {
       const setup = setupOutcome(this.desk.consent.device, await this.driverHealth(run.signal));
       if (setup) return setup;
     }
-    await this.desk.requireDisplay(args.full_screen === true);
-    // What is typed would be lost there, and still pass for done.
-    if (USES_WINDOWS.has(name) && (await this.desk.isLocked())) return fail("mac_locked", LOCKED);
+    if (USES_WINDOWS.has(name) || this.desk.platform === "linux") {
+      await this.desk.requireDisplay(args.full_screen === true);
+    }
     run.signal.throwIfAborted();
     switch (name) {
       case "computer_list":
@@ -280,9 +280,7 @@ export class ComputerEngine {
     const windows = [...new Set([start, ...named])];
     desk.take(run, windows, "act", true);
 
-    const outcome = await this.steps
-      .run(run, start, steps, num(args.delay_ms) ?? 0)
-      .finally(() => desk.endTurn(run));
+    const outcome = await this.steps.run(run, start, steps, num(args.delay_ms) ?? 0);
     const { failure, foreground, used } = outcome;
     desk.audit(run, start, {
       type: "act",
@@ -428,9 +426,9 @@ export class ComputerEngine {
     const { shown } = await windows.listSnapshot();
     const window = shown.find((w) => w.windowId === windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;
-    if (await this.desk.isLocked()) return undefined;
     refusePrivate(window, privateInTitle(window, window.title));
     const { image } = await this.reader.checkWindow(window, { picture: true });
+    await this.desk.requireDisplay();
     if (!image || !available() || windows.known(windowId)?.pid !== window.pid) return undefined;
     const mime = image.mime.includes("jpeg") ? "image/jpeg" : "image/png";
     return { pid: window.pid, mime, data: image.data, ...imageSize(image.data) };

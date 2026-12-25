@@ -403,7 +403,9 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
       const next =
         outcome.status === "consent_required" && outcome.noRetry
           ? "Earlier steps ran. Observe the window and run only the remaining steps."
-          : "Then call the tool again.";
+          : name === "computer_act"
+            ? "After setup or approval, check the window before continuing. Do not repeat completed steps."
+            : "Then call the tool again.";
       content.push({
         type: "text",
         text: `Ask the user to open ${url} on ${outcome.device} (single-use link, valid 5 minutes) to ${purpose}. ${next}`,

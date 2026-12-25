@@ -10,6 +10,7 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
 [![An agent builds a spreadsheet with formulas and a chart from a PDF and a photo, while someone types in TextEdit](docs/media/sheet-demo.gif)](https://tavix.dev/computer)
 
 - **Works in the background.** Vixi targets one window at a time. Some actions need the front window and wait for a pause.
+  If another window of that Mac app is in front, Vixi refuses input until you switch apps. Menus run only in the background.
   See [keyboard and menu limits](SECURITY.md#what-it-cant-protect).
 - **Shows what it does, as it does it.** The window in use has a red outline and a cursor that says what it is doing. The
   click happens when the cursor arrives, not before. It is the same cursor as in Vixi for Chrome.
@@ -232,15 +233,15 @@ To keep agents out of an app for good, name it in `~/.vixi-computer/blocked.json
 
 ### If something is wrong
 
-| You see                                                                  | Do this                                                                                                                              |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `setup_required`                                                         | Run `node dist/cli.mjs setup`. It asks for whatever is missing                                                                       |
-| macOS asks for permission again after an update                          | The app changed, and macOS treats it as a new one. Run `setup` once. Signing with your own identity (`VIXI_SIGN_IDENTITY`) avoids it |
-| macOS asks about the "private window picker" while you record the screen | macOS keeps a separate answer for that situation. Choose Allow                                                                       |
-| `user_active`                                                            | The step needs the window in front, and you were typing. The agent can try again when you pause                                      |
-| `mac_locked`                                                             | The lock screen is on. Unlock the Mac                                                                                                |
-| `lease_busy`                                                             | Another agent is working in that window                                                                                              |
-| `no_visible_change` in a painting app                                    | Some apps don't repaint a canvas that is fully covered. Leave part of the window visible                                             |
+| You see                                                                  | Do this                                                                                                                                   |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `setup_required`                                                         | Run `node dist/cli.mjs setup`. It asks for whatever is missing                                                                            |
+| macOS asks for permission again after an update                          | The app changed, and macOS treats it as a new one. Run `setup` once. Signing with your own identity (`VIXI_SIGN_IDENTITY`) avoids it      |
+| macOS asks about the "private window picker" while you record the screen | macOS keeps a separate answer for that situation. Choose Allow                                                                            |
+| `user_active`                                                            | Another window of the same Mac app is in front, or a foreground action needs a pause. Switch apps or wait, then resume at the failed step |
+| `mac_locked`                                                             | The lock screen is on. Unlock the Mac                                                                                                     |
+| `lease_busy`                                                             | Another agent is working in that window                                                                                                   |
+| `no_visible_change` in a painting app                                    | Some apps don't repaint a canvas that is fully covered. Leave part of the window visible                                                  |
 
 ## Development
 
