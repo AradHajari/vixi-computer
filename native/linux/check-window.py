@@ -24,29 +24,33 @@ def single_window_app(pid):
     return matches[0]
 
 
-def can_type(app):
+def can_type(app, targeted):
     # A click, a shortcut or a tab can change focus. Check the entire window.
     pending = list(children(app))
-    # Qt reports every hidden echo mode as PASSWORD_TEXT. Its ordinary line
-    # edits, like some hidden GTK entries, can lack both line-count states.
+    # An accessible Qt line edit reports hidden echo modes as PASSWORD_TEXT.
+    # A custom QML input can be completely absent from the tree.
     qt = app.get_toolkit_name() == "Qt"
+    destination = False
     for _ in range(2000):
         node = pending.pop()
         role = node.get_role()
         if role in (Atspi.Role.INVALID, Atspi.Role.PASSWORD_TEXT):
             return False
-        if not qt and role == Atspi.Role.TEXT:
-            # Some GTK entries expose identical states for plain and hidden input.
+        if role in (Atspi.Role.TEXT, Atspi.Role.ENTRY):
             state = node.get_state_set()
-            if (
-                state.contains(Atspi.StateType.EDITABLE)
-                and not state.contains(Atspi.StateType.MULTI_LINE)
-                and not state.contains(Atspi.StateType.SINGLE_LINE)
-            ):
-                return False
+            if state.contains(Atspi.StateType.EDITABLE):
+                if qt:
+                    destination |= targeted or state.contains(Atspi.StateType.FOCUSED)
+                elif (
+                    role == Atspi.Role.TEXT
+                    and not state.contains(Atspi.StateType.MULTI_LINE)
+                    and not state.contains(Atspi.StateType.SINGLE_LINE)
+                ):
+                    # Some GTK entries expose identical states for plain and hidden input.
+                    return False
         pending.extend(children(node))
         if not pending:
-            return True
+            return not qt or destination
     return False
 
 
@@ -56,5 +60,5 @@ if __name__ == "__main__":
         if sys.argv[2] == "title":
             window = app.get_child_at_index(0)
             print(hashlib.sha256(window.get_name().encode("utf-8")).hexdigest())
-        elif sys.argv[2] == "input" and can_type(app):
+        elif sys.argv[2] in ("field", "keys") and can_type(app, sys.argv[2] == "field"):
             print("safe")

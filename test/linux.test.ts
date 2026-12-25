@@ -145,11 +145,46 @@ describe("Linux window capture", () => {
     });
     const steps = [{ tool: "type", text: "example" }];
     expect((await call("computer_act", { window_id: 21, steps })).status).toBe("handoff");
-    expect(check).toHaveBeenCalledWith(200, expect.any(AbortSignal));
+    expect(check).toHaveBeenCalledWith(200, expect.any(AbortSignal), false);
     expect(of("run_steps")).toHaveLength(0);
     check.mockResolvedValue(true);
     await call("computer_act", { window_id: 21, steps });
     expect(of("run_steps")).toHaveLength(1);
+  });
+
+  it("checks actual keyboard focus for press even if a ref points elsewhere", async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode("nextTimerAsync");
+    const check = vi.spyOn(linux, "linuxInputSafe").mockResolvedValue(false);
+    const { call, of } = world({
+      engine,
+      tools: {
+        get_window_state: () =>
+          answer({
+            ...state,
+            snapshot_id: "example",
+            elements: [
+              root,
+              {
+                role: "text box",
+                element_index: 1,
+                parent_index: 0,
+                label: "Name",
+                frame: { x: 0, y: 0, w: 200, h: 30 },
+              },
+            ],
+          }),
+      },
+    });
+    await call("computer_observe", { window_id: 21 });
+    for (const step of [
+      { tool: "press", key: "h", ref: "e1" },
+      { tool: "type", text: "example", ref: "e1" },
+    ]) {
+      expect((await call("computer_act", { window_id: 21, steps: [step] })).status).toBe("handoff");
+    }
+    expect(check.mock.calls.map((args) => args[2])).toEqual([false, true]);
+    expect(of("run_steps")).toHaveLength(0);
   });
 
   it("returns the approved clipboard text from the structured reply", async () => {

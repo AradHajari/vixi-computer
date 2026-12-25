@@ -36,7 +36,7 @@ export function requireSingleWindow(window: AppWindow, siblings: readonly AppWin
 }
 
 /** Keep titles out of the command line and any process logs. */
-async function checkWindow(pid: number, check: "title" | "input", signal?: AbortSignal) {
+async function checkWindow(pid: number, check: "title" | "field" | "keys", signal?: AbortSignal) {
   const script = bundledFile("check-window.py");
   if (!script) return;
   try {
@@ -53,8 +53,12 @@ async function checkWindow(pid: number, check: "title" | "input", signal?: Abort
 }
 
 /** The Linux driver flattens password fields and regular inputs to the same "text box" role. */
-export async function linuxInputSafe(pid: number, signal: AbortSignal): Promise<boolean> {
-  return (await checkWindow(pid, "input", signal)) === "safe";
+export async function linuxInputSafe(
+  pid: number,
+  signal: AbortSignal,
+  targeted: boolean,
+): Promise<boolean> {
+  return (await checkWindow(pid, targeted ? "field" : "keys", signal)) === "safe";
 }
 
 /** GTK4 includes a root for every open window. Qt and GTK3 can return a flat list instead. */

@@ -885,16 +885,22 @@ export class StepRunner {
     isRetry = false,
   ): Promise<Failure | undefined> {
     const { desk } = this;
-    if (
-      desk.platform === "linux" &&
-      usesKeyboard(step) &&
-      !(await linuxInputSafe(window.pid, run.signal))
-    ) {
-      return {
-        code: PASSWORD_FIELD,
-        message:
-          "Cannot rule out a password field. Use one window, check Python AT-SPI support or let the user type.",
-      };
+    if (desk.platform === "linux" && (step.tool === "press" || usesKeyboard(step))) {
+      const memory = desk.memory(run);
+      const [node] = memory.find(window.windowId, step.args);
+      // A press can reach the system focus even when its ref names another control.
+      const targeted =
+        (step.tool === "type" || step.tool === "set_value") &&
+        node !== undefined &&
+        /^(text(field|box|area)?|entry)$/.test(node.role) &&
+        !!memory.token(window.windowId, node, step.tool === "type");
+      if (!(await linuxInputSafe(window.pid, run.signal, targeted))) {
+        return {
+          code: PASSWORD_FIELD,
+          message:
+            "Cannot verify a safe text field. Use one window and a text field ref, or let the user type.",
+        };
+      }
     }
     if (await this.typesPassword(run, window, step)) {
       return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
