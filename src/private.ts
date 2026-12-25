@@ -117,7 +117,7 @@ const idsOf = ({ appId, name = "" }: AppIdentity): string[] =>
 const unlessTalk = (app: AppIdentity, file: string | undefined): string | undefined =>
   file && /\.key$/i.test(file) && idsOf(app).some((id) => TALKS.test(id)) ? undefined : file;
 
-function kindOf(app: AppIdentity): Kind {
+export function kindOf(app: AppIdentity): Kind {
   const ids = idsOf(app);
   const is = (pattern: RegExp) => ids.some((id) => pattern.test(id));
   if (is(BROWSERS)) return "browser";
@@ -236,9 +236,22 @@ const text = (value: unknown) => (typeof value === "string" ? value.trim() : "")
 export function privateInside(
   app: AppIdentity,
   elements: ReadonlyArray<RawElement>,
+  observations: ReadonlyArray<RawElement> = [],
 ): string | undefined {
   const kind = kindOf(app);
   if (kind === "letters") return undefined;
+  const privateListName = (raw: RawElement) => {
+    const label = [raw.label, raw.title, raw.description].map(text).find(Boolean) ?? "";
+    const value = text(raw.value);
+    return (
+      (label && isPrivateName(label) ? label : undefined) ??
+      (value && isPrivateName(value) ? value : undefined) ??
+      privateInTitle(app, label) ??
+      privateInTitle(app, value) ??
+      privateAtAddress(value) ??
+      privateAtAddress(label)
+    );
+  };
   for (const raw of elements) {
     const role = plainRole(text(raw.role));
     const label = [raw.label, raw.title, raw.description].map(text).find(Boolean) ?? "";
@@ -246,15 +259,15 @@ export function privateInside(
     if (kind === "list") {
       // File managers (e.g. Finder): catch selected private files and Quick Look / Preview pane titles.
       if (raw.selected === true || value === "1") {
-        const file =
-          privateInTitle(app, label) ??
-          privateInTitle(app, value) ??
-          privateAtAddress(value) ??
-          privateAtAddress(label);
+        const file = privateListName(raw);
         if (file) return file;
       }
-      if (role === "text" && label && /preview|quick look/i.test(text(raw.description))) {
-        const file = privateInTitle(app, label) ?? privateInTitle(app, value);
+      if (
+        (role === "text" || role === "statictext") &&
+        label &&
+        /preview|quick look/i.test(text(raw.description))
+      ) {
+        const file = privateListName(raw);
         if (file) return file;
       }
       continue;
@@ -276,6 +289,15 @@ export function privateInside(
     const file = names.flatMap((name) => privateInTitle(app, name) ?? []).at(0);
     if (file) return file;
   }
+  if (kind === "list") {
+    // Finder's preview pane surfaces the selected file's name as plain observation text even when the row drops `selected`.
+    for (const raw of observations) {
+      const role = plainRole(text(raw.role));
+      if (role !== "" && role !== "text" && role !== "statictext") continue;
+      const file = privateListName(raw);
+      if (file) return file;
+    }
+  }
   return undefined;
 }
 
@@ -291,6 +313,10 @@ export function privateIn(
     (document && kindOf(app) !== "list"
       ? unlessTalk(app, privateAtAddress(document))
       : undefined) ??
-    privateInside(app, (Array.isArray(state.elements) ? state.elements : []) as RawElement[])
+    privateInside(
+      app,
+      (Array.isArray(state.elements) ? state.elements : []) as RawElement[],
+      (Array.isArray(state.observations) ? state.observations : []) as RawElement[],
+    )
   );
 }

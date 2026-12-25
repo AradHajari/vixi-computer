@@ -23,7 +23,7 @@ import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
 import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
 import { pause } from "./presence.ts";
-import { privateInTitle } from "./private.ts";
+import { kindOf, privateIn, privateInTitle } from "./private.ts";
 import {
   Refused,
   type CallerContext,
@@ -210,6 +210,17 @@ export class ComputerEngine {
       for (const app of await desk.onScreen()) {
         if (isSensitiveBlocked(app)) throw new Refused(blocked(app.name ?? app.appId));
       }
+      // Inspect visible non-chat windows so Finder previews and browser/editor private tabs block full_screen too.
+      for (const window of shown) {
+        if (kindOf(window) === "letters") continue;
+        const state = await desk.drive(run, "get_window_state", {
+          ...windowArgs(window),
+          tree_format: "elements",
+          max_elements: 1500,
+          include_screenshot: false,
+        });
+        if (!state.isError) refusePrivate(window, privateIn(window, state.data));
+      }
     };
     let shot: DriverResult;
     try {
@@ -247,6 +258,19 @@ export class ComputerEngine {
     const named = this.steps.windowsOf(run, steps).flatMap((id) => desk.windows.known(id) ?? []);
     const windows = [...new Set([start, ...named])];
     desk.take(run, windows, "act", true);
+    // Verify current window contents are not a private file before acting (always for file managers and unobserved windows).
+    const memory = desk.memory(run);
+    for (const window of windows) {
+      if (kindOf(window) === "letters") continue;
+      if (kindOf(window) !== "list" && memory.outline(window.windowId) !== undefined) continue;
+      const state = await desk.drive(run, "get_window_state", {
+        ...windowArgs(window),
+        tree_format: "elements",
+        max_elements: 1500,
+        include_screenshot: false,
+      });
+      if (!state.isError) refusePrivate(window, privateIn(window, state.data));
+    }
 
     const outcome = await this.steps
       .run(run, start, steps, num(args.delay_ms) ?? 0)

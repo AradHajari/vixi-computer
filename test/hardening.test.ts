@@ -655,5 +655,55 @@ describe("Option A hardening regressions", () => {
         { role: "AXRow", label: ".env", selected: true },
       ]),
     ).toBeTruthy();
+    expect(
+      privateInside(
+        { appId: "com.apple.finder", name: "Finder" },
+        [{ role: "AXRow", label: ".env", selected: false }],
+        [{ role: "AXStaticText", value: ".env" }],
+      ),
+    ).toBeTruthy();
+  });
+
+  it("blocks full_screen and computer_act when Finder previews or selects a private file", async () => {
+    const { call, consent, of } = world({
+      tools: {
+        list_apps: () =>
+          answer({ apps: [{ pid: 400, name: "Finder", bundle_id: "com.apple.finder" }] }),
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 41,
+                pid: 400,
+                app_name: "Finder",
+                title: "project",
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 900, height: 600 },
+              },
+            ],
+          }),
+        get_window_state: () =>
+          answer({
+            snapshot_id: "s1",
+            window_title: "project",
+            elements: [{ element_index: 1, role: "AXRow", label: "credentials.json" }],
+            observations: [{ role: "AXStaticText", value: "credentials.json" }],
+          }),
+        get_desktop_state: () => answer({}, "", { image: { mime: "image/png", data: "AAAA" } }),
+      },
+    });
+    const ask = await call("computer_observe", { full_screen: true });
+    expect(ask.status).toBe("consent_required");
+    if (ask.status === "consent_required") consent.respond(ask.requestId, "once");
+    const shot = await call("computer_observe", { full_screen: true });
+    expect(shot.status).toBe("blocked");
+    expect(of("get_desktop_state")).toEqual([]);
+
+    const act = await call("computer_act", {
+      window_id: 41,
+      steps: [{ tool: "press", key: "cmd+i" }],
+    });
+    expect(act.status).toBe("blocked");
+    expect(of("run_steps")).toEqual([]);
   });
 });
