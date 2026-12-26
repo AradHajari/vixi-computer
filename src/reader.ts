@@ -2,7 +2,7 @@
 import { setupActions } from "./consent.ts";
 import { fail, refusePrivate, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import { requireSingleWindow, requireWindowTree } from "./driver/linux.ts";
-import type { DriverResult } from "./driver/mcpStdio.ts";
+import { DriverTransportError, type DriverResult } from "./driver/mcpStdio.ts";
 import { isBlank, outlineOf, write, writeChanges, type Outline } from "./outline.ts";
 import { wrapScreenText } from "./policy.ts";
 import { orStopped, pause } from "./presence.ts";
@@ -70,6 +70,13 @@ export const isUnread = (result: DriverResult) =>
 export const isGone = ({ text }: DriverResult) =>
   /is not a live window|window_id_not_found/.test(text);
 
+/** Whether an error represents an abort/stop cancellation that must never be swallowed. */
+export const isAbortError = (error: unknown): boolean =>
+  (error instanceof DriverTransportError && error.code === "aborted") ||
+  (typeof error === "object" &&
+    error !== null &&
+    (error as { name?: unknown }).name === "AbortError");
+
 /** The window closed before it could be read. */
 export class WindowGone extends Refused {
   constructor({ windowId }: AppWindow) {
@@ -93,19 +100,29 @@ export class Reader {
   /** Inspect the current document on the system session so the agent's element tokens stay valid. */
   async checkWindow(
     window: AppWindow,
-    { signal, picture = false }: { signal?: AbortSignal; picture?: boolean } = {},
+    {
+      signal,
+      picture = false,
+      initialProbe,
+    }: {
+      signal?: AbortSignal;
+      picture?: boolean;
+      initialProbe?: import("./appClient.ts").WindowProbe | undefined;
+    } = {},
   ) {
     this.checkTarget(window);
-    // On macOS, cua-driver's get_window_state omits AXDocument; probe metadata in parallel (0 ms extra latency).
+    // On macOS, cua-driver's get_window_state omits AXDocument; probe metadata in parallel unless already verified.
     const metaPromise =
-      this.desk.platform === "darwin" && this.desk.windowState
-        ? this.desk
-            .windowState({ pid: window.pid, windowId: window.windowId }, signal)
-            .catch((error: unknown) => {
-              if (signal?.aborted) throw error;
-              return undefined;
-            })
-        : Promise.resolve(undefined);
+      initialProbe?.documentKnown === true
+        ? Promise.resolve(initialProbe)
+        : this.desk.platform === "darwin" && this.desk.windowState
+          ? this.desk
+              .windowState({ pid: window.pid, windowId: window.windowId }, signal)
+              .catch((error: unknown) => {
+                if (signal?.aborted || isAbortError(error)) throw error;
+                return undefined;
+              })
+          : Promise.resolve(undefined);
     const [state, probe] = await Promise.all([
       this.desk.system(
         "get_window_state",
@@ -145,7 +162,7 @@ export class Reader {
         const probe = await this.desk
           .windowState({ pid: window.pid, windowId: window.windowId }, signal)
           .catch((error: unknown) => {
-            if (signal?.aborted) throw error;
+            if (signal?.aborted || isAbortError(error)) throw error;
             return undefined;
           });
         signal?.throwIfAborted();
@@ -154,6 +171,7 @@ export class Reader {
       }
       return;
     }
+    let initialProbe: import("./appClient.ts").WindowProbe | undefined;
     if (
       (fast || structured) &&
       this.desk.platform === "darwin" &&
@@ -174,7 +192,7 @@ export class Reader {
           signal,
         )
         .catch((error: unknown) => {
-          if (signal?.aborted) throw error;
+          if (signal?.aborted || isAbortError(error)) throw error;
           return undefined;
         });
       signal?.throwIfAborted();
@@ -187,8 +205,9 @@ export class Reader {
       ) {
         return;
       }
+      initialProbe = probe;
     }
-    await this.checkWindow(window, signal ? { signal } : {});
+    await this.checkWindow(window, { ...(signal ? { signal } : {}), initialProbe });
   }
 
   /** Reads a window with Vixi's status on it. */
@@ -219,10 +238,12 @@ export class Reader {
       return { text: `window ${window.windowId} is empty now`, changed: true, emptied: true };
     }
     const wanted = look.screenshot ?? isBlank(after);
-    const picture = wanted
+    const shot = wanted
       ? await this.picture(run, window, look, withShot ? state : undefined)
       : undefined;
-    const written = this.written(run, window, look, seen, picture?.isNew === true);
+    const picture = shot && "image" in shot ? shot : undefined;
+    const missingPicture = shot && "missing" in shot ? shot.missing : undefined;
+    const written = this.written(run, window, look, seen, picture?.isNew === true, missingPicture);
     const same = picture !== undefined && !picture.isNew && look.screenshot !== true;
     return {
       text: same ? `${written.text}\nit looks the same as before` : written.text,
@@ -248,7 +269,14 @@ export class Reader {
     return image ? frameHash(image.data) : undefined;
   }
 
-  private written(run: Run, window: AppWindow, look: Look, seen: Recorded, isNewPicture: boolean) {
+  private written(
+    run: Run,
+    window: AppWindow,
+    look: Look,
+    seen: Recorded,
+    isNewPicture: boolean,
+    missingPicture?: string,
+  ) {
     const { windowId, bounds, name } = window;
     const { before, after, pairs } = seen;
     const shot = this.desk.memory(run).shot(windowId, bounds);
@@ -260,20 +288,23 @@ export class Reader {
     const changes = before && writeChanges(before, after, pairs, writing);
     const isRenamed = before !== undefined && before.title !== after.title;
     const changed = !before || changes !== undefined || isRenamed;
+    const missingNote = missingPicture ? `\nno picture was returned (${missingPicture})` : "";
     if (look.changes && before) {
       if (!changes) {
         // A drawing or a chart may well have changed.
         const none = look.screenshot ? "no changes" : "no changes in its text";
         const news = isNewPicture ? "see the picture" : isRenamed ? "only its title" : none;
-        return { text: `${header}: ${news}`, changed };
+        return { text: `${header}: ${news}${missingNote}`, changed };
       }
       if (changes.length < write(after, writing).length * MOSTLY_NEW) {
-        return { text: `${header}, changes:\n${changes}`, changed };
+        return { text: `${header}, changes:\n${changes}${missingNote}`, changed };
       }
     }
     const text = isBlank(after)
-      ? "the app does not say what is in this window: use the picture"
-      : write(after, writing, look.query);
+      ? missingPicture
+        ? `the app does not say what is in this window, and no picture was returned (${missingPicture})`
+        : "the app does not say what is in this window: use the picture"
+      : `${write(after, writing, look.query)}${missingNote}`;
     return { text: `${header}\n${text}`, changed };
   }
 
@@ -296,7 +327,8 @@ export class Reader {
       const isNew = desk.memory(run).recordShot(window.windowId, size, hash, window.bounds);
       return { image, isNew };
     }
-    const error = result.data.screenshot_error as { reason?: string } | undefined;
+    const error = result.data.screenshot_error as
+      { reason?: string; code?: string; message?: string } | undefined;
     if (error?.reason?.includes("direct_capture_consent_required")) {
       throw new Refused({
         status: "setup_required",
@@ -305,7 +337,10 @@ export class Reader {
         actions: setupActions(desk.platform, ["screen_recording"]),
       });
     }
-    return undefined;
+    const detail = [error?.message, error?.reason, error?.code]
+      .find((part) => typeof part === "string" && part.trim().length > 0)
+      ?.trim();
+    return { missing: detail ?? "window may be hidden, minimized, or off-screen" };
   }
 
   private async state(
@@ -323,7 +358,7 @@ export class Reader {
           ? this.desk
               .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
               .catch((error: unknown) => {
-                if (run.signal.aborted) throw error;
+                if (run.signal.aborted || isAbortError(error)) throw error;
                 return undefined;
               })
           : Promise.resolve(undefined);
@@ -375,6 +410,9 @@ function checkProbePrivacy(
   if (!probe) return;
   refusePrivate(window, privateInTitle(window, probe.cgTitle ?? ""));
   refusePrivate(window, privateInTitle(window, probe.axTitle ?? ""));
+  if (probe.parentDocument) {
+    refusePrivate(window, privateIn(window, { document: probe.parentDocument }));
+  }
   refusePrivate(
     window,
     privateIn(window, {
@@ -397,7 +435,7 @@ async function ensureDocumentMetadata(
   const retry = await desk
     .windowState({ pid: window.pid, windowId: window.windowId }, signal)
     .catch((error: unknown) => {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || isAbortError(error)) throw error;
       return undefined;
     });
   signal?.throwIfAborted();
@@ -432,14 +470,18 @@ export async function checkReadable(
   }
   if (desk.platform === "linux") await requireWindowTree(window, state.data, signal);
   checkProbePrivacy(window, probe);
+  const driverDocument =
+    typeof state.data.document === "string" && state.data.document.trim().length > 0
+      ? state.data.document
+      : undefined;
   refusePrivate(
     window,
     privateIn(window, {
       ...state.data,
-      ...(probe?.document && !state.data.document ? { document: probe.document } : {}),
+      ...(probe?.document && !driverDocument ? { document: probe.document } : {}),
     }),
   );
-  if (!state.data.document) {
+  if (!driverDocument) {
     await ensureDocumentMetadata(desk, window, probe, signal);
   }
 }

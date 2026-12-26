@@ -21,13 +21,14 @@ import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
 import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
-import { pause } from "./presence.ts";
+import { orStopped, pause } from "./presence.ts";
 import { kindOf, privateInTitle } from "./private.ts";
 import {
   Refused,
   type CallerContext,
   type ComputerToolName,
   type ErrorCode,
+  type Read,
   type HealthReport,
   type StreamFrame,
   type ToolOutcome,
@@ -65,6 +66,7 @@ export class ComputerEngine {
   private readonly reloadBlocked: (() => void) | undefined;
   /** The calls under way, with their ids. */
   private readonly runs = new Map<Run, string | undefined>();
+  private readonly actQueues = new Map<string, Promise<void>>();
   private healthyUntil = 0;
 
   constructor(options: EngineOptions) {
@@ -173,7 +175,7 @@ export class ComputerEngine {
       case "computer_observe":
         return args.full_screen === true ? this.observeScreen(run, args) : this.observe(run, args);
       case "computer_act":
-        return this.act(run, args);
+        return this.serializeAct(run, () => this.act(run, args));
       case "computer_app":
         return this.apps.act(run, args);
       case "computer_clipboard":
@@ -270,6 +272,26 @@ export class ComputerEngine {
     return { status: "ok", result: { screenshots: [image] } };
   }
 
+  /** Serializes `computer_act` per thread so concurrent calls from one agent never interleave, while Stop aborts queued calls immediately. */
+  private async serializeAct<T>(run: Run, work: () => Promise<T>): Promise<T> {
+    const key = run.caller.threadId;
+    const prev = this.actQueues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => gate);
+    this.actQueues.set(key, tail);
+    try {
+      await orStopped(prev, run.signal);
+      run.signal.throwIfAborted();
+      return await work();
+    } finally {
+      release();
+      if (this.actQueues.get(key) === tail) this.actQueues.delete(key);
+    }
+  }
+
   private async act(run: Run, args: Args): Promise<ToolOutcome> {
     const { desk } = this;
     const steps = stepsOf(args.steps);
@@ -301,18 +323,22 @@ export class ComputerEngine {
       });
       // Do not read any more windows when a safety check interrupted the batch.
       const progress = `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part. Check the window before continuing. Do not repeat completed actions.`;
+      const partial = { completedCount: lastAction, failedIndex: lastAction };
       if (error instanceof Refused) {
         const refusal = error.outcome;
         if (refusal.status === "consent_required")
-          return { ...refusal, noRetry: true, message: progress };
-        if (refusal.status === "setup_required") return { ...refusal, message: progress };
+          return { ...refusal, ...partial, noRetry: true, message: progress };
+        if (refusal.status === "setup_required")
+          return { ...refusal, ...partial, message: progress };
+        if (refusal.status === "blocked")
+          return { ...refusal, ...partial, message: `${progress} ${refusal.message}` };
         if ("message" in refusal) return { ...refusal, message: `${progress} ${refusal.message}` };
       }
       if (error instanceof UserActiveError)
-        return fail("user_active", `${progress} ${error.message}`);
-      return fail("driver_error", progress);
+        return { ...fail("user_active", `${progress} ${error.message}`), ...partial };
+      return { ...fail("driver_error", progress), ...partial };
     }
-    const { failure, foreground, used } = outcome;
+    const { failure, foreground, used, unverified } = outcome;
     desk.audit(run, start, {
       type: "act",
       tools: steps.map((step) => step.tool),
@@ -320,25 +346,48 @@ export class ComputerEngine {
       foreground,
       ok: !failure,
     });
-    const seen = await this.after(run, start, outcome, args);
-    if (!failure)
-      return { status: "ok", result: { ...(foreground ? { foreground } : {}), ...seen } };
+    const { read: seen, changed } = await this.after(run, start, outcome, args);
+    if (!failure) {
+      const uncertain = unverified.length > 0 && !changed;
+      const note = uncertain
+        ? `Note: step ${unverified.join(", ")} was sent without readback verification and the window did not change; verify before repeating.`
+        : undefined;
+      return {
+        status: "ok",
+        result: {
+          ...(foreground ? { foreground } : {}),
+          ...(uncertain ? { unverified, note } : {}),
+          ...seen,
+        },
+      };
+    }
     const { index } = failure;
     const reason = this.steps.reason(failure, used.at(-1));
     const which = `step ${index} (${steps[index]?.tool})`;
+    const counts = {
+      completedCount: index,
+      failedIndex: index,
+      ...(unverified.length > 0 ? { unverified } : {}),
+    };
     if (failure.code === PASSWORD_FIELD) {
       return {
         status: "handoff",
         message: `${which} did not run, ${index} before it did. ${reason}`,
+        ...counts,
         seen,
       };
     }
     const message = `${which} failed, ${index} before it ran: ${reason}`;
-    return { ...fail(codeOf(failure.code), message), seen };
+    return { ...fail(codeOf(failure.code), message), ...counts, seen };
   }
 
   /** What the agent sees after its steps: what they opened, and what changed in the windows they were in. */
-  private async after(run: Run, start: AppWindow, outcome: StepsOutcome, args: Args) {
+  private async after(
+    run: Run,
+    start: AppWindow,
+    outcome: StepsOutcome,
+    args: Args,
+  ): Promise<{ readonly read: Read; readonly changed: boolean }> {
     const { desk, reader } = this;
     const { opened, used, failure } = outcome;
     const top = opened.at(-1);
@@ -351,7 +400,12 @@ export class ComputerEngine {
     const windows = busy ? [busy] : [...still, ...opened];
     if (windows.length === 0) {
       const main = desk.windows.ofApp(start)[0];
-      if (!main) return together([{ text: `${start.name} has no window any more`, changed: true }]);
+      if (!main) {
+        return {
+          read: together([{ text: `${start.name} has no window any more`, changed: true }]),
+          changed: true,
+        };
+      }
       windows.push(main);
     }
     const look = { ...lookOf(args), changes: true };
@@ -383,7 +437,7 @@ export class ComputerEngine {
       if (run.signal.aborted) break;
       readings.push(await read(late));
     }
-    return together(readings);
+    return { read: together(readings), changed: readings.some((r) => r.changed) };
   }
 
   private async clipboard(run: Run, args: Args): Promise<ToolOutcome> {

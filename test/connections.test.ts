@@ -147,6 +147,9 @@ describe("connections", () => {
     expect(parseSemver("2.0.6-01")).toBeUndefined();
     expect(parseSemver("2.0.6-rc..1")).toBeUndefined();
     expect(parseSemver("2.0.6+")).toBeUndefined();
+    expect(parseSemver(" 2.0.6")).toBeUndefined();
+    expect(parseSemver("2.0.6 ")).toBeUndefined();
+    expect(parseSemver("99999999999999999999.0.0")).toBeUndefined();
     expect(isOlder("not-a-version", "2.0.6")).toBe(true);
     expect(isOlder("2.0.5", "2.0.6")).toBe(true);
     expect(isOlder("2.0.6", "2.0.6")).toBe(false);

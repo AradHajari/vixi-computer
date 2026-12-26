@@ -16,6 +16,7 @@ import {
   isStale,
   isUnanswered,
   isTakenForHidden,
+  isUnverified,
   isUntyped,
   menuItems,
   missOf,
@@ -43,7 +44,14 @@ import { PenError, type Click, type KeyPress } from "./pen.ts";
 import { pause } from "./presence.ts";
 import { kindOf } from "./private.ts";
 import { Refused } from "./protocol.ts";
-import { WindowGone, checkReadable, isGone, isUnread, type Reader } from "./reader.ts";
+import {
+  WindowGone,
+  checkReadable,
+  isAbortError,
+  isGone,
+  isUnread,
+  type Reader,
+} from "./reader.ts";
 import { isWithinReach, keysOf, rangeOf, type Step } from "./tools.ts";
 import { isDialog, type AppWindow } from "./windows.ts";
 
@@ -93,6 +101,8 @@ export interface StepsOutcome {
   readonly later: () => Promise<ReadonlyArray<AppWindow>>;
   /** The window under one that is closing, once it has closed. */
   readonly under: () => Promise<AppWindow | undefined>;
+  /** Original step indices sent without readback verification (`unverifiable` / `suspected_noop`). */
+  readonly unverified: ReadonlyArray<number>;
   readonly failure?: Failure & { readonly index: number };
 }
 
@@ -119,6 +129,8 @@ interface Circumstances {
   readonly latest: () => Promise<AppWindow | undefined>;
   /** Not by the driver, even if that could do it. */
   readonly byHand: boolean;
+  /** Marks the current original step as sent without readback verification. */
+  readonly markUnverified?: () => void;
 }
 
 /** By convention: a menu item that ends in an ellipsis, and the keys for Open, Print and Save. */
@@ -229,6 +241,7 @@ interface How {
   readonly inForeground?: boolean;
   readonly directForeground?: boolean;
   readonly byHand?: boolean;
+  readonly markUnverified?: () => void;
 }
 
 /** Follows the steps from window to window: a dialog on top of the window it belongs to, and back when it closes. */
@@ -380,6 +393,7 @@ export class StepRunner {
     const { windows } = this.desk;
     const trail = new Trail(this.desk, start);
     const used = new Map<number, AppWindow>();
+    const unverified = new Set<number>();
     let foreground = false;
     let moves = false;
     let movedAt = 0;
@@ -395,6 +409,7 @@ export class StepRunner {
       },
       under: async () =>
         (await trail.updateWithin(CLOSE_MS, run.signal)) ? trail.top() : undefined,
+      unverified: [...unverified].sort((a, b) => a - b),
       ...(failure ? { failure } : {}),
     });
     const enter = (window: AppWindow | undefined) => {
@@ -416,12 +431,14 @@ export class StepRunner {
         return enter(trail.top());
       };
       const aimed = await this.aimed(run, window, step, field);
-      const done = await this.perform(run, window, aimed, { ...circumstances, latest }).catch(
-        (error: unknown) => {
-          if (error instanceof WindowGone) return { failure: GONE, foreground: false };
-          return { failure: asFailure(error), foreground: false };
-        },
-      );
+      const done = await this.perform(run, window, aimed, {
+        ...circumstances,
+        latest,
+        markUnverified: () => unverified.add(index),
+      }).catch((error: unknown) => {
+        if (error instanceof WindowGone) return { failure: GONE, foreground: false };
+        return { failure: asFailure(error), foreground: false };
+      });
       foreground ||= done.foreground;
       if (!done.failure) {
         run.lastAction = index;
@@ -732,6 +749,7 @@ export class StepRunner {
     const memory = this.desk.memory(run);
     const [node] = memory.find(window.windowId, args);
     if (!node?.ref || node.cell || !TAKES_TEXT.test(node.role)) return undefined;
+    if (!memory.token(window.windowId, node, true)) return undefined;
     if (memory.hasPassword(window.windowId) || !(await this.isSilent(window))) return undefined;
     const { ref: _ref, name: _name, role: _role, ...keys } = args;
     const isThere = field?.windowId === window.windowId && field.ref === node.ref;
@@ -813,7 +831,7 @@ export class StepRunner {
     run: Run,
     window: AppWindow,
     step: Step,
-    { last, still, latest, byHand }: Circumstances,
+    { last, still, latest, byHand, markUnverified }: Circumstances,
   ): Promise<{ failure?: Failure | undefined; foreground: boolean }> {
     const { desk } = this;
     const done = (failure?: Failure, foreground = false) => ({ failure, foreground });
@@ -839,8 +857,9 @@ export class StepRunner {
     const isBlind = () => !desk.memory(run).shot(current.windowId, current.bounds);
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
     const watch = seen ? this.accompany(current, message, step) : undefined;
+    const stepHow = markUnverified ? { last, byHand, markUnverified } : { last, byHand };
     try {
-      const failure = await this.send(run, current, step, { last, byHand });
+      const failure = await this.send(run, current, step, stepHow);
       if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
       if (!desk.canForeground || step.tool === "menu") return done(failure);
       const isPixelClick =
@@ -854,11 +873,18 @@ export class StepRunner {
         desk.overlay.interactive(false);
         try {
           const targetNow = now();
+          const memory = desk.memory(run);
           const pixelPoint = byPixel(step)
-            ? desk
-                .memory(run)
-                .toPoint(targetNow.windowId, step.args.x, step.args.y, targetNow.bounds)
+            ? memory.toPoint(targetNow.windowId, step.args.x, step.args.y, targetNow.bounds)
             : undefined;
+          const dropPoint =
+            step.tool === "drag"
+              ? memory.toPoint(targetNow.windowId, step.args.to_x, step.args.to_y, targetNow.bounds)
+              : undefined;
+          if (step.tool === "drag" && !dropPoint) return NO_SCREENSHOT;
+          const checkPoints = [pixelPoint, dropPoint].filter(
+            (pt): pt is WindowPoint => pt !== undefined,
+          );
           // For pixel clicks where native coverAt proves no higher-layer or same-app window covers the point,
           // let cua-driver's direct foreground delivery activate and click in one operation (~240 ms vs ~1.4 s).
           if (isPixelClick && pixelPoint && desk.coverAt) {
@@ -871,6 +897,7 @@ export class StepRunner {
                 last,
                 inForeground: true,
                 directForeground: true,
+                ...(markUnverified ? { markUnverified } : {}),
               });
               if (!direct) return undefined;
               // Never replay if the click may already have been delivered before restore confirmation failed.
@@ -883,8 +910,12 @@ export class StepRunner {
               // Nothing was sent; fall back once to explicit raise.
             }
           }
-          if (!(await desk.raise(run, now(), pixelPoint))) return COVERED;
-          return await this.send(run, now(), step, { last, inForeground: true });
+          if (!(await desk.raise(run, now(), checkPoints))) return COVERED;
+          return await this.send(run, now(), step, {
+            last,
+            inForeground: true,
+            ...(markUnverified ? { markUnverified } : {}),
+          });
         } finally {
           desk.overlay.interactive(true);
         }
@@ -1000,7 +1031,7 @@ export class StepRunner {
     const [node] = memory.find(window.windowId, step.args);
     if (
       named(step) &&
-      usesKeyboard(step) &&
+      /^(type|press|set_value)$/.test(step.tool) &&
       (!node || !memory.token(window.windowId, node, step.tool !== "set_value"))
     ) {
       return {
@@ -1019,7 +1050,10 @@ export class StepRunner {
     );
     const failure =
       failureOf(result) ?? (step.tool === "click" && node?.cell ? missOf(result) : undefined);
-    if (!failure) return undefined;
+    if (!failure) {
+      if (isUnverified(result)) how.markUnverified?.();
+      return undefined;
+    }
     if (step.tool === "type" && isShort(failure)) {
       const before = desk.memory(run).outline(window.windowId);
       const after = await this.reader.refresh(run, window);
@@ -1325,7 +1359,7 @@ export class StepRunner {
         ? this.desk
             .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
             .catch((error: unknown) => {
-              if (run.signal.aborted) throw error;
+              if (run.signal.aborted || isAbortError(error)) throw error;
               return undefined;
             })
         : Promise.resolve(undefined);

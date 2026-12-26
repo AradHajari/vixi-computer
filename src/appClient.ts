@@ -40,6 +40,7 @@ export interface WindowProbe {
   readonly cgTitle?: string;
   readonly axTitle?: string;
   readonly document?: string;
+  readonly parentDocument?: string;
   readonly elements?: ReadonlyArray<RawElement>;
 }
 
@@ -73,6 +74,7 @@ type Answer = {
   readonly cgTitle?: string;
   readonly axTitle?: string;
   readonly document?: string;
+  readonly parentDocument?: string;
   readonly elements?: ReadonlyArray<RawElement>;
   readonly chosen?: { readonly pid?: number; readonly windowId?: number };
   readonly left?: { readonly pid?: number };
@@ -171,6 +173,9 @@ export class AppClient implements Pen, Holds, Dock {
             ...(typeof answer.cgTitle === "string" ? { cgTitle: answer.cgTitle } : {}),
             ...(typeof answer.axTitle === "string" ? { axTitle: answer.axTitle } : {}),
             ...(typeof answer.document === "string" ? { document: answer.document } : {}),
+            ...(typeof answer.parentDocument === "string"
+              ? { parentDocument: answer.parentDocument }
+              : {}),
             ...(Array.isArray(answer.elements) ? { elements: answer.elements } : {}),
           },
         };

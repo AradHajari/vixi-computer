@@ -6,6 +6,8 @@ interface StepReport {
   readonly code?: string;
   readonly message?: string;
   readonly error?: string;
+  readonly effect?: string;
+  readonly committed?: string;
 }
 
 export interface Failure {
@@ -28,8 +30,18 @@ export function failureOf(result: DriverResult): Failure | undefined {
   };
 }
 
-/**
- * Whether the driver refused because the app cannot take this input in the background. Only its own code or error counts,
+/** Whether cua-driver sent the step without readback verification (`unverifiable`, `suspected_noop`, or `unproven` commit). */
+export function isUnverified(result: DriverResult): boolean {
+  return steps(result).some((step) => {
+    if (step.ok === false) return false;
+    if (step.effect === "unverifiable" || step.effect === "suspected_noop") return true;
+    if (step.committed === "unproven" || step.committed === "not_committed") return true;
+    const msg = step.message ?? "";
+    return /^Sent,\s*(?:effect not verified|but probably had no effect)\b/i.test(msg);
+  });
+}
+
+/** Whether the driver refused because the app cannot take this input in the background. Only its own code or error counts,
  * never text read from the screen.
  */
 export function needsForeground(failure: Failure): boolean {

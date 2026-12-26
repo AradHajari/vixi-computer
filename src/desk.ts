@@ -522,15 +522,24 @@ export class Desk {
    * Puts a window in front of everything, for a step whose click goes to whatever is on the screen at that place. Returns
    * whether it came: it must not be clicked if it did not, as another app's window may be there.
    */
-  async raise(run: Run, window: AppWindow, point?: WindowPoint): Promise<boolean> {
+  async raise(
+    run: Run,
+    window: AppWindow,
+    points?: WindowPoint | ReadonlyArray<WindowPoint>,
+  ): Promise<boolean> {
     const { pid, windowId } = window;
     // By the driver: for a while after a step in the background it sends the app back if anyone else does this.
     const raised = await this.drive(run, "bring_to_front", {}, window);
     if (raised.isError) return false;
-    const verifyPointClear = async () =>
-      point && this.coverAt
-        ? this.coverAt({ pid, windowId, at: point, anyAbove: true }, run.signal)
-        : true;
+    const checkPoints: ReadonlyArray<WindowPoint> =
+      points === undefined ? [] : Array.isArray(points) ? points : [points];
+    const verifyPointClear = async () => {
+      if (checkPoints.length === 0 || !this.coverAt) return true;
+      for (const at of checkPoints) {
+        if (!(await this.coverAt({ pid, windowId, at, anyAbove: true }, run.signal))) return false;
+      }
+      return true;
+    };
     for (const until = this.now() + RAISE_MS; ;) {
       const front = await this.hooks.frontmost();
       if (!front) return this.platform !== "darwin";

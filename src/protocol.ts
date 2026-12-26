@@ -65,6 +65,8 @@ export type ToolOutcome<T = unknown> =
       readonly device: string;
       readonly missing: ReadonlyArray<PermissionName>;
       readonly actions: ReadonlyArray<SetupAction>;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
     }
   | {
       readonly status: "consent_required";
@@ -78,16 +80,33 @@ export type ToolOutcome<T = unknown> =
       readonly reason: ConsentReason;
       /** True when earlier steps in a batch already executed, so clients must not auto-replay from step 0. */
       readonly noRetry?: boolean;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
     }
   | { readonly status: "not_found"; readonly message: string }
-  | { readonly status: "blocked"; readonly message: string }
-  | { readonly status: "handoff"; readonly message: string; readonly seen?: Read }
+  | {
+      readonly status: "blocked";
+      readonly message: string;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+    }
+  | {
+      readonly status: "handoff";
+      readonly message: string;
+      readonly seen?: Read;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+      readonly unverified?: ReadonlyArray<number>;
+    }
   | {
       readonly status: "error";
       readonly code: ErrorCode;
       readonly message: string;
       /** The windows as the steps left them. */
       readonly seen?: Read;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+      readonly unverified?: ReadonlyArray<number>;
     };
 
 /** Ends a call from wherever it is, with this for an answer. */

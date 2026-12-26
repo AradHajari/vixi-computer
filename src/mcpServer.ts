@@ -77,11 +77,12 @@ export function sanitizeDaemonEnv(env: NodeJS.ProcessEnv = process.env): Record<
 const SEMVER_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
-/** Strict semver parser (`major.minor.patch`, optional prerelease/build). Returns undefined on malformed strings. */
+/** Strict semver parser (`major.minor.patch`, optional prerelease/build). Returns undefined on malformed/padded strings or integer overflow. */
 export function parseSemver(v: string): readonly [number, number, number] | undefined {
-  const m = SEMVER_RE.exec(v.trim());
+  const m = SEMVER_RE.exec(v);
   if (!m) return undefined;
-  return [Number(m[1]), Number(m[2]), Number(m[3])];
+  const parts = [Number(m[1]), Number(m[2]), Number(m[3])] as const;
+  return parts.every(Number.isSafeInteger) ? parts : undefined;
 }
 
 /** Whether version `a` is older than `b`. Returns true if `a` is malformed so callers fail closed. */
@@ -125,9 +126,7 @@ async function readDaemonVersion(client: DaemonClient): Promise<DaemonVersionInf
     .request({ method: "version" }, { timeoutMs: 3000 })
     .catch(() => undefined)) as { version?: unknown; protocol?: unknown } | undefined;
   const version =
-    typeof answer?.version === "string" && parseSemver(answer.version)
-      ? answer.version.trim()
-      : undefined;
+    typeof answer?.version === "string" && parseSemver(answer.version) ? answer.version : undefined;
   const protocol =
     typeof answer?.protocol === "number" && Number.isInteger(answer.protocol)
       ? answer.protocol

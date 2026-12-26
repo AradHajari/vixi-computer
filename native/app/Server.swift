@@ -112,6 +112,7 @@ final class Server {
       peer.send([
         "blank": state.blank, "complete": state.complete, "documentKnown": state.documentKnown,
         "cgTitle": state.cgTitle, "axTitle": state.axTitle, "document": state.document,
+        "parentDocument": state.parentDocument,
         "elements": state.elements.isEmpty ? nil : state.elements,
       ])
     } else if let window = request.coverAt, let at = window.at, at.count == 2 {

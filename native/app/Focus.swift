@@ -10,6 +10,7 @@ struct WindowProbe {
   let cgTitle: String?
   let axTitle: String?
   let document: String?
+  let parentDocument: String?
   let elements: [[String: Any]]
 }
 
@@ -74,38 +75,123 @@ struct Focus {
     }
   }
 
+  private struct ResolvedWindow {
+    let win: AXUIElement
+    let parent: AXUIElement?
+  }
+
   private static let axCacheLock = NSLock()
-  private static var axCache: [UInt64: AXUIElement] = [:]
+  private static var axCache: [UInt64: ResolvedWindow] = [:]
 
   private static func cacheKey(pid: pid_t, window: CGWindowID) -> UInt64 {
     (UInt64(UInt32(bitPattern: pid)) << 32) | UInt64(window)
   }
 
+  private static let createWithRemoteToken = dlsym(
+    UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementCreateWithRemoteToken"
+  ).map {
+    unsafeBitCast($0, to: (@convention(c) (CFData) -> Unmanaged<AXUIElement>?).self)
+  }
+
+  private static func probeOffSpaceWindow(pid: pid_t, window: CGWindowID) -> AXUIElement? {
+    guard let make = createWithRemoteToken else { return nil }
+    let deadline = CACurrentMediaTime() + 0.25
+    let magic: Int32 = 0x636f_636f  // 'coco'
+    for elementId: UInt64 in 0..<256 {
+      if CACurrentMediaTime() >= deadline { return nil }
+      var bytes = [UInt8](repeating: 0, count: 20)
+      var p = pid
+      var m = magic
+      var id = elementId
+      withUnsafeBytes(of: &p) { bytes.replaceSubrange(0..<4, with: $0) }
+      withUnsafeBytes(of: &m) { bytes.replaceSubrange(8..<12, with: $0) }
+      withUnsafeBytes(of: &id) { bytes.replaceSubrange(12..<20, with: $0) }
+      let data = Data(bytes) as CFData
+      guard let candidate = make(data)?.takeRetainedValue() else { continue }
+      AXUIElementSetMessagingTimeout(candidate, 0.05)
+      if candidate.value(kAXRoleAttribute) == kAXWindowRole, candidate.windowNumber == window {
+        AXUIElementSetMessagingTimeout(candidate, 0.25)
+        return candidate
+      }
+    }
+    return nil
+  }
+
   private static func resolveAXWindow(pid: pid_t, window: CGWindowID, app: AXUIElement)
-    -> AXUIElement?
+    -> ResolvedWindow?
   {
     let key = cacheKey(pid: pid, window: window)
-    let cached: AXUIElement? = axCacheLock.withLock { axCache[key] }
-    if let cached {
-      AXUIElementSetMessagingTimeout(cached, 0.25)
-      if cached.windowNumber == window { return cached }
+    if let cached = axCacheLock.withLock({ axCache[key] }) {
+      AXUIElementSetMessagingTimeout(cached.win, 0.25)
+      if cached.win.windowNumber == window { return cached }
       axCacheLock.withLock { _ = axCache.removeValue(forKey: key) }
     }
-    var rawWindows: CFTypeRef?
-    guard
-      AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
-      let rawList = rawWindows,
-      let windows = AXUIElement.elements(from: rawList),
-      let win = windows.first(where: {
-        AXUIElementSetMessagingTimeout($0, 0.25)
-        return $0.windowNumber == window
-      })
-    else { return nil }
-    axCacheLock.withLock {
-      if axCache.count >= 64 { axCache.removeAll(keepingCapacity: true) }
-      axCache[key] = win
+    func cacheAndReturn(_ resolved: ResolvedWindow) -> ResolvedWindow {
+      axCacheLock.withLock {
+        if axCache.count >= 64 { axCache.removeAll(keepingCapacity: true) }
+        axCache[key] = resolved
+      }
+      return resolved
     }
-    return win
+    func matches(_ el: AXUIElement) -> Bool {
+      AXUIElementSetMessagingTimeout(el, 0.25)
+      return el.windowNumber == window
+    }
+
+    // 1. Standard AXWindows list (fast path).
+    var rawWindows: CFTypeRef?
+    var axWindows: [AXUIElement] = []
+    if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+      let rawList = rawWindows,
+      let windows = AXUIElement.elements(from: rawList)
+    {
+      axWindows = windows
+      if let win = windows.first(where: matches) {
+        return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
+      }
+    }
+
+    // 2. Direct single-window attributes (focused, main, focused element's window).
+    for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+      if let win = app.element(attr), matches(win) {
+        return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
+      }
+    }
+    if let focused = app.element(kAXFocusedUIElementAttribute),
+      let win = focused.element(kAXWindowAttribute),
+      matches(win)
+    {
+      return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
+    }
+
+    // 3. App AXChildren (e.g. LibreOffice document windows omitted from AXWindows).
+    var rawChildren: CFTypeRef?
+    if AXUIElementCopyAttributeValue(app, kAXChildrenAttribute as CFString, &rawChildren)
+      == .success,
+      let rawList = rawChildren,
+      let kids = AXUIElement.elements(from: rawList),
+      let win = kids.first(where: matches)
+    {
+      return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
+    }
+
+    // 4. Attached AXSheets of any known window (keep parent so parent's AXDocument is also checked).
+    for parent in axWindows {
+      var rawSheets: CFTypeRef?
+      if AXUIElementCopyAttributeValue(parent, "AXSheets" as CFString, &rawSheets) == .success,
+        let rawList = rawSheets,
+        let sheets = AXUIElement.elements(from: rawList),
+        let sheet = sheets.first(where: matches)
+      {
+        return cacheAndReturn(ResolvedWindow(win: sheet, parent: parent))
+      }
+    }
+
+    // 5. Off-Space remote-token probe (windows on another macOS Space omitted from AXWindows).
+    if let win = probeOffSpaceWindow(pid: pid, window: window) {
+      return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
+    }
+    return nil
   }
 
   private static let chromeAttrs = [
@@ -183,7 +269,7 @@ struct Focus {
   ) -> WindowProbe {
     let empty = WindowProbe(
       blank: false, complete: false, documentKnown: false, cgTitle: nil, axTitle: nil,
-      document: nil, elements: [])
+      document: nil, parentDocument: nil, elements: [])
     guard
       let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]])?
         .first,
@@ -194,12 +280,19 @@ struct Focus {
     let cgTitle = info[kCGWindowName as String] as? String
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.25)
-    guard let win = resolveAXWindow(pid: pid, window: window, app: app) else {
+    guard let resolved = resolveAXWindow(pid: pid, window: window, app: app) else {
       return WindowProbe(
         blank: false, complete: false, documentKnown: false, cgTitle: cgTitle, axTitle: nil,
-        document: nil, elements: [])
+        document: nil, parentDocument: nil, elements: [])
     }
+    let win = resolved.win
     AXUIElementSetMessagingTimeout(win, 0.25)
+    var parentDocumentOpt: String?? = .some(nil)
+    if let parent = resolved.parent {
+      AXUIElementSetMessagingTimeout(parent, 0.25)
+      parentDocumentOpt = parent.checkedString(kAXDocumentAttribute)
+    }
+    let parentDocument = parentDocumentOpt ?? nil
     guard
       let winAttrs = win.batchAttributes(
         [kAXTitleAttribute, kAXDocumentAttribute, kAXChildrenAttribute, "AXSheets"]
@@ -207,20 +300,22 @@ struct Focus {
     else {
       return WindowProbe(
         blank: false, complete: false, documentKnown: false, cgTitle: cgTitle, axTitle: nil,
-        document: nil, elements: [])
+        document: nil, parentDocument: parentDocument, elements: [])
     }
     let axTitleOpt = winAttrs[kAXTitleAttribute]?.optionalString
     let documentOpt = winAttrs[kAXDocumentAttribute]?.optionalString
     let axTitle = axTitleOpt ?? nil
     let document = documentOpt ?? nil
-    let documentKnown = documentOpt != nil
+    let documentKnown = documentOpt != nil && parentDocumentOpt != nil
     let sheets = winAttrs["AXSheets"]?.optionalChildren
     func partial(_ elements: [[String: Any]] = []) -> WindowProbe {
       WindowProbe(
         blank: false, complete: false, documentKnown: documentKnown, cgTitle: cgTitle,
-        axTitle: axTitle, document: document, elements: elements)
+        axTitle: axTitle, document: document, parentDocument: parentDocument, elements: elements)
     }
+    // Attached sheets always fall through to full privacy inspection (never blank/complete fast-path).
     guard
+      resolved.parent == nil,
       axTitleOpt != nil,
       documentOpt != nil,
       let sheets, sheets.isEmpty,
@@ -298,7 +393,7 @@ struct Focus {
       if isBlank {
         return WindowProbe(
           blank: true, complete: true, documentKnown: documentKnown, cgTitle: cgTitle,
-          axTitle: axTitle, document: document, elements: [])
+          axTitle: axTitle, document: document, parentDocument: parentDocument, elements: [])
       }
     }
 
@@ -375,7 +470,7 @@ struct Focus {
     }
     return WindowProbe(
       blank: false, complete: true, documentKnown: documentKnown, cgTitle: cgTitle,
-      axTitle: axTitle, document: document, elements: collected)
+      axTitle: axTitle, document: document, parentDocument: parentDocument, elements: collected)
   }
 
   /// The address of the spreadsheet cell at a point of a window, also of an empty one, if the app says so.
@@ -495,6 +590,10 @@ extension AXUIElement {
     var out: [String: BatchAttr] = [:]
     for (name, item) in zip(names, list) {
       let cf = item as AnyObject
+      if CFGetTypeID(cf) == CFNullGetTypeID() {
+        out[name] = .absent
+        continue
+      }
       if CFGetTypeID(cf) == AXValueGetTypeID() {
         let axVal = cf as! AXValue
         if AXValueGetType(axVal) == .axError {
