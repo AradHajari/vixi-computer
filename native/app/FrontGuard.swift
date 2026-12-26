@@ -602,8 +602,9 @@ import Carbon.HIToolbox
       // The listen-only tap can arrive ~1 ms after WindowServer already flipped frontmostApplication to hit.pid;
       // prefer `users` (still the previous app) or an existing choice's previousPid so driver send-backs are still caught.
       let existing = (userChoice?.pid == hit.pid) ? userChoice : nil
+      let carried = existing.flatMap { -$0.at.timeIntervalSinceNow < 0.25 ? $0.previousPid : nil }
       let wsPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-      let prev = [users?.processIdentifier, wsPid, existing?.previousPid]
+      let prev = [users?.processIdentifier, wsPid, carried]
         .compactMap { $0 }
         .first { $0 != hit.pid }
       clickedAt = now
