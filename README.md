@@ -9,9 +9,10 @@ reading and input. It is the desktop counterpart of
 [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome) and part of
 [Vixi](https://tavix.dev), but works without either.
 
-[![An agent builds a spreadsheet with formulas and a chart from a PDF and a photo, while someone types in TextEdit](docs/media/sheet-demo.gif)](https://tavix.dev/computer#demos)
+https://github.com/user-attachments/assets/7d2ff36f-e967-49ca-ae2c-0f8dd500d739
 
-_Replay at **8× speed**. Watch the full video in real time (1×) at [tavix.dev/computer](https://tavix.dev/computer#demos)._
+_**1× real time** (4 min 13 s) with play, pause, scrub and speed controls. More full-resolution
+videos at [tavix.dev/computer](https://tavix.dev/computer#demos)._
 
 - **Works behind your windows.** Most steps run in the background, and your pointer stays put. Some
   need the front window for a moment, so Vixi waits until you pause. It won't click or type in one
@@ -130,14 +131,15 @@ computer that asked.
 ## See it work
 
 Three recordings of agents working on their own while a typing script writes into TextEdit with
-random pauses. The full videos run in real time. Only the waits before the first call and after the
-last one are cut.
+random pauses. The spreadsheet video above plays in real time with player controls; the other two
+previews below are sped-up GIFs. The full videos run in real time. Only the waits before the first
+call and after the last one are cut.
 
-| Demo                                                         | Model             | GIF speed | Full video speed | Full video length | Tokens | API cost |
-| ------------------------------------------------------------ | ----------------- | --------: | ---------------: | ----------------: | -----: | -------: |
-| [A spreadsheet from a report and a whiteboard](#spreadsheet) | Gemini Helium     |        8× |   `1× real time` |        4 min 13 s |  1.74M |    $0.46 |
-| [The Starry Night, by hand](#the-starry-night)               | Gemini Helium     |       60× |   `1× real time` |       18 min 21 s |  2.80M |    $0.86 |
-| [A bearing housing, from its drawing](#bearing-housing)      | Claude Sonnet 5.6 |       60× |   `1× real time` |       16 min 14 s |  9.97M |    $2.31 |
+| Demo                                                         | Model             | Preview speed        | Full video speed | Full video length | Tokens | API cost |
+| ------------------------------------------------------------ | ----------------- | -------------------- | ---------------: | ----------------: | -----: | -------: |
+| [A spreadsheet from a report and a whiteboard](#spreadsheet) | Gemini Helium     | 1× real time (video) |   `1× real time` |        4 min 13 s |  1.74M |    $0.46 |
+| [The Starry Night, by hand](#the-starry-night)               | Gemini Helium     | 60× (GIF)            |   `1× real time` |       18 min 21 s |  2.80M |    $0.86 |
+| [A bearing housing, from its drawing](#bearing-housing)      | Claude Sonnet 5.6 | 60× (GIF)            |   `1× real time` |       16 min 14 s |  9.97M |    $2.31 |
 
 Costs use the list prices of December 22, 2026 ([Gemini](https://aistudio.google.com/docs/pricing),
 [Claude](https://platform.claude.com/docs/en/about-claude/pricing)). A model reads the conversation
@@ -147,7 +149,7 @@ again with every call, and 92 to 98% of the input came from the cache.
 
 **27 tool calls, 22 of them batches.** Gemini Helium reads sales from a PDF and costs from a photo
 of a whiteboard, and types them into LibreOffice Calc. It adds formulas for revenue, profit and
-margin, sorts and formats the table, inserts a titled chart and saves the file. This is the GIF at
+margin, sorts and formats the table, inserts a titled chart and saves the file. This is the video at
 the top of the page.
 
 ### The Starry Night
