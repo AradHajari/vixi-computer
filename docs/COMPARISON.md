@@ -1,25 +1,31 @@
-# Vixi Computer Use compared with other Mac control MCP servers
+# How Vixi compares with other Mac control servers
 
-Measured on 2026-12-22 with the scripts in [`bench/`](../bench) (results in [`bench/results/`](../bench/results)). The versions of
-the others are pinned in the scripts. How to rerun it is [at the end of the method](#method).
+Vixi Computer Use 2.0.0, cua-driver 0.83.0 and Peekaboo 4.10.0, measured on December 22, 2026.
 
-- [Four tasks, done by an agent](#four-tasks-done-by-an-agent)
+**These are results for Vixi 2.0.0.** The repository has no full benchmark of a later version. Vixi
+has since changed how it clicks in front and what it checks before each step, and it now uses
+cua-driver 0.84.1. So take the numbers as a record of that day. The scripts are in
+[`bench/`](../bench) and the data is in [`bench/results/`](../bench/results).
+
+- [Four tasks](#four-tasks)
 - [While somebody types](#while-somebody-types)
 - [Reading a window](#reading-a-window)
-- [The tools themselves](#the-tools-themselves)
+- [The tool list](#the-tool-list)
+- [Method and limits](#method)
+- [Run it yourself](#run-it-yourself)
 - [Which one to use](#which-one-to-use)
 
-## Four tasks, done by an agent
+## Four tasks
 
-The same agent, Gemini Helium, did four tasks with each server, three times each. Every trial began in a fresh copy of the same
-macOS virtual machine, with the same files open and a window of somebody else's in front. The files an agent leaves behind
-decide whether it passed, not its answer and not a screenshot.
+The same agent, Gemini Helium, did each task three times with each server. Every trial started in a
+fresh copy of the same macOS VM, with another window in front. A script graded the files the agent
+left behind.
 
-cua-driver is in the tables twice, with its default tool list and with its full one. Vixi is built on cua-driver, so the
-difference between those columns and Vixi's is what Vixi adds or costs.
+Vixi is built on cua-driver, so the difference between those two is what Vixi adds or costs.
+cua-driver is listed twice, with its default tools and with its full tool list.
 
-Every server passed every trial, though one of Peekaboo's on the canvas was still going when its 600 seconds were over. They
-differ in what it took, and in what the person at the Mac noticed.
+All servers passed all trials. One Peekaboo trial on the canvas was still running when its 600
+seconds were up, and its files passed.
 
 | Passed                                                 | Vixi 2.0.0 | cua-driver 0.83.0 | cua-driver 0.83.0, full tool list | Peekaboo 4.10.0 |
 | ------------------------------------------------------ | ---------: | ----------------: | --------------------------------: | --------------: |
@@ -46,56 +52,23 @@ differ in what it took, and in what the person at the Mac noticed.
 | Seconds the person's window was not in front     |                23.0 |              1134.0 |                             922.0 |              1908.8 |
 | Times the pointer moved by itself                |                   0 |                1447 |                               706 |                  16 |
 
-What we make of it:
+What stands out:
 
-- **Vixi needs the fewest calls.** It was the fastest in the median of all four tasks mostly because the model was asked less
-  often: the time in the tools is nearly the same as cua-driver's. A dialog takes it 6 calls instead of 19
-  or more, as one call goes on from the menu into the dialog that opens.
-- **Fewer calls and shorter answers are fewer tokens**, about a quarter of cua-driver's in the median. The difference in cost is
-  smaller, about half, because most of the tokens come from the cache.
-- **Vixi gives the front back between steps.** It had another window in front in 6 of its 12 trials, for 23 seconds in all. The others
-  mostly bring the app forward and leave it there, which their options allow, for 15 to 32 minutes in all.
-- **For a short read there is little between them.** In the task with two sources the medians are 21 seconds apart, and one trial with
-  cua-driver's full tool list was as fast as Vixi's best.
-
-### Method
-
-- **Everyone may do the same.** cua-driver and Peekaboo refuse by default whatever needs the front window. Vixi may take it for a
-  moment while nobody uses the Mac, so both ran with the switch that allows them to (`--foreground`, `--allow-foreground`). In
-  cua-driver's full tool list there is no such switch: the agent asks for the front in the call (`delivery_mode`).
-  cua-driver takes no screenshots in a new virtual machine until it is told that nobody sits at it, so it was
-  (`CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT=1`).
-- **Everyone starts the same.** Each server runs in the same image with the permissions its own setup asks for, its own
-  instructions and its own tool list. The prompt is the same for all and names no tool. The agent has no other tools: no shell and
-  no files.
-- **A fresh Mac for each trial.** The trials ran in random order, two at a time, on one MacBook Pro (M5 Max). A trial ends after
-  600 seconds, done or not.
-- **The person is a program.** It keeps its own window in front, notes every time another window takes its place and every move of
-  the pointer that is not its own, and in the second part types all the time.
-- **Tokens** are what the model's API reported for the whole task: input, cached input and output. Costs are the
-  [list prices](https://aistudio.google.com/docs/pricing) of that day.
-- **Three trials are few.** One failure more or less is chance, and so is a difference of a few seconds. The ranges in brackets
-  show how far apart the trials were.
-- **One model, one computer, four tasks.** Another model may do better with another server.
-- **We wrote both the tasks and one of the tools.** And we ran these tasks while we built Vixi, and fixed what went wrong in
-  them, which nobody did for the others. So tasks of your own will tell you more: the [four here](../bench/tasks.mjs) are
-  short, and easy to copy.
-
-To run it, you need a Mac with Apple silicon, [tart](https://tart.run) and a macOS image in which
-[`bench/vm/install.sh`](../bench/vm/install.sh) ran:
-
-```sh
-node bench/build.mjs <folder>
-npm run bench -- --image <image> --share <folder>
-npm run bench -- --image <image> --share <folder> --typing 3 --tasks dialogs
-npm run bench:reads -- --image <image> --share <folder>
-npm run bench:schema -- <running vm>
-node bench/report.mjs
-```
+- **Vixi needed the fewest calls.** That is most of why it had the fastest median in all four tasks.
+  Its time inside the tools was close to cua-driver's.
+- **It used about a quarter of cua-driver's tokens** in the median, and cost about half as much. The
+  gap in cost is smaller because most tokens come from the cache.
+- **It gave the front back.** Another window was in front in 6 of its 12 trials, for 23 seconds in
+  total. With the others that was 15 to 32 minutes. Their options allow them to leave an app in
+  front.
+- **On short reads there is little difference.** In the task with two sources, all medians are
+  within 21 seconds.
 
 ## While somebody types
 
-The dialog task once more, three times each, with a person who types three keys a second and never pauses.
+This is the dialog task again, three times per server, with **a program that types three keys a
+second and never pauses**. No real person types like that. It is the worst case for a tool that
+waits for a pause.
 
 | Passed                                            | Vixi 2.0.0 | cua-driver 0.83.0 | cua-driver 0.83.0, full tool list | Peekaboo 4.10.0 |
 | ------------------------------------------------- | ---------: | ----------------: | --------------------------------: | --------------: |
@@ -113,22 +86,37 @@ The dialog task once more, three times each, with a person who types three keys 
 | Times the pointer moved by itself                |                   0 |                   0 |                                 0 |                   4 |
 | Keys lost                                        |          12 of 3805 |         568 of 1062 |                       437 of 2087 |        1146 of 1470 |
 
-**Here Vixi does not finish.** One step in this task, choosing the file format, only works in front. Vixi waits for a pause of 1.5
-seconds before it takes the front, and this person makes none. So the agent does the rest, does not save the wrong format, and says
-what is missing. The other servers take the front right away and finish, and 21 to 78% of what the person types never arrives in
-the window they type in. Which of the two is better depends on whether you are at the Mac.
+**Vixi finished none of the three trials, and 99.7% of the keys arrived.** Choosing the file format
+only works in front. Vixi waits for a pause of 1.5 seconds before it takes the front, and this
+typist never makes one. In two of the three trials the agent did the rest, didn't save the wrong
+format, and reported what was blocked; the third trial timed out with an empty answer.
 
-Of Vixi's 12 lost keys, 10 are from the one trial in which the agent had a menu open behind the person's window for a few seconds.
-The menus in macOS's Save dialog take the keyboard. The other two are the last key of a trial, which the script that types may not
-see arrive as it is stopped. That can happen once in each trial, with every server.
+The other servers took the front during the trial (first taking focus 21 to 74 seconds in) and
+finished all three trials. In return, 21 to 78% of the keys never arrived in the typist's window.
+Which is better depends on whether you are at the Mac.
 
-**2.0.1 fixes the menus.** In a separate test somebody types while an agent opens such a menu again and again. 2.0.0 lost 56 of 111
-keys. 2.0.1 lost 6 of 521 over 24 menus: one as a menu opened, and five at the end, as the script was stopped.
+Of Vixi's 12 lost keys, 10 are from one trial in which the agent had a menu open for a few seconds.
+The other two were the last key of a trial, which may not register before the typing program is
+stopped. That can happen once per trial with every server.
+
+### The menu fix in 2.0.1
+
+Menus in macOS's Save dialog can take the keyboard from the window in front. Version 2.0.1 sends
+those keys back. In a separate test, somebody typed while an agent opened such a menu again and
+again:
+
+| Version | Keys lost |
+| ------- | --------: |
+| 2.0.0   | 56 of 111 |
+| 2.0.1   |  6 of 521 |
+
+The 2.0.1 run had 24 menus. One key was lost as a menu opened, and five at the end as the script was
+stopped. This test covers only the menu problem. Its raw data is not in the repository, and the
+four tasks were not run again.
 
 ## Reading a window
 
-What each server returns as text when an agent asks for a window, counted with the public `o200k_base` tokenizer. Pictures are
-left out, as they cost the same for everyone.
+The text each server returns for the same window, in tokens (`o200k_base`). Pictures are left out.
 
 | Tokens                                      | Vixi Computer Use | cua-driver | cua-driver, full tool list | Peekaboo |
 | ------------------------------------------- | ----------------: | ---------: | -------------------------: | -------: |
@@ -138,13 +126,14 @@ left out, as they cost the same for everyone.
 | A folder of 5 files (Finder)                |               386 |      1,648 |                      2,103 |    3,569 |
 | A picture in a painting app (Krita)         |             1,253 |      2,769 |                      4,268 |    4,693 |
 
-Vixi puts a row of a table on one line and leaves out empty cells, positions and identifiers, since an agent acts on a control by
-its ref. cua-driver writes a line for every cell, the empty ones too. Peekaboo adds the place and the size of everything it lists.
-Whoever needs those finds more in the longer outputs. After steps Vixi returns only what changed in this text.
+Vixi writes a table row on one line and leaves out empty cells, positions and identifiers.
+cua-driver has a line for every cell. Peekaboo adds the position and size of everything, which is
+useful if you need them. After steps, Vixi returns only what changed.
 
-## The tools themselves
+## The tool list
 
-What the list of tools takes in every request to the model, with the server's instructions, by the same tokenizer:
+Every request to the model carries the server's tool list and instructions. Counted with the same
+tokenizer:
 
 |                                   | Tools | Tokens |
 | --------------------------------- | ----: | -----: |
@@ -153,10 +142,94 @@ What the list of tools takes in every request to the model, with the server's in
 | cua-driver 0.83.0, full tool list |    60 | 27,500 |
 | Peekaboo 4.10.0                   |    26 | 14,088 |
 
+## Method
+
+- **Same start.** All servers ran in the same VM image, with the permissions their setup asks for
+  and their own instructions. The prompt was the same and named no tool. The agent had no shell
+  access and no workspace file tools (Gemini was only allowed to read CLI-generated tool schemas and
+  screenshots).
+- **Same rights.** cua-driver and Peekaboo refuse by default what needs the front window. Vixi may
+  take it during a pause, so the others ran with the option that allows it (`--foreground`,
+  `--allow-foreground`). In cua-driver's full tool list the agent asks for it in the call
+  (`delivery_mode`). cua-driver also needed `CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT=1` to take
+  screenshots in a new VM.
+- **Order.** The trials ran in random order, two at a time, on a MacBook Pro (M5 Max), for at most
+  600 seconds each.
+- **The person is a program** ([`user.swift`](../bench/vm/user.swift)). It keeps its own window in
+  front and notes when another one takes its place or the pointer moves by itself.
+- **Tokens** are what the model's API reported: input, cached input and output. Costs use the
+  [list prices](https://aistudio.google.com/docs/pricing) of that day.
+
+Keep in mind:
+
+- **Three trials are few.** One failure or a few seconds can be chance. The ranges in brackets show
+  the spread.
+- **It is one model on one computer with four tasks.** Another model may do better with another
+  server.
+- **We made the tasks and one of the tools.** We also ran these tasks while building Vixi and fixed
+  what went wrong, which nobody did for the others. Your own tasks will tell you more. The
+  [four here](../bench/tasks.mjs) are easy to copy.
+
+## Run it yourself
+
+This takes some preparation, and the agent's API use costs money.
+
+**On the host**
+
+- a Mac with Apple silicon and [tart](https://tart.run)
+- Node.js 22 or newer, Apple's command line tools and Google Chrome (or another Chromium, with its
+  path in `CHROME`)
+- Google's `agy` command line tool, signed in, or `claude` with `--model` set to a Claude model
+  (note: the `claude` parser does not populate `toolSeconds`, and `report.mjs` prices all runs using
+  Gemini list prices)
+
+**In the macOS image**
+
+- SIP turned off, because the install script writes the permissions directly into macOS's database
+- a signed-in desktop user who can use `sudo`
+- tart's guest agent, with Accessibility and Screen Recording allowed. Peekaboo runs with its
+  permissions
+- Node 24 from Homebrew, LibreOffice and Krita
+
+**Steps**
+
+1. Run `node bench/build.mjs <share>`. It puts the scripts and task files in `<share>/bench`.
+2. Add the servers there: the npm packages in `<share>/bench/npm`, and the unpacked cua-driver
+   release in `<share>/bench/cua`. The exact names are at the top of
+   [`install.sh`](../bench/vm/install.sh).
+3. Start the image with `<share>` shared as `share`, and run `install.sh` in it once.
+4. Run the trials **with a new output folder**:
+
+   ```sh
+   npm run bench -- --image <image> --share <share> --out <results>
+   npm run bench -- --image <image> --share <share> --out <results> --typing 3 --tasks dialogs
+   ```
+
+5. Measure reads and tool lists, then make the tables:
+
+   ```sh
+   npm run bench:reads -- --image <image> --share <share>
+   npm run bench:schema -- <running vm>
+   cp bench/results/reads.json bench/results/schema.json <results>/
+   node bench/report.mjs <results>
+   ```
+
+Three things to know first:
+
+- **Without `--out`, nothing runs.** The default folder has the 60 trials from this page in
+  `trials.jsonl`, and a trial whose id is already there is skipped. The ids don't include a version,
+  so this also happens with a newer Vixi.
+- **`bench:reads` and `bench:schema` overwrite the files in `bench/results`.** Restore them with git
+  afterwards.
+- **The names in the tables are fixed text.** If you test other versions, change them in
+  [`systems.mjs`](../bench/systems.mjs).
+
 ## Which one to use
 
-- **cua-driver** also runs on Windows and Linux, attaches to browsers, records what it does and takes scripts. Use it to build
-  something of your own. Vixi stands on it.
-- **Peekaboo** is also a command-line tool with an agent of its own, and reaches the Dock, the menu bar and Spaces.
-- **Vixi Computer Use** is for work in the apps on your Mac while you go on using it: several agents, one cursor for each that you
-  can follow, and a hand-off to you for passwords and payments.
+- **Vixi Computer Use** is for work in the apps on your Mac while you go on using it. Several agents
+  can work at once, each with a cursor you can follow, recognized password fields are blocked, and
+  agents are instructed to hand passwords, 2FA codes and payments back to you.
+- **cua-driver** also runs on Windows and Linux, attaches to browsers, records what it does and
+  takes scripts. Use it to build something of your own. Vixi is built on it.
+- **Peekaboo** is also a command line tool with its own agent, and reaches the Dock, the menu bar
+  and Spaces.

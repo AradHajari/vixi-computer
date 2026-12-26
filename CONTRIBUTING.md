@@ -1,48 +1,81 @@
 # Contributing
 
-Small pull requests with a clear problem statement are the easiest to review.
+Small pull requests that say what problem they solve are the easiest to review.
+
+Found a security problem? Don't open an issue or a pull request. Report it
+[privately on GitHub](https://github.com/AradHajari/vixi-computer/security/advisories/new). See
+[SECURITY.md](SECURITY.md).
 
 ## Setup
 
+You need Node.js 22 or newer (Vitest requires `^22.12.0 || ^24.0.0 || >=26.0.0`, so Node 23 and 25
+aren't supported for running the test suite). On macOS you also need Apple's command line tools:
+`xcode-select --install`.
+
 ```sh
 npm ci
-npm run build:all       # needs the Xcode Command Line Tools on macOS
-node dist/cli.mjs setup # once: the driver and the macOS permissions
+npm run build:all
+node dist/cli.mjs setup   # once: gets the driver and asks for the macOS permissions
 ```
 
-## Before you open a pull request
+You can skip `setup` if you only run the unit tests.
+
+## Checks
+
+### Automated
+
+CI runs these on macOS and Linux, with Node 22 and 24. They don't touch your desktop.
 
 ```sh
 npm run format:check
 npm run typecheck
-npm test
 npm run build:all
-npm run test:e2e        # macOS: real apps, through the built server and the driver
+npm test                  # 388 unit tests
 ```
 
-`test:e2e` works in Calculator and in a small test app on your desktop, while it checks that your front window and pointer stay
-where they are.
+`npm run format` fixes the formatting.
 
-- A bug fix comes with a test that fails without it.
-- Tool descriptions, schemas and server instructions are read by a model on every request. Keep them short, and look at
-  `npm run bench:schema` before and after.
-- Changes to policy, approvals, redaction, the sockets or the driver download are security changes. Read
-  [SECURITY.md](SECURITY.md) and say in the pull request what could go wrong.
-- A change to a message between the parts also changes [docs/PROTOCOL.md](docs/PROTOCOL.md).
-- The overlay follows Vixi for Chrome's
-  [`overlay.ts`](https://github.com/AradHajari/vixi-chrome/blob/main/src/page/overlay.ts). If you change its look or timing in
-  one, change the other.
+### Interactive, on macOS
+
+```sh
+npm run test:e2e          # 12 tests in real apps
+```
+
+CI doesn't run these. They need a build, the macOS permissions from `setup`, and a desktop that
+nobody is using. **Use a spare Mac or a VM if you can.** The tests:
+
+- open a small test app and Calculator, click and type in them, and quit Calculator at the end
+- bring Finder and the test app to the front
+- stop the running Vixi daemon, which ends the work of any agent that uses it
+
+Run them when you change input, focus, the native app or the overlay. If you can't, say so in the
+pull request.
+
+## What a pull request needs
+
+- **Bug fixes** come with a test that fails without the fix.
+- **Tool descriptions, schemas and server instructions** are sent to the model with every request,
+  so keep them short. `npm run bench:schema -- <vm>` counts their tokens in a
+  [benchmark VM](docs/COMPARISON.md#run-it-yourself).
+- **Policy, approvals, redaction, sockets and the driver download** are security changes. Read
+  [SECURITY.md](SECURITY.md) and describe what could go wrong.
+- **Messages between the parts** are documented in [docs/PROTOCOL.md](docs/PROTOCOL.md). Update it
+  in the same pull request.
+- **The overlay** looks and moves like the one in
+  [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome/blob/main/src/page/overlay.ts). If you
+  change one, change the other.
 
 ## Where things are
 
 | Path             | What                                                                    |
 | ---------------- | ----------------------------------------------------------------------- |
-| `src/`           | MCP server, daemon, engine, outlines, policy, approvals, driver client  |
-| `native/overlay` | what is drawn on the agent's windows                                    |
-| `native/app`     | the app that holds the macOS permissions, and its pen                   |
-| `test/`          | unit tests                                                              |
-| `e2e/`           | tests with real macOS apps                                              |
-| `bench/`         | the comparison with other computer-use servers, which runs in macOS VMs |
-| `scripts/`       | builds, and the recorder of the demo videos                             |
+| `src/`           | MCP server, daemon, engine, policy, approvals, driver client            |
+| `native/app`     | The macOS app that holds the permissions: pen, keys, focus, live checks |
+| `native/overlay` | The outline, cursor and buttons on the agent's windows                  |
+| `native/linux`   | The accessibility check for Linux                                       |
+| `test/`          | Unit tests                                                              |
+| `e2e/`           | Tests in real macOS apps                                                |
+| `bench/`         | The comparison with other servers, in macOS VMs                         |
+| `scripts/`       | Builds and the demo recorder                                            |
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it all fits together.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how it fits together.
