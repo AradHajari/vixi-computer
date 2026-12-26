@@ -3,6 +3,7 @@
 // click, the app switcher, another Space or Spotlight. An app also takes the keyboard for a menu that it opens in the back.
 // Without it the menu closes, so what the user types makes a detour then (KeyDetour.swift).
 import AppKit
+import Carbon.HIToolbox
 
 @MainActor final class FrontGuard {
   static let shared = FrontGuard()
@@ -36,7 +37,7 @@ import AppKit
   private static let notifyQueue = DispatchQueue(
     label: "dev.tavix.vixi.frontguard.notify", qos: .userInteractive)
   /// Window titlebar buttons whose click must not activate or pull a background window forward.
-  private static let windowButtons: Set<String> = [
+  private nonisolated static let windowButtons: Set<String> = [
     "AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton",
   ]
 
@@ -69,6 +70,8 @@ import AppKit
   private var chosePid: pid_t?
   /// When the user clicked a launcher (Dock/Finder/WindowManager) or dismissed the Cmd+Tab app switcher.
   private var explicitSwitchAt = Date.distantPast
+  /// Whether a system app/window/space switch key (Cmd+Tab, Cmd+`, Cmd+Space, Ctrl+Arrow/Space) was pressed while modifiers were held.
+  private var sawSwitchKey = false
   /// The most recent mouse-down seen by the event tap, so directClick never mistakes a drag-under popup for a click.
   private var lastTapMouseDown: (at: Date, pid: pid_t?)?
   /// A kept app the user just clicked away from: refuse stale bring_to_front bounces back to it.
@@ -199,9 +202,9 @@ import AppKit
     }
   }
 
-  /// Passive session event tap sees clicks before macOS activates the clicked app; falls back to NSEvent monitor.
+  /// Passive session event tap sees clicks and switch shortcuts before macOS activates the target app; falls back to NSEvent monitor.
   private func startInputWatch() {
-    let mask: [CGEventType] = [.leftMouseDown, .rightMouseDown, .flagsChanged]
+    let mask: [CGEventType] = [.leftMouseDown, .rightMouseDown, .flagsChanged, .keyDown]
     let port = CGEvent.tapCreate(
       tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
       eventsOfInterest: mask.reduce(0) { $0 | 1 << $1.rawValue },
@@ -250,6 +253,7 @@ import AppKit
     userChoice = nil
     chosePid = nil
     explicitSwitchAt = Date.distantPast
+    sawSwitchKey = false
     lastTapMouseDown = nil
     leftApp = nil
     held = []
@@ -393,11 +397,14 @@ import AppKit
     // Fallback if macOS delivered activation on the same turn before the tap callback ran.
     let directClick: (pid: pid_t, window: CGWindowID, layer: Int, bounds: CGRect?)? = {
       guard lifts == 0, keeps(pid), !justLeft else { return nil }
-      // If our event tap already saw this mouse-down and it hit another app, never treat a popup under the pointer as a click.
-      if let tap = lastTapMouseDown, -tap.at.timeIntervalSinceNow < 0.30, tap.pid != pid {
+      let buttonDown = (NSEvent.pressedMouseButtons & 1) != 0
+      // If our event tap already saw this mouse-down and it hit another app (including a long drag-select), ignore it.
+      if let tap = lastTapMouseDown, tap.pid != pid,
+        buttonDown || -tap.at.timeIntervalSinceNow < 0.30
+      {
         return nil
       }
-      let recent = (NSEvent.pressedMouseButtons & 1) != 0
+      let recent = buttonDown
         || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < 0.25
       guard recent, let hit = windowInfo(at: NSEvent.mouseLocation), hit.pid == pid, hit.layer == 0
       else { return nil }
@@ -421,7 +428,7 @@ import AppKit
       choice.previousPid == pid,
       -choice.at.timeIntervalSinceNow < Self.protectTime,
       choice.repairs < 3,
-      SkyLight.owner(of: choice.window) == choice.pid
+      isOnScreen(choice.window, owner: choice.pid)
     {
       choice.repairs += 1
       choice.pendingUntil = now.addingTimeInterval(Self.pendingTime)
@@ -441,15 +448,18 @@ import AppKit
       return
     }
 
-    // The app switcher shows an app as Command comes up, before that key's event gets here.
+    // Only treat held modifiers as a switch when a switch key (Cmd+Tab/Cmd+`/Cmd+Space/Ctrl+Arrow) or the switcher was seen.
     let wasExplicitSwitch =
       -explicitSwitchAt.timeIntervalSinceNow < Self.choiceTime || isSpotlightOpen
-    let hadHeld = !held.isEmpty
+    let hadSwitchHeld = !held.isEmpty && (sawSwitchKey || isAppSwitcherOpen)
     let choseThisApp =
       !justLeft && -choseAt.timeIntervalSinceNow < Self.choiceTime
       && (chosePid == nil || chosePid == pid)
-    let isChosen = hadHeld || choseThisApp || isSpotlightOpen || directClick != nil
-    held = []
+    let isChosen = hadSwitchHeld || choseThisApp || isSpotlightOpen || directClick != nil
+    if isChosen {
+      held = []
+      sawSwitchKey = false
+    }
     guard let users, users != app, !users.isTerminated, !isChosen, lifts == 0,
       kept.contains(where: { $0.app.isSame(as: app) })
     else {
@@ -461,11 +471,11 @@ import AppKit
           userChoice = choice
           notifyChosen(choice)
           scheduleKeyRepair(choice)
-        } else if wasExplicitSwitch || hadHeld || directClick != nil,
+        } else if wasExplicitSwitch || hadSwitchHeld || directClick != nil,
           let top = SkyLight.topWindow(of: pid)
         {
           // Only promote to UserChoice + disarm driver when there is positive evidence of an intentional switch
-          // (direct click, Dock/launcher click, Cmd+Tab switcher, or Spotlight), not a bare Cmd+C/V release.
+          // (direct click, Dock/launcher click, Cmd+Tab / Cmd+` / Cmd+Space, or Spotlight), not a bare Cmd+C/V.
           choiceSeq += 1
           let choice = UserChoice(
             id: choiceSeq, pid: pid, window: top,
@@ -475,6 +485,14 @@ import AppKit
           notifyChosen(choice)
           scheduleKeyRepair(choice)
         }
+      } else if lifts == 0, let prevPid, prevPid != pid, keeps(prevPid) {
+        // The user switched away from a kept app (e.g. via Cmd+Tab to App B): consume the wildcard switch window
+        // and block stale driver bring_to_front bounces back to `prevPid`.
+        choseAt = Date.distantPast
+        chosePid = nil
+        explicitSwitchAt = Date.distantPast
+        leftApp = (pid: prevPid, until: now.addingTimeInterval(Self.protectTime))
+        notifyLeft(prevPid)
       }
       return
     }
@@ -492,6 +510,27 @@ import AppKit
     }
     let sender = pid_t(event.getIntegerValueField(.eventSourceUnixProcessID))
     if sender != 0 && (sender == driver.processIdentifier || sender == getpid()) { return }
+    if type == .keyDown {
+      let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+      // Only notice system app/window/space switch shortcuts; never inspect or record ordinary keys.
+      let isSwitchKey =
+        (event.flags.contains(.maskCommand)
+          && (code == kVK_Tab || code == kVK_ANSI_Grave || code == kVK_Space))
+        || (event.flags.contains(.maskControl)
+          && (code == kVK_LeftArrow || code == kVK_RightArrow || code == kVK_UpArrow
+            || code == kVK_DownArrow || code == kVK_Space))
+      if isSwitchKey {
+        let now = Date()
+        sawSwitchKey = true
+        choseAt = now
+        chosePid = nil
+        explicitSwitchAt = now
+        leftApp = nil
+        if let old = userChoice { notifyLeft(old.pid) }
+        userChoice = nil
+      }
+      return
+    }
     if type == .flagsChanged {
       var flags: NSEvent.ModifierFlags = []
       if event.flags.contains(.maskCommand) { flags.insert(.command) }
@@ -503,7 +542,10 @@ import AppKit
     let point = CGPoint(x: cg.x, y: CGDisplayBounds(CGMainDisplayID()).height - cg.y)
     let plain = type == .leftMouseDown
       && event.flags.intersection([.maskCommand, .maskControl, .maskAlternate]).isEmpty
-    sawClick(isLeft: type == .leftMouseDown, plain: plain, at: point, cgPoint: cg, fromTap: true)
+    let hasCommand = event.flags.contains(.maskCommand)
+    sawClick(
+      isLeft: type == .leftMouseDown, plain: plain, hasCommand: hasCommand,
+      at: point, cgPoint: cg, fromTap: true)
   }
 
   /// Notices when the user asks for another app (fallback when CGEventTap is unavailable).
@@ -513,32 +555,39 @@ import AppKit
     } else {
       let plain = event.type == .leftMouseDown
         && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+      let hasCommand = event.modifierFlags.contains(.command)
       let loc = NSEvent.mouseLocation
       let cg = CGPoint(x: loc.x, y: CGDisplayBounds(CGMainDisplayID()).height - loc.y)
-      sawClick(isLeft: event.type == .leftMouseDown, plain: plain, at: loc, cgPoint: cg, fromTap: false)
+      sawClick(
+        isLeft: event.type == .leftMouseDown, plain: plain, hasCommand: hasCommand,
+        at: loc, cgPoint: cg, fromTap: false)
     }
   }
 
   private func sawModifiers(_ now: NSEvent.ModifierFlags) {
     let released = held.subtracting(now)
     if !released.isEmpty {
-      let at = Date()
-      choseAt = at
-      chosePid = nil
-      leftApp = nil
-      if released.contains(.command), isAppSwitcherOpen {
+      let switcher = released.contains(.command) && isAppSwitcherOpen
+      if sawSwitchKey || switcher {
+        let at = Date()
+        choseAt = at
+        chosePid = nil
         explicitSwitchAt = at
+        leftApp = nil
       }
+      if now.isEmpty { sawSwitchKey = false }
     }
     if !now.isEmpty || !held.isEmpty {
-      if let old = userChoice { notifyLeft(old.pid) }
-      userChoice = nil
+      if sawSwitchKey, let old = userChoice {
+        notifyLeft(old.pid)
+        userChoice = nil
+      }
     }
     held = now
   }
 
   private func sawClick(
-    isLeft: Bool, plain: Bool, at point: CGPoint, cgPoint: CGPoint, fromTap: Bool
+    isLeft: Bool, plain: Bool, hasCommand: Bool, at point: CGPoint, cgPoint: CGPoint, fromTap: Bool
   ) {
     let now = Date()
     let hit = windowInfo(at: point)
@@ -569,7 +618,7 @@ import AppKit
     if let old = userChoice { notifyLeft(old.pid) }
     userChoice = nil
 
-    // Plain click on another normal (non-launcher, non-traffic-light) app window.
+    // Plain or Option-click on another normal (non-launcher, non-traffic-light) app window.
     if let hit, hit.layer == 0, isLeft,
       let targetApp = NSRunningApplication(processIdentifier: hit.pid),
       !Self.launchers.contains(targetApp.bundleIdentifier ?? "")
@@ -589,6 +638,11 @@ import AppKit
       } else {
         // Modified click (e.g. Option/Cmd-click) or traffic-light button: do not lock out a return or switch `users`.
         leftApp = nil
+        if !hasCommand, !inTrafficLights, hit.pid != users?.processIdentifier {
+          clickedAt = now
+          choseAt = now
+          chosePid = hit.pid
+        }
       }
       return
     }
