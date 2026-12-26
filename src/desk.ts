@@ -1,5 +1,5 @@
 // What every tool works with: the driver, the windows and who may use them, and the cursor the user sees in them.
-import type { Dock, Focus } from "./appClient.ts";
+import type { Dock, Focus, WindowProbe } from "./appClient.ts";
 import { setupActions, type ConsentStore } from "./consent.ts";
 import { WindowControl } from "./control.ts";
 import { linuxDisplay } from "./driver/linux.ts";
@@ -102,6 +102,10 @@ export interface DeskOptions {
   readonly overlay?: Overlay;
   readonly pen?: Pen;
   readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
+  readonly windowState?: (
+    window: { pid: number; windowId: number },
+    signal?: AbortSignal,
+  ) => Promise<WindowProbe | undefined>;
   readonly makeKey?: (window: { pid: number; windowId: number; again?: boolean }) => Promise<void>;
   /** The address of the spreadsheet cell at a point of a window, if the app says so. */
   readonly cellAt?: (
@@ -130,6 +134,7 @@ export class Desk {
   readonly overlay: Overlay;
   readonly pen: Pen | undefined;
   readonly focus: NonNullable<DeskOptions["focus"]>;
+  readonly windowState: DeskOptions["windowState"];
   /** The processes that have said what has their keyboard. Some never do. */
   readonly telling = new Set<number>();
   readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
@@ -169,6 +174,7 @@ export class Desk {
       if (focus.password !== undefined) this.telling.add(window.pid);
       return focus;
     };
+    this.windowState = options.windowState;
     this.makeKey = options.makeKey ?? (async () => undefined);
     this.cellAt = options.cellAt ?? (async () => undefined);
     this.guard =
@@ -509,8 +515,15 @@ export class Desk {
       // but never accept a different layer-0 window of the same app.
       if (this.now() >= until) {
         if (front.pid !== pid) return false;
-        const known = front.windowId === undefined ? undefined : this.windows.known(front.windowId);
-        return front.windowId === undefined || (known !== undefined && known.layer > 0);
+        if (front.windowId === undefined) return true;
+        let known = this.windows.known(front.windowId);
+        if (!known) {
+          await this.windows.list().catch(() => undefined);
+          known = this.windows.known(front.windowId);
+          const now = await this.hooks.frontmost();
+          if (now?.pid !== pid || now.windowId !== front.windowId) return false;
+        }
+        return known !== undefined && known.pid === pid && known.layer > 0;
       }
       await pause(20, run.signal);
     }

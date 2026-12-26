@@ -88,6 +88,14 @@ export class WindowMemory {
     return { before, after, pairs };
   }
 
+  /** Whether this exact window (same pid) was last observed with a blank accessibility outline. */
+  isBlankWindow({ windowId, pid }: Place): boolean {
+    const seen = this.windows.get(windowId);
+    return (
+      seen !== undefined && seen.pid === pid && seen.outline !== undefined && isBlank(seen.outline)
+    );
+  }
+
   /** Remembers the picture an agent was given. Returns whether it is another one than the last. */
   recordShot(windowId: number, size: Size, hash: string, bounds: Size | undefined): boolean {
     const seen = this.windows.get(windowId);

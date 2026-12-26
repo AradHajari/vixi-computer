@@ -262,6 +262,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       ? {
           pen: app,
           focus: (window) => app.focus(window),
+          windowState: (window, signal) => app.windowState(window, signal),
           makeKey: (window) => app.makeKey(window),
           cellAt: (window, at) => app.cellAt(window, at),
           holds: app,

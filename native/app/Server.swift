@@ -13,6 +13,7 @@ private struct Request: Decodable {
   let user: Bool?
   let screen: Bool?
   let focus: Window?
+  let windowState: Window?
   let cell: Window?
   let makeKey: Window?
   let bringForward: Window?
@@ -94,6 +95,12 @@ final class Server {
       peer.send([
         "password": focus.password, "here": focus.isHere, "nowhere": focus.isNowhere,
         "cell": focus.isInCell, "fileDialog": focus.isInFileDialog, "frame": focus.frame,
+      ])
+    } else if let window = request.windowState {
+      let state = Focus.windowState(pid: window.pid, window: window.windowId ?? 0)
+      peer.send([
+        "blank": state.blank, "cgTitle": state.cgTitle, "axTitle": state.axTitle,
+        "document": state.document,
       ])
     } else if let window = request.cell, let at = window.at, at.count == 2 {
       let point = CGPoint(x: at[0], y: at[1])

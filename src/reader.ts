@@ -3,10 +3,10 @@ import { setupActions } from "./consent.ts";
 import { fail, refusePrivate, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import { requireSingleWindow, requireWindowTree } from "./driver/linux.ts";
 import type { DriverResult } from "./driver/mcpStdio.ts";
-import { isBlank, write, writeChanges, type Outline } from "./outline.ts";
+import { isBlank, outlineOf, write, writeChanges, type Outline } from "./outline.ts";
 import { wrapScreenText } from "./policy.ts";
 import { orStopped, pause } from "./presence.ts";
-import { privateIn } from "./private.ts";
+import { kindOf, privateIn, privateInTitle } from "./private.ts";
 import { Refused, type Read } from "./protocol.ts";
 import { frameHash } from "./stream.ts";
 import { imageSize, type Recorded } from "./windowMemory.ts";
@@ -57,12 +57,15 @@ const isCutOff = (result: DriverResult) => isUnread(result) && /-25204/.test(why
 
 const whyUnread = ({ data }: DriverResult) => String(data.degraded_reason);
 
+const isUnprovenShot = (result: DriverResult) =>
+  (result.data.screenshot_error as { code?: string } | undefined)?.code ===
+  "surface_identity_unproven";
+
 /** The driver did not get to what is in a window, which is not the same as an app that says nothing about it. */
 export const isUnread = (result: DriverResult) =>
   (result.data.degraded === true &&
     /ax_window_unresolved|identity_unproven/.test(whyUnread(result))) ||
-  (result.data.screenshot_error as { code?: string } | undefined)?.code ===
-    "surface_identity_unproven";
+  isUnprovenShot(result);
 
 export const isGone = ({ text }: DriverResult) =>
   /is not a live window|window_id_not_found/.test(text);
@@ -106,6 +109,44 @@ export class Reader {
     return state;
   }
 
+  /**
+   * Live privacy check before a step. For blank-tree macOS "other" apps (e.g. Blender, Krita, Zed), uses the native helper's
+   * live AX/CG probe and falls back fail-closed to `checkWindow()` whenever the window is non-blank or unreadable.
+   */
+  async checkBeforeStep(
+    window: AppWindow,
+    { signal, fast = false }: { signal?: AbortSignal; fast?: boolean } = {},
+  ): Promise<void> {
+    if (
+      fast &&
+      this.desk.platform === "darwin" &&
+      kindOf(window) === "other" &&
+      this.desk.windowState
+    ) {
+      signal?.throwIfAborted();
+      const probe = await this.desk.windowState(
+        { pid: window.pid, windowId: window.windowId },
+        signal,
+      );
+      signal?.throwIfAborted();
+      // Always act on any private title/document the live probe observed, even when falling back because `blank` is false.
+      if (probe) {
+        refusePrivate(window, privateInTitle(window, probe.cgTitle ?? ""));
+        refusePrivate(window, privateInTitle(window, probe.axTitle ?? ""));
+        refusePrivate(
+          window,
+          privateIn(window, {
+            window_title: probe.axTitle ?? probe.cgTitle ?? "",
+            ...(probe.document ? { document: probe.document } : {}),
+            elements: [],
+          }),
+        );
+        if (probe.blank) return;
+      }
+    }
+    await this.checkWindow(window, signal ? { signal } : {});
+  }
+
   /** Reads a window with Vixi's status on it. */
   async look(run: Run, window: AppWindow, look: Look): Promise<Reading> {
     const { words, pointer } = this.desk;
@@ -118,8 +159,16 @@ export class Reader {
   }
 
   async read(run: Run, window: AppWindow, look: Look): Promise<Reading> {
-    const state = await this.state(run, window, look.screenshot ? this.pictureArgs(look) : {});
     const memory = this.desk.memory(run);
+    // An app whose outline is already known to be blank (e.g. Blender, Krita) needs a picture anyway: ask for it in one call.
+    const optimisticShot = look.screenshot === undefined && memory.isBlankWindow(window);
+    const withShot = look.screenshot === true || optimisticShot;
+    const state = await this.state(
+      run,
+      window,
+      withShot ? this.pictureArgs(look) : {},
+      optimisticShot,
+    );
     const seen = memory.record(window, state);
     const { before, after } = seen;
     if (before && !isBlank(before) && isBlank(after)) {
@@ -127,7 +176,7 @@ export class Reader {
     }
     const wanted = look.screenshot ?? isBlank(after);
     const picture = wanted
-      ? await this.picture(run, window, look, look.screenshot ? state : undefined)
+      ? await this.picture(run, window, look, withShot ? state : undefined)
       : undefined;
     const written = this.written(run, window, look, seen, picture?.isNew === true);
     const same = picture !== undefined && !picture.isNew && look.screenshot !== true;
@@ -215,7 +264,12 @@ export class Reader {
     return undefined;
   }
 
-  private async state(run: Run, window: AppWindow, more: Args): Promise<DriverState> {
+  private async state(
+    run: Run,
+    window: AppWindow,
+    more: Args,
+    allowUnprovenShotIfStructured = false,
+  ): Promise<DriverState> {
     const { drivers, windows } = this.desk;
     const ask = async () => {
       this.checkTarget(window);
@@ -245,7 +299,7 @@ export class Reader {
     } else {
       this.repairs.delete(window.pid);
     }
-    await checkReadable(this.desk, window, state, run.signal);
+    await checkReadable(this.desk, window, state, run.signal, allowUnprovenShotIfStructured);
     return state;
   }
 }
@@ -255,8 +309,16 @@ async function checkReadable(
   window: AppWindow,
   state: DriverResult,
   signal?: AbortSignal,
+  allowUnprovenShotIfStructured = false,
 ): Promise<void> {
-  if (state.isError || isUnread(state) || state.data.status === "refused") {
+  const onlyUnprovenShot =
+    allowUnprovenShotIfStructured &&
+    !state.isError &&
+    state.data.status !== "refused" &&
+    state.data.degraded !== true &&
+    isUnprovenShot(state) &&
+    !isBlank(outlineOf(state.data, window.bounds));
+  if (!onlyUnprovenShot && (state.isError || isUnread(state) || state.data.status === "refused")) {
     if (isGone(state)) throw new WindowGone(window);
     throw new Refused(
       fail("driver_error", `Cannot check window ${window.windowId} for private files.`),

@@ -31,6 +31,14 @@ export interface Focus {
   readonly at?: WindowPoint;
 }
 
+/** Live native check of a macOS window's title, document and whether it exposes no non-chrome AX controls. */
+export interface WindowProbe {
+  readonly blank: boolean;
+  readonly cgTitle?: string;
+  readonly axTitle?: string;
+  readonly document?: string;
+}
+
 /** What the Dock does for an app that has no window to act on. */
 export interface Dock {
   /** As a click on its icon, but behind the user's window: an app without a window opens one or brings one back. */
@@ -54,6 +62,10 @@ type Answer = {
   readonly apps?: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly pid?: number;
   readonly windowId?: number;
+  readonly blank?: boolean;
+  readonly cgTitle?: string;
+  readonly axTitle?: string;
+  readonly document?: string;
   readonly chosen?: { readonly pid?: number; readonly windowId?: number };
   readonly left?: { readonly pid?: number };
   readonly code?: string;
@@ -107,6 +119,31 @@ export class AppClient implements Pen, Holds, Dock {
         },
       };
     }).catch(() => ({}));
+  }
+
+  /** Live check of a window's title, document, and whether it has no non-chrome AX controls. */
+  windowState(
+    window: { pid: number; windowId: number },
+    signal?: AbortSignal,
+  ): Promise<WindowProbe | undefined> {
+    return this.ask(
+      { windowState: window },
+      { ...(signal ? { signal } : {}), silenceMs: ANSWER_MS },
+      (answer) => {
+        if (typeof answer.blank !== "boolean") return { value: undefined };
+        return {
+          value: {
+            blank: answer.blank,
+            ...(typeof answer.cgTitle === "string" ? { cgTitle: answer.cgTitle } : {}),
+            ...(typeof answer.axTitle === "string" ? { axTitle: answer.axTitle } : {}),
+            ...(typeof answer.document === "string" ? { document: answer.document } : {}),
+          },
+        };
+      },
+    ).catch((error: unknown) => {
+      if (signal?.aborted) throw error;
+      return undefined;
+    });
   }
 
   /** The address of the spreadsheet cell at a point of a window, if its app says so. */

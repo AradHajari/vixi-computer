@@ -3,6 +3,13 @@
 // the typing goes.
 import AppKit
 
+struct WindowProbe {
+  let blank: Bool
+  let cgTitle: String?
+  let axTitle: String?
+  let document: String?
+}
+
 struct Focus {
   /// Whether it is a password field, in whichever window of the app. Nil when the app does not say which control it is, or when
   /// the keyboard is in another window and not in a password field.
@@ -29,17 +36,34 @@ struct Focus {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     var value: CFTypeRef?
-    isNowhere = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value) == .noValue
+    isNowhere =
+      AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
+      == .noValue
     guard let focused = AXUIElement.from(value) else { return }
-    let role: String = focused.value(kAXRoleAttribute) ?? kAXUnknownRole
-    let isSecret =
-      focused.value(kAXSubroleAttribute) == kAXSecureTextFieldSubrole
-      || role.hasPrefix("AXText") && focused.isNamedAsSecret
+    let attrs = focused.batchAttributes([
+      kAXRoleAttribute, kAXSubroleAttribute, kAXWindowAttribute,
+    ])
+    // Preserve fail-closed password status (`nil`) if role or subrole cannot be verified due to an AX error,
+    // and never discard a positive secure-subrole or secret-name match when the other attribute failed.
+    let roleOpt: String?? =
+      attrs?[kAXRoleAttribute]?.optionalString ?? focused.checkedString(kAXRoleAttribute)
+    let subroleOpt: String?? =
+      attrs?[kAXSubroleAttribute]?.optionalString ?? focused.checkedString(kAXSubroleAttribute)
+    if case .some(kAXSecureTextFieldSubrole) = subroleOpt { password = true }
+    if case .some(let roleName?) = roleOpt, roleName.hasPrefix("AXText"), focused.isNamedAsSecret {
+      password = true
+    }
+    guard let roleVal = roleOpt, subroleOpt != nil else { return }
+    let role = roleVal ?? kAXUnknownRole
+    let isSecret = password == true
     // Wherever it is: no password field of the app gets any text.
     if isSecret { password = true }
     isInFileDialog = focused.fileDialog != nil
-    guard let home = focused.element(kAXWindowAttribute), home.windowNumber == window,
-      !Self.vague.contains(role)
+    let home: AXUIElement? =
+      attrs != nil
+      ? attrs?[kAXWindowAttribute]?.optionalElement
+      : focused.element(kAXWindowAttribute)
+    guard let home, home.windowNumber == window, !Self.vague.contains(role)
     else { return }
     isHere = true
     password = isSecret
@@ -47,6 +71,111 @@ struct Focus {
     if let box = focused.insertionPoint ?? focused.frame, let origin = home.frame?.origin {
       frame = [box.minX - origin.x, box.minY - origin.y, box.width, box.height]
     }
+  }
+
+  /// A live check of a window's title, document and whether it exposes no non-chrome AX controls.
+  /// Any AX ambiguity fails closed (`blank: false`) so the daemon falls back to a full driver read.
+  static func windowState(pid: pid_t, window: CGWindowID) -> WindowProbe {
+    let notBlank = WindowProbe(blank: false, cgTitle: nil, axTitle: nil, document: nil)
+    guard
+      let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]])?
+        .first,
+      info[kCGWindowOwnerPID as String] as? pid_t == pid
+    else {
+      return notBlank
+    }
+    let cgTitle = info[kCGWindowName as String] as? String
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    var rawWindows: CFTypeRef?
+    guard
+      AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+      let rawList = rawWindows,
+      let windows = AXUIElement.elements(from: rawList),
+      let win = windows.first(where: {
+        AXUIElementSetMessagingTimeout($0, 0.25)
+        return $0.windowNumber == window
+      })
+    else {
+      return WindowProbe(blank: false, cgTitle: cgTitle, axTitle: nil, document: nil)
+    }
+    AXUIElementSetMessagingTimeout(win, 0.25)
+    let chromeAttrs = [
+      kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute,
+      "AXFullScreenButton", kAXToolbarButtonAttribute,
+    ]
+    guard
+      let winAttrs = win.batchAttributes(
+        [kAXTitleAttribute, kAXDocumentAttribute, kAXChildrenAttribute] + chromeAttrs)
+    else {
+      return WindowProbe(blank: false, cgTitle: cgTitle, axTitle: nil, document: nil)
+    }
+    let axTitleOpt = winAttrs[kAXTitleAttribute]?.optionalString
+    let documentOpt = winAttrs[kAXDocumentAttribute]?.optionalString
+    let axTitle = axTitleOpt ?? nil
+    let document = documentOpt ?? nil
+    let structured = WindowProbe(
+      blank: false, cgTitle: cgTitle, axTitle: axTitle, document: document)
+    guard
+      axTitleOpt != nil,
+      documentOpt != nil,
+      let children = winAttrs[kAXChildrenAttribute]?.optionalChildren,
+      children.count <= 16
+    else {
+      return structured
+    }
+    let chromeElements: [AXUIElement] = chromeAttrs.compactMap { winAttrs[$0]?.optionalElement }
+    let chromeButtons: Set<String> = [
+      kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXFullScreenButtonSubrole,
+      kAXZoomButtonSubrole, kAXToolbarButtonSubrole,
+    ]
+    let knownTitles = Set([axTitle, cgTitle].compactMap { $0 }.filter { !$0.isEmpty })
+    let childAttrNames = [
+      kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute, kAXTitleAttribute,
+      kAXValueAttribute, kAXDescriptionAttribute, kAXDocumentAttribute,
+    ]
+    for child in children {
+      // Skip known title-bar chrome buttons already identified on the window without extra child IPCs.
+      if chromeElements.contains(where: { CFEqual($0, child) }) { continue }
+      AXUIElementSetMessagingTimeout(child, 0.25)
+      guard let attrs = child.batchAttributes(childAttrNames),
+        let role = attrs[kAXRoleAttribute]?.optionalString ?? nil
+      else { return structured }
+      if role == kAXButtonRole {
+        guard let sub = attrs[kAXSubroleAttribute]?.optionalString ?? nil,
+          chromeButtons.contains(sub)
+        else { return structured }
+        // Traffic-light chrome buttons (e.g. AXFullScreenButton) may return an AX error or a macOS tile-menu placeholder child.
+        continue
+      }
+      guard let grand = attrs[kAXChildrenAttribute]?.optionalChildren, grand.isEmpty else {
+        return structured
+      }
+      if role == kAXStaticTextRole {
+        guard let valOpt = attrs[kAXValueAttribute]?.optionalString,
+          let lblOpt = attrs[kAXTitleAttribute]?.optionalString,
+          let descOpt = attrs[kAXDescriptionAttribute]?.optionalString
+        else { return structured }
+        let val = valOpt ?? ""
+        let lbl = lblOpt ?? ""
+        let desc = descOpt ?? ""
+        guard val.isEmpty || knownTitles.contains(val),
+          lbl.isEmpty || knownTitles.contains(lbl),
+          desc.isEmpty || knownTitles.contains(desc)
+        else { return structured }
+      } else if role == kAXGroupRole || role == kAXUnknownRole {
+        for attr in [
+          kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXDocumentAttribute,
+        ] {
+          guard let valOpt = attrs[attr]?.optionalString, (valOpt ?? "").isEmpty else {
+            return structured
+          }
+        }
+      } else {
+        return structured
+      }
+    }
+    return WindowProbe(blank: true, cgTitle: cgTitle, axTitle: axTitle, document: document)
   }
 
   /// The address of the spreadsheet cell at a point of a window, also of an empty one, if the app says so.
@@ -95,6 +224,84 @@ extension AXUIElement {
       program.hasPrefix("/System/Library/")
       && program.hasSuffix("/com.apple.appkit.xpc.openAndSavePanelService")
     return isOne ? owner : nil
+  }
+
+  enum BatchAttr {
+    case value(Any)
+    case absent
+    case error
+
+    /// Returns `.some(nil)` when absent, `.some(str)` when a String, and `nil` on AX error or non-String value.
+    var optionalString: String?? {
+      switch self {
+      case .absent: return .some(nil)
+      case .value(let raw):
+        guard let str = raw as? String else { return nil }
+        return .some(str)
+      case .error: return nil
+      }
+    }
+
+    /// Returns `[]` when absent, `[AXUIElement]` when every member is a real AXUIElement, and `nil` otherwise.
+    var optionalChildren: [AXUIElement]? {
+      switch self {
+      case .absent: return []
+      case .value(let raw): return AXUIElement.elements(from: raw)
+      case .error: return nil
+      }
+    }
+
+    var optionalElement: AXUIElement? {
+      guard case .value(let raw) = self else { return nil }
+      let cf = raw as AnyObject
+      guard CFGetTypeID(cf) == AXUIElementGetTypeID() else { return nil }
+      return (cf as! AXUIElement)
+    }
+  }
+
+  /// Validates every element of an AX array via `CFGetTypeID` (Swift's `as? [AXUIElement]` accepts any `AnyObject`).
+  static func elements(from raw: Any) -> [AXUIElement]? {
+    guard let list = raw as? [Any] else { return nil }
+    var out: [AXUIElement] = []
+    out.reserveCapacity(list.count)
+    for item in list {
+      let cf = item as AnyObject
+      guard CFGetTypeID(cf) == AXUIElementGetTypeID() else { return nil }
+      out.append(cf as! AXUIElement)
+    }
+    return out
+  }
+
+  /// Returns `.some(nil)` when absent, `.some(str)` when a String, and `nil` on AX error or non-String value.
+  func checkedString(_ attribute: String) -> String?? {
+    var raw: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(self, attribute as CFString, &raw)
+    if err == .noValue || err == .attributeUnsupported { return .some(nil) }
+    guard err == .success else { return nil }
+    guard let raw else { return .some(nil) }
+    guard let str = raw as? String else { return nil }
+    return .some(str)
+  }
+
+  func batchAttributes(_ names: [String]) -> [String: BatchAttr]? {
+    var raw: CFArray?
+    let err = AXUIElementCopyMultipleAttributeValues(self, names as CFArray, [], &raw)
+    guard err == .success, let list = raw as? [Any], list.count == names.count else { return nil }
+    var out: [String: BatchAttr] = [:]
+    for (name, item) in zip(names, list) {
+      let cf = item as AnyObject
+      if CFGetTypeID(cf) == AXValueGetTypeID() {
+        let axVal = cf as! AXValue
+        if AXValueGetType(axVal) == .axError {
+          var code: AXError = .success
+          AXValueGetValue(axVal, .axError, &code)
+          out[name] = (code == .noValue || code == .attributeUnsupported) ? .absent : .error
+          continue
+        }
+      }
+      out[name] = .value(item)
+    }
+    return out
   }
 
   func value<T>(_ attribute: String) -> T? {

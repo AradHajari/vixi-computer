@@ -18,7 +18,7 @@ import { redactSecrets } from "../src/redact.ts";
 import { StreamHub } from "../src/stream.ts";
 import { keysOf, validateToolArgs } from "../src/tools.ts";
 import { imageSize } from "../src/windowMemory.ts";
-import { answer, screen, tempDir, world } from "./helpers.ts";
+import { answer, png, screen, tempDir, world } from "./helpers.ts";
 
 const click = (args: Record<string, unknown>) => ({ tool: "click", ...args });
 
@@ -705,5 +705,466 @@ describe("Option A hardening regressions", () => {
     });
     expect(act.status).toBe("blocked");
     expect(of("run_steps")).toEqual([]);
+  });
+
+  it("uses live native window probes for blank windows, blocks mid-batch private title/tree changes, skips wait checks, and reads blank windows in one call", async () => {
+    let title = "Blender";
+    let probeTitle = "Blender";
+    let probeDocument: string | undefined;
+    let probeBlank = true;
+    let probeCalls = 0;
+    let elements: Array<Record<string, unknown>> = [];
+    let screenshotError: { code: string } | undefined;
+    let frame = 0;
+    const { call, of } = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        windowState: async () => {
+          probeCalls++;
+          return {
+            blank: probeBlank,
+            cgTitle: probeTitle,
+            axTitle: probeTitle,
+            ...(probeDocument ? { document: probeDocument } : {}),
+          };
+        },
+      },
+      tools: {
+        list_apps: () =>
+          answer({
+            apps: [{ pid: 500, name: "Blender", bundle_id: "org.blenderfoundation.blender" }],
+          }),
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 51,
+                pid: 500,
+                app_name: "Blender",
+                title,
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 1200, height: 800 },
+              },
+            ],
+          }),
+        get_window_state: (args) =>
+          answer(
+            {
+              snapshot_id: "s1",
+              window_title: title,
+              elements,
+              ...(args.include_screenshot && screenshotError
+                ? { screenshot_error: screenshotError }
+                : {}),
+            },
+            "",
+            args.include_screenshot && !screenshotError
+              ? { image: { mime: "image/png", data: png(1200, 800, ++frame) } }
+              : {},
+          ),
+      },
+    });
+    const checks = () => of("get_window_state").filter((a) => a.session === "vixi");
+    const reads = () => of("get_window_state").filter((a) => a.session !== "vixi");
+
+    // First observe discovers the window is blank (2 calls: tree, then picture).
+    expect((await call("computer_observe", { app: "Blender" })).status).toBe("ok");
+    const readsAfterFirst = reads().length;
+
+    // Second observe knows the window is blank and fetches tree + screenshot in a SINGLE call.
+    expect((await call("computer_observe", { app: "Blender" })).status).toBe("ok");
+    expect(reads().length - readsAfterFirst).toBe(1);
+    expect(reads().at(-1)?.include_screenshot).toBe(true);
+
+    // Multi-step batch with waits and input uses the live native probe (not cua-driver checkWindow),
+    // skips waits completely, and does 1 single post-act read (with screenshot).
+    const checksBeforeAct = checks().length;
+    const readsBeforeAct = reads().length;
+    probeCalls = 0;
+    const actRes = await call("computer_act", {
+      window_id: 51,
+      steps: [
+        { tool: "click", x: 100, y: 100 },
+        { tool: "wait", ms: 1 },
+        { tool: "press", key: "g" },
+        { tool: "wait", ms: 1 },
+      ],
+    });
+    expect(actRes, JSON.stringify(actRes)).toMatchObject({ status: "ok" });
+    expect(probeCalls).toBe(2); // only click + press, NOT the 2 wait steps
+    expect(checks().length - checksBeforeAct).toBe(0);
+    expect(reads().length - readsBeforeAct).toBe(1);
+
+    // Blank-tree editor (e.g. Zed) retitling mid-batch to `.env` WITH explicit window_id is blocked
+    // immediately after the click before cmd+a / cmd+c can run!
+    let zedProbeCalls = 0;
+    const zedWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        windowState: async () => {
+          zedProbeCalls++;
+          // First probe (before step 0 click): app.ts; second probe (before step 1 cmd+a): click opened .env!
+          const liveTitle = zedProbeCalls >= 2 ? "project — .env" : "project — app.ts";
+          return { blank: true, cgTitle: liveTitle, axTitle: liveTitle };
+        },
+      },
+      tools: {
+        list_apps: () => answer({ apps: [{ pid: 600, name: "Zed", bundle_id: "dev.zed.Zed" }] }),
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 61,
+                pid: 600,
+                app_name: "Zed",
+                title: "project — app.ts", // intentionally stale in list_windows
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 1200, height: 800 },
+              },
+            ],
+          }),
+        get_window_state: (args) =>
+          answer(
+            { snapshot_id: "s1", window_title: "project — app.ts", elements: [] },
+            "",
+            args.include_screenshot
+              ? { image: { mime: "image/png", data: png(1200, 800, 1) } }
+              : {},
+          ),
+      },
+      press: async () => {
+        throw new Error("must not send keys after window retitled to .env");
+      },
+    });
+    expect((await zedWorld.call("computer_observe", { app: "Zed" })).status).toBe("ok");
+    const zedBlocked = await zedWorld.call("computer_act", {
+      window_id: 61,
+      steps: [
+        { tool: "click", x: 100, y: 100 },
+        { tool: "press", key: "cmd+a" },
+        { tool: "press", key: "cmd+c" },
+        { tool: "press", key: "cmd+w" },
+      ],
+    });
+    expect(zedBlocked.status).toBe("blocked");
+    expect(zedWorld.byHand).toHaveLength(1); // only step 0 click ran; cmd+a/c/w were all blocked
+
+    // If a blank window gains AX controls mid-batch (probe.blank = false), fall back fail-closed to cua-driver checkWindow.
+    probeBlank = false;
+    elements = [{ element_index: 1, role: "AXRadioButton", label: ".env", value: "1" }];
+    const checksBeforeFallback = checks().length;
+    const fallbackBlocked = await call("computer_act", {
+      window_id: 51,
+      steps: [{ tool: "click", x: 100, y: 100 }],
+    });
+    expect(fallbackBlocked.status).toBe("blocked");
+    expect(checks().length - checksBeforeFallback).toBe(1);
+
+    // Optimistic screenshot on a previously-blank window that now has a structured tree does not fail on surface_identity_unproven.
+    probeBlank = false;
+    elements = [{ element_index: 1, role: "AXButton", label: "Render" }];
+    screenshotError = { code: "surface_identity_unproven" };
+    const structuredObs = await call("computer_observe", { app: "Blender" });
+    expect(structuredObs.status).toBe("ok");
+    if (structuredObs.status === "ok") {
+      expect((structuredObs.result as { screenshots?: unknown }).screenshots).toBeUndefined();
+    }
+    // Explicit screenshot: true still fails closed on surface_identity_unproven.
+    const explicitShot = await call("computer_observe", { app: "Blender", screenshot: true });
+    expect(explicitShot.status).toBe("error");
+    screenshotError = undefined;
+
+    // Structured windows still check every non-wait step via cua-driver and skip wait steps.
+    const checksBeforeStructured = checks().length;
+    expect(
+      (
+        await call("computer_act", {
+          window_id: 51,
+          steps: [
+            { tool: "wait", ms: 1 },
+            { tool: "click", name: "Render" },
+            { tool: "wait", ms: 1 },
+          ],
+        })
+      ).status,
+    ).toBe("ok");
+    expect(checks().length - checksBeforeStructured).toBe(1);
+
+    // A password field appearing after checkWindow (during cursor glide / before typesPassword) still triggers handoff.
+    let checksSeen = 0;
+    const pwWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        focus: async () => ({}),
+      },
+      tools: {
+        get_window_state: (args) => {
+          if (args.session === "vixi") checksSeen++;
+          // First vixi check (checkWindow) sees no password; second vixi check (typesPassword right before typing) sees one!
+          const els =
+            checksSeen >= 2
+              ? [
+                  {
+                    element_index: 1,
+                    role: "AXTextField",
+                    subrole: "AXSecureTextField",
+                    label: "Password",
+                    frame: null,
+                  },
+                ]
+              : [{ element_index: 1, role: "AXButton", label: "Continue" }];
+          return answer({ snapshot_id: "s1", elements: els });
+        },
+      },
+    });
+    const pwRes = await pwWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "type", text: "hunter2" }],
+    });
+    expect(pwRes.status).toBe("handoff");
+    expect(pwWorld.of("run_steps")).toEqual([]);
+  });
+
+  it("avoids redundant focus RPCs on blank windows, rechecks privacy on rewrites, and revalidates foreground on raise", async () => {
+    let focusCalls = 0;
+    const blankWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        focus: async () => {
+          focusCalls++;
+          return {};
+        },
+        windowState: async () => ({ blank: true, cgTitle: "Blender", axTitle: "Blender" }),
+      },
+      tools: {
+        list_apps: () =>
+          answer({
+            apps: [{ pid: 500, name: "Blender", bundle_id: "org.blenderfoundation.blender" }],
+          }),
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 51,
+                pid: 500,
+                app_name: "Blender",
+                title: "Blender",
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 1200, height: 800 },
+              },
+            ],
+          }),
+        get_window_state: (args) =>
+          answer(
+            { snapshot_id: "s1", window_title: "Blender", elements: [] },
+            "",
+            args.include_screenshot
+              ? { image: { mime: "image/png", data: png(1200, 800, 1) } }
+              : {},
+          ),
+      },
+    });
+    expect((await blankWorld.call("computer_observe", { app: "Blender" })).status).toBe("ok");
+    focusCalls = 0;
+    // Non-text press steps on a blank window skip decorative focus() in message() completely (0 calls).
+    expect(
+      (
+        await blankWorld.call("computer_act", {
+          window_id: 51,
+          steps: [
+            { tool: "press", key: "return" },
+            { tool: "press", key: "escape" },
+          ],
+        })
+      ).status,
+    ).toBe("ok");
+    expect(focusCalls).toBe(0);
+    // Character press steps only call focus() inside typesPassword() (1 per key, not 2).
+    expect(
+      (
+        await blankWorld.call("computer_act", {
+          window_id: 51,
+          steps: [
+            { tool: "press", key: "g" },
+            { tool: "press", key: "x" },
+          ],
+        })
+      ).status,
+    ).toBe("ok");
+    expect(focusCalls).toBe(2);
+
+    // A non-blank probe reporting a private cgTitle still blocks immediately even if the driver returns a benign title.
+    let probeReturnsUndefined = false;
+    const probeTitleWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        windowState: async () =>
+          probeReturnsUndefined ? undefined : { blank: false, cgTitle: ".env" },
+      },
+      tools: {
+        list_apps: () =>
+          answer({
+            apps: [{ pid: 500, name: "Blender", bundle_id: "org.blenderfoundation.blender" }],
+          }),
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 51,
+                pid: 500,
+                app_name: "Blender",
+                title: "Blender",
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 1200, height: 800 },
+              },
+            ],
+          }),
+        get_window_state: (args) =>
+          answer(
+            {
+              snapshot_id: "s1",
+              window_title: probeReturnsUndefined ? ".env" : "Blender",
+              elements: [],
+            },
+            "",
+            args.include_screenshot
+              ? { image: { mime: "image/png", data: png(1200, 800, 3) } }
+              : {},
+          ),
+      },
+    });
+    expect((await probeTitleWorld.call("computer_observe", { app: "Blender" })).status).toBe("ok");
+    const nonBlankBlocked = await probeTitleWorld.call("computer_act", {
+      window_id: 51,
+      steps: [{ tool: "click", x: 100, y: 100 }],
+    });
+    expect(nonBlankBlocked.status).toBe("blocked");
+    expect(probeTitleWorld.byHand).toEqual([]);
+    expect(probeTitleWorld.of("run_steps")).toEqual([]);
+
+    // When windowState returns undefined (e.g. older helper or timeout), checkBeforeStep falls back to cua-driver and blocks.
+    probeReturnsUndefined = true;
+    const undefBlocked = await probeTitleWorld.call("computer_act", {
+      window_id: 51,
+      steps: [{ tool: "click", x: 100, y: 100 }],
+    });
+    expect(undefBlocked.status).toBe("blocked");
+    expect(probeTitleWorld.byHand).toEqual([]);
+    expect(probeTitleWorld.of("run_steps")).toEqual([]);
+
+    // Document switching to `.env` during pixel-to-cell lookup is rechecked and blocks with 0 run_steps dispatched.
+    const box = { element_index: 9, role: "AXComboBox", label: "Name Box", value: "A1" };
+    let sheetDoc = "budget.ods";
+    const sheetWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        focus: async () => ({ password: false, here: true, cell: true, at: { x: 75, y: 70 } }),
+        cellAt: async () => {
+          sheetDoc = ".env";
+          return "B4";
+        },
+      },
+      tools: {
+        get_window_state: () =>
+          answer({ snapshot_id: "s1", window_title: sheetDoc, elements: [box] }, "", {
+            image: { mime: "image/png", data: png(1200, 800, 2) },
+          }),
+      },
+    });
+    expect(
+      (await sheetWorld.call("computer_observe", { app: "Notes", screenshot: true })).status,
+    ).toBe("ok");
+    const cellBlocked = await sheetWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "click", x: 150, y: 140 }],
+    });
+    expect(cellBlocked.status).toBe("blocked");
+    expect(sheetWorld.of("run_steps")).toEqual([]);
+
+    // Desk.raise() refreshes windows for a newly-opened layer>0 sheet, and rejects if frontmost switched during refresh.
+    const runRaiseCase = async (switchAwayDuringRefresh: boolean) => {
+      let frontApp = { pid: 200, windowId: 21 };
+      let sheetVisible = false;
+      let refreshCount = 0;
+      const w = world({
+        engine: {
+          foreground: {
+            frontmost: async () => frontApp,
+            idleMs: async () => 5000,
+          },
+        },
+        tools: {
+          list_windows: () => {
+            if (sheetVisible) {
+              refreshCount++;
+              if (switchAwayDuringRefresh) frontApp = { pid: 200, windowId: 21 };
+            }
+            return answer({
+              windows: [
+                {
+                  window_id: 11,
+                  pid: 100,
+                  app_name: "Notes",
+                  title: "Notes",
+                  layer: 0,
+                  is_on_screen: true,
+                  bounds: { x: 0, y: 0, width: 600, height: 400 },
+                },
+                ...(sheetVisible
+                  ? [
+                      {
+                        window_id: 12,
+                        pid: 100,
+                        app_name: "Notes",
+                        title: "Sheet",
+                        layer: 3,
+                        is_on_screen: true,
+                        bounds: { x: 10, y: 10, width: 300, height: 200 },
+                      },
+                    ]
+                  : []),
+              ],
+            });
+          },
+          bring_to_front: () => {
+            sheetVisible = true;
+            frontApp = { pid: 100, windowId: 12 };
+            return answer({ ok: true });
+          },
+          run_steps: (args) =>
+            args.foreground_fallback
+              ? answer({ steps: [{ ok: true }] })
+              : answer({
+                  steps: [{ ok: false, code: "background_unavailable", message: "needs front" }],
+                }),
+        },
+      });
+      await w.call("computer_observe", { app: "Notes" });
+      const res = await w.call("computer_act", {
+        app: "Notes",
+        steps: [{ tool: "click", name: "Save" }],
+      });
+      return { res, w, refreshCount };
+    };
+
+    const switched = await runRaiseCase(true);
+    expect(switched.w.of("bring_to_front").filter((a) => a.window_id === 11)).toHaveLength(1);
+    expect(switched.refreshCount).toBeGreaterThanOrEqual(1);
+    expect(switched.w.of("run_steps").filter((a) => a.foreground_fallback)).toHaveLength(0);
+    expect(switched.res).toMatchObject({ status: "error" });
+    expect("message" in switched.res ? switched.res.message : "").toContain(
+      "did not come to the front",
+    );
+
+    const stayed = await runRaiseCase(false);
+    expect(stayed.w.of("bring_to_front").filter((a) => a.window_id === 11)).toHaveLength(1);
+    expect(stayed.refreshCount).toBeGreaterThanOrEqual(1);
+    // raise() accepted the refreshed layer>0 sheet, and strict checkKeyboard() still refused sending foreground input to window 11.
+    expect(stayed.w.of("run_steps").filter((a) => a.foreground_fallback)).toHaveLength(0);
+    expect(stayed.res).toMatchObject({ status: "error", code: "user_active" });
   });
 });

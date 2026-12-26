@@ -455,9 +455,17 @@ export class StepRunner {
       else if (moves) await trail.update();
       const target = enter(trail.top(step));
       // A preceding step may have opened a private tab or changed a file-manager preview.
-      if (target && (this.desk.platform === "linux" || kindOf(target) !== "letters")) {
+      // Wait steps send no input (and text/gone waits check via `reader.refresh`).
+      if (
+        target &&
+        step.tool !== "wait" &&
+        (this.desk.platform === "linux" || kindOf(target) !== "letters")
+      ) {
         try {
-          await this.reader.checkWindow(target, { signal: run.signal });
+          await this.reader.checkBeforeStep(target, {
+            signal: run.signal,
+            fast: this.desk.memory(run).isBlankWindow(target),
+          });
         } catch (error) {
           if (
             error instanceof WindowGone &&
@@ -1057,8 +1065,10 @@ export class StepRunner {
       const isDriverClick = (at: WindowPoint) =>
         isSheet || (!isMany && (holdsShift(args) || (!must && isPressedAt(outline, at))));
       if (at && isDriverClick(at)) return undefined;
-      const isForDriver = async () =>
-        !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
+      const isForDriver = async () => {
+        const focus = await desk.focus(window);
+        return desk.telling.has(window.pid) && !focus.fileDialog;
+      };
       if (tool === "type" && !must && (await isForDriver())) return undefined;
     }
     const count = tool === "double_click" ? 2 : ((args.count ?? 1) as Click["count"]);
@@ -1165,7 +1175,8 @@ export class StepRunner {
     const [node] = memory.find(windowId, args);
     const { at: named, to, last } = memory.target(windowId, tool, args, bounds);
     const area = tool === "type" && node?.role === "textarea" ? node.frame : undefined;
-    const asks = (tool === "type" || tool === "press") && (!named || area);
+    const asks =
+      (tool === "type" || tool === "press") && !memory.isBlankWindow(window) && (!named || area);
     const focus = asks ? (await this.desk.focus({ pid, windowId })).at : undefined;
     const at = named && !(area && focus && contains(area, focus)) ? named : (focus ?? last);
     return {
