@@ -1,7 +1,7 @@
 {
   "name": "vixi-computer",
   "version": "2.0.6",
-  "description": "Background, per-window computer use for coding agents over MCP, without stealing your mouse or keyboard focus.",
+  "description": "Local MCP server that lets coding agents read, click, type and draw in Mac apps while you work in another window.",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "homepage": "https://tavix.dev/computer",
