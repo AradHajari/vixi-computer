@@ -36,6 +36,7 @@ export interface Focus {
 export interface WindowProbe {
   readonly blank: boolean;
   readonly complete?: boolean;
+  readonly documentKnown?: boolean;
   readonly cgTitle?: string;
   readonly axTitle?: string;
   readonly document?: string;
@@ -67,6 +68,7 @@ type Answer = {
   readonly windowId?: number;
   readonly blank?: boolean;
   readonly complete?: boolean;
+  readonly documentKnown?: boolean;
   readonly clear?: boolean;
   readonly cgTitle?: string;
   readonly axTitle?: string;
@@ -165,6 +167,7 @@ export class AppClient implements Pen, Holds, Dock {
           value: {
             blank: answer.blank,
             ...(typeof answer.complete === "boolean" ? { complete: answer.complete } : {}),
+            documentKnown: answer.documentKnown === true,
             ...(typeof answer.cgTitle === "string" ? { cgTitle: answer.cgTitle } : {}),
             ...(typeof answer.axTitle === "string" ? { axTitle: answer.axTitle } : {}),
             ...(typeof answer.document === "string" ? { document: answer.document } : {}),
@@ -178,18 +181,25 @@ export class AppClient implements Pen, Holds, Dock {
     });
   }
 
-  /** Whether a window-local point is free of higher-layer or same-app covering windows (ignoring only Vixi's overlay). */
+  /** Whether a window-local point is free of covering windows (ignoring only Vixi's overlay). */
   coverAt(
-    window: { pid: number; windowId: number; at: WindowPoint; ignorePid?: number },
+    window: {
+      pid: number;
+      windowId: number;
+      at: WindowPoint;
+      ignorePid?: number;
+      anyAbove?: boolean;
+    },
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const { pid, windowId, at, ignorePid } = window;
+    const { pid, windowId, at, ignorePid, anyAbove } = window;
     const request = {
       coverAt: {
         pid,
         windowId,
         at: [at.x, at.y],
         ...(ignorePid === undefined ? {} : { ignorePid }),
+        ...(anyAbove ? { anyAbove: true } : {}),
       },
     };
     return this.ask(request, { ...(signal ? { signal } : {}), silenceMs: ANSWER_MS }, (answer) => ({
@@ -321,9 +331,13 @@ export class AppClient implements Pen, Holds, Dock {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        socket.destroy();
-        if (strict) reject(new UserActiveError(message));
-        else resolve(hold);
+        if (strict) {
+          socket.destroy();
+          reject(new UserActiveError(message));
+        } else {
+          // Leave non-strict keepBack sockets open on slow acks so FrontGuard stays active.
+          resolve(hold);
+        }
       };
       // Keep the socket flowing so unread response chunks can never stall socket "close".
       socket.on("data", (chunk: string) => {

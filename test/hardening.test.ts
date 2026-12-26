@@ -723,6 +723,7 @@ describe("Option A hardening regressions", () => {
           probeCalls++;
           return {
             blank: probeBlank,
+            documentKnown: true,
             cgTitle: probeTitle,
             axTitle: probeTitle,
             ...(probeDocument ? { document: probeDocument } : {}),
@@ -808,7 +809,7 @@ describe("Option A hardening regressions", () => {
           if (zedActing) zedProbeCalls++;
           // First act probe (before step 0 click): app.ts; second act probe (before step 1 cmd+a): click opened .env!
           const liveTitle = zedProbeCalls >= 2 ? "project — .env" : "project — app.ts";
-          return { blank: true, cgTitle: liveTitle, axTitle: liveTitle };
+          return { blank: true, documentKnown: true, cgTitle: liveTitle, axTitle: liveTitle };
         },
       },
       tools: {
@@ -939,7 +940,12 @@ describe("Option A hardening regressions", () => {
           focusCalls++;
           return {};
         },
-        windowState: async () => ({ blank: true, cgTitle: "Blender", axTitle: "Blender" }),
+        windowState: async () => ({
+          blank: true,
+          documentKnown: true,
+          cgTitle: "Blender",
+          axTitle: "Blender",
+        }),
       },
       tools: {
         list_apps: () =>
@@ -1006,7 +1012,9 @@ describe("Option A hardening regressions", () => {
       engine: {
         foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
         windowState: async () =>
-          probeReturnsUndefined ? undefined : { blank: false, cgTitle: probeTitle },
+          probeReturnsUndefined
+            ? undefined
+            : { blank: false, documentKnown: true, cgTitle: probeTitle },
       },
       tools: {
         list_apps: () =>
@@ -1192,11 +1200,12 @@ describe("Option A hardening regressions", () => {
 
     // 1. Clear coverAt skips bring_to_front and sends delivery_mode: "foreground" directly.
     let coverClear = true;
+    let coverClearAfterRaise = true;
     let directFailure: string | undefined;
-    let occluder: Record<string, unknown> | undefined;
     let probeResult = {
       blank: false,
       complete: true,
+      documentKnown: true,
       cgTitle: "budget.ods — LibreOffice Calc",
       axTitle: "budget.ods — LibreOffice Calc",
       document: "file:///Users/test/budget.ods",
@@ -1214,7 +1223,7 @@ describe("Option A hardening regressions", () => {
           letForward: async () => ({ isOver: false, end: async () => undefined }),
           wait: async () => undefined,
         },
-        coverAt: async () => coverClear,
+        coverAt: async (args) => (args.anyAbove ? coverClearAfterRaise : coverClear),
         windowState: async () => probeResult,
       },
       tools: {
@@ -1222,7 +1231,12 @@ describe("Option A hardening regressions", () => {
         list_windows: () => answer({ windows: [calcWin] }),
         bring_to_front: () => {
           front = { pid: 700, windowId: 71 };
-          return answer(occluder ? { ok: true, exact_window_effect: occluder } : { ok: true });
+          // Real cua-driver 0.84.1 returns observed.occluding_window (no bounds) when Vixi's own overlay is above.
+          return answer({
+            ok: true,
+            exact_window_effect: { unobstructed: false },
+            observed: { occluding_window: { pid: 42, window_id: 999 } },
+          });
         },
         get_window_state: (args) =>
           answer(
@@ -1298,13 +1312,10 @@ describe("Option A hardening regressions", () => {
     expect(fallbackRes).toMatchObject({ status: "ok" });
     expect(w.of("bring_to_front")).toHaveLength(1);
 
-    // 4. Covered point (coverAt=false) + occluding_window reported by raise() returns COVERED with no foreground click.
+    // 4. Covered point (coverAt=false) and still covered after raise (coverAt anyAbove=true returns false) returns COVERED.
     directFailure = undefined;
     coverClear = false;
-    occluder = {
-      unobstructed: false,
-      occluding_window: { bounds: { x: 250, y: 150, width: 100, height: 100 } },
-    };
+    coverClearAfterRaise = false;
     const runsBeforeOccluded = w.of("run_steps").length;
     const occludedRes = await w.call("computer_act", {
       window_id: 71,
@@ -1314,8 +1325,16 @@ describe("Option A hardening regressions", () => {
     expect("message" in occludedRes ? occludedRes.message : "").toContain(
       "did not come to the front",
     );
-    // Only the initial background attempt ran; no foreground click was sent after occluder refusal.
+    // Only the initial background attempt ran; no foreground click was sent after post-raise coverAt refusal.
     expect(w.of("run_steps").length - runsBeforeOccluded).toBe(1);
+
+    // 4b. When Vixi's own overlay made cua-driver report unobstructed:false, post-raise native coverAt(anyAbove:true)=true succeeds!
+    coverClearAfterRaise = true;
+    const overlayAllowedRes = await w.call("computer_act", {
+      window_id: 71,
+      steps: [{ tool: "click", x: 300, y: 200 }],
+    });
+    expect(overlayAllowedRes).toMatchObject({ status: "ok" });
 
     // 5. Full read blocks `~/.kube/config` titled just "config" via parallel native AXDocument probe.
     const kubeWorld = world({
@@ -1323,6 +1342,7 @@ describe("Option A hardening regressions", () => {
         windowState: async () => ({
           blank: false,
           complete: false,
+          documentKnown: true,
           cgTitle: "config",
           axTitle: "config",
           document: "file:///Users/test/.kube/config",
@@ -1352,10 +1372,10 @@ describe("Option A hardening regressions", () => {
 
     // 6. Structured probe with private tab in `elements` blocks immediately before input.
     coverClear = true;
-    occluder = undefined;
     probeResult = {
       blank: false,
       complete: true,
+      documentKnown: true,
       cgTitle: "workspace",
       axTitle: "workspace",
       document: "",
@@ -1368,5 +1388,214 @@ describe("Option A hardening regressions", () => {
     });
     expect(tabBlocked.status).toBe("blocked");
     expect(w.of("run_steps").length - runsBeforePrivateTab).toBe(0);
+  });
+
+  it("enforces fail-closed AXDocument verification, abort propagation, spansFields password guard, token enforcement, and leaveObject pid", async () => {
+    // 1. AXDocument unverified (documentKnown: false) retries once and fails closed if still unverified; succeeds if retry verifies.
+    let probeAttempt = 0;
+    let retryResult: { blank: boolean; documentKnown: boolean; document?: string } = {
+      blank: false,
+      documentKnown: false,
+    };
+    const docWorld = world({
+      engine: {
+        windowState: async () => {
+          probeAttempt++;
+          return probeAttempt % 2 === 1 ? { blank: false, documentKnown: false } : retryResult;
+        },
+      },
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", window_title: "config", elements: [] }),
+      },
+    });
+    const unverified = await docWorld.call("computer_observe", { app: "Notes" });
+    expect(unverified).toMatchObject({ status: "error", code: "driver_error" });
+    expect(probeAttempt).toBe(2);
+
+    // Retry returning a private AXDocument blocks immediately.
+    retryResult = {
+      blank: false,
+      documentKnown: true,
+      document: "file:///Users/test/.kube/config",
+    };
+    const retryBlocked = await docWorld.call("computer_observe", { app: "Notes" });
+    expect(retryBlocked.status).toBe("blocked");
+
+    // Letters app (Mail) also fails closed if AXDocument cannot be verified after retry.
+    const mailWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        windowState: async () => ({ blank: false, documentKnown: false }),
+      },
+      tools: {
+        list_apps: () =>
+          answer({ apps: [{ pid: 810, name: "Mail", bundle_id: "com.apple.mail" }] }),
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 811,
+                pid: 810,
+                app_name: "Mail",
+                title: "Inbox",
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 800, height: 600 },
+              },
+            ],
+          }),
+        get_window_state: () => answer({ snapshot_id: "s1", window_title: "Inbox", elements: [] }),
+      },
+    });
+    const firstMail = await mailWorld.call("computer_act", {
+      window_id: 811,
+      steps: [{ tool: "press", key: "j" }],
+    });
+    expect(firstMail.status).toBe("consent_required");
+    if (firstMail.status === "consent_required") {
+      mailWorld.consent.respond(firstMail.requestId, "session");
+    }
+    const mailAct = await mailWorld.call("computer_act", {
+      window_id: 811,
+      steps: [{ tool: "press", key: "j" }],
+    });
+    expect(mailAct).toMatchObject({ status: "error", code: "driver_error" });
+    expect(mailWorld.of("run_steps")).toHaveLength(0);
+
+    // 2. Abort (Stop) during parallel windowState probe is never swallowed (no screenshot returned after Stop).
+    const abortWorld = world({
+      engine: {
+        windowState: async (_win, signal) => {
+          abortWorld.engine.stop("t1");
+          signal?.throwIfAborted();
+          throw new Error("aborted");
+        },
+      },
+      tools: {
+        get_window_state: () =>
+          answer({ snapshot_id: "s1", window_title: "Notes", elements: [] }, "", {
+            image: { mime: "image/png", data: png(800, 600, 1) },
+          }),
+      },
+    });
+    const aborted = await abortWorld.call("computer_observe", { app: "Notes", screenshot: true });
+    expect(aborted).toMatchObject({ status: "error", code: "stopped" });
+    expect("result" in aborted).toBe(false);
+
+    // 3. spansFields (`type` with tab) refuses when focus reports password: true even if cell: true.
+    const tabPwWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        focus: async () => ({ password: true, here: true, cell: true }),
+      },
+      tools: {
+        get_window_state: () => answer({ snapshot_id: "s1", window_title: "Notes", elements: [] }),
+      },
+    });
+    expect((await tabPwWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    const tabPwRes = await tabPwWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "type", text: "secret\tmore" }],
+    });
+    expect(tabPwRes.status).toBe("handoff");
+    expect(tabPwWorld.of("run_steps")).toHaveLength(0);
+    expect(tabPwWorld.byHand).toHaveLength(0);
+
+    // 4. Truncated password-scan fallback fails closed with password_field.
+    const truncPwWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        focus: async () => ({}),
+      },
+      tools: {
+        get_window_state: (args) =>
+          answer({
+            snapshot_id: "s1",
+            window_title: "Notes",
+            elements: [{ element_index: 1, role: "AXTextField", label: "Note" }],
+            ...(args.max_elements === 2000 ? { elements_truncated: true } : {}),
+          }),
+      },
+    });
+    expect((await truncPwWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    const truncRes = await truncPwWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "type", text: "hello" }],
+    });
+    expect(truncRes.status).toBe("handoff");
+    expect(truncPwWorld.of("run_steps")).toHaveLength(0);
+
+    // 5. Named keyboard step whose observation has no snapshot_id (no live element_token) refuses instead of typing untargeted.
+    const noTokenWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        focus: async () => ({ password: false, here: true }),
+      },
+      tools: {
+        get_window_state: () =>
+          answer({
+            window_title: "Notes",
+            elements: [{ element_index: 1, role: "AXTextField", label: "Title" }],
+          }),
+      },
+    });
+    expect((await noTokenWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    const noTokenRes = await noTokenWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "type", name: "Title", text: "abc" }],
+    });
+    expect(noTokenRes).toMatchObject({ status: "error", code: "stale_observation" });
+    expect(noTokenWorld.of("run_steps")).toHaveLength(0);
+
+    // 6. leaveObject passes window.pid to pen.press.
+    const cell = {
+      element_index: 10,
+      role: "AXCell",
+      label: "B2",
+      frame: { x: 200, y: 160, w: 50, h: 20 },
+    };
+    const box = {
+      element_index: 9,
+      role: "AXComboBox",
+      label: "Name Box",
+      value: "A1",
+      frame: { x: 100, y: 60, w: 80, h: 20 },
+    };
+    const pressedPids: Array<number | undefined> = [];
+    let chartFocus: { password?: boolean; at?: { x: number; y: number } } = {};
+    const chartWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        focus: async () => chartFocus,
+        pen: {
+          draw: async () => undefined,
+          click: async () => undefined,
+          press: async (_windowId, { keys }, _signal, expectedPid) => {
+            pressedPids.push(expectedPid);
+            if (keys[0]?.key === "f6") chartFocus = { at: { x: 40, y: 20 }, password: false };
+            else chartFocus = keys[0]?.key === "escape" ? { password: false } : {};
+          },
+        },
+      },
+      tools: {
+        get_window_state: () =>
+          answer({
+            snapshot_id: "s1",
+            window_title: "budget.ods",
+            elements: [cell, box],
+          }),
+      },
+    });
+    expect((await chartWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    expect(
+      (
+        await chartWorld.call("computer_act", {
+          app: "Notes",
+          steps: [{ tool: "click", ref: "B2" }],
+        })
+      ).status,
+    ).toBe("ok");
+    expect(pressedPids.length).toBeGreaterThanOrEqual(3);
+    expect(pressedPids.every((pid) => pid === 100)).toBe(true);
   });
 });

@@ -691,7 +691,9 @@ export class StepRunner {
     const { pen } = desk;
     if (!pen || !frame) return false;
     const press = async (...keys: KeyPress[]) => {
-      await desk.usePen(run, window, () => pen.press(window.windowId, { keys }, run.signal));
+      await desk.usePen(run, window, () =>
+        pen.press(window.windowId, { keys }, run.signal, window.pid),
+      );
       await pause(FOCUS_MS, run.signal);
     };
     const key = (key: string, ...modifiers: string[]): KeyPress => ({ key, modifiers });
@@ -994,6 +996,18 @@ export class StepRunner {
       const args = { path: step.args.path, delivery_mode: "background" };
       return failureOf(await desk.drive(run, "invoke_menu", args, window));
     }
+    const memory = desk.memory(run);
+    const [node] = memory.find(window.windowId, step.args);
+    if (
+      named(step) &&
+      usesKeyboard(step) &&
+      (!node || !memory.token(window.windowId, node, step.tool !== "set_value"))
+    ) {
+      return {
+        code: "stale_observation",
+        message: "the target element has no live token: observe the window first",
+      };
+    }
     const result = await desk.drive(
       run,
       "run_steps",
@@ -1003,7 +1017,6 @@ export class StepRunner {
       },
       window,
     );
-    const [node] = desk.memory(run).find(window.windowId, step.args);
     const failure =
       failureOf(result) ?? (step.tool === "click" && node?.cell ? missOf(result) : undefined);
     if (!failure) return undefined;
@@ -1278,45 +1291,67 @@ export class StepRunner {
   ): Promise<{ readonly blocked: boolean; readonly focus?: Focus }> {
     const { pid, windowId } = window;
     if (!usesKeyboard(step)) return { blocked: false };
-    const [node] = this.desk.memory(run).find(windowId, step.args);
+    const memory = this.desk.memory(run);
+    const [node] = memory.find(windowId, step.args);
     if (node?.password) return { blocked: true };
     if (step.tool === "set_value") return { blocked: false };
     let recentFocus: Focus | undefined;
     if (spansFields(step)) {
-      // From a cell a Tab goes to the next one.
+      // From a cell a Tab goes to the next one — only when focus is verified not to be a password field.
       if (!named(step)) {
         recentFocus = await this.desk.focus({ pid, windowId });
-        if (recentFocus.cell) return { blocked: false, focus: recentFocus };
+        if (recentFocus.password === true) return { blocked: true, focus: recentFocus };
+        if (recentFocus.password === false && recentFocus.cell) {
+          return { blocked: false, focus: recentFocus };
+        }
       }
     } else {
-      // The driver moves the keyboard to a field that is named, and to nothing else.
-      if (node && TAKES_TEXT.test(node.role)) return { blocked: false };
+      // The driver moves the keyboard to a named field only when it has a live element_token.
+      if (node && TAKES_TEXT.test(node.role) && memory.token(windowId, node, true)) {
+        return { blocked: false };
+      }
       recentFocus = await this.desk.focus({ pid, windowId });
       const { password, fileDialog, at } = recentFocus;
       if (password !== undefined || fileDialog) {
         return {
-          blocked: Boolean(password || this.desk.memory(run).isPasswordAt(windowId, at)),
+          blocked: Boolean(password || memory.isPasswordAt(windowId, at)),
           focus: recentFocus,
         };
       }
     }
     // Then a password field anywhere in the window is one too many. Vixi's own session: a read ends the agent's tokens.
-    const look = await this.desk.system(
-      "get_window_state",
-      {
-        ...windowArgs(window),
-        include_screenshot: false,
-        tree_format: "elements",
-        max_elements: 2000,
-      },
-      { signal: run.signal },
-    );
+    const metaPromise =
+      this.desk.platform === "darwin" && this.desk.windowState
+        ? this.desk
+            .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
+            .catch((error: unknown) => {
+              if (run.signal.aborted) throw error;
+              return undefined;
+            })
+        : Promise.resolve(undefined);
+    const [look, probe] = await Promise.all([
+      this.desk.system(
+        "get_window_state",
+        {
+          ...windowArgs(window),
+          include_screenshot: false,
+          tree_format: "elements",
+          max_elements: 2000,
+        },
+        { signal: run.signal },
+      ),
+      metaPromise,
+    ]);
+    run.signal.throwIfAborted();
     if (isGone(look)) throw new WindowGone(window);
     if (look.isError) throw new Refused(fail("driver_error", look.text));
     if (isUnread(look)) {
       throw new Refused(fail("driver_error", "the window cannot be read now: observe it first"));
     }
-    await checkReadable(this.desk, window, look, run.signal);
+    await checkReadable(this.desk, window, look, run.signal, false, probe);
+    if (look.data.elements_truncated === true || look.data.truncated === true) {
+      return { blocked: true, ...(recentFocus ? { focus: recentFocus } : {}) };
+    }
     return {
       blocked: ((look.data.elements ?? []) as RawElement[]).some(isPasswordField),
       ...(recentFocus ? { focus: recentFocus } : {}),

@@ -107,7 +107,7 @@ export interface DeskOptions {
     signal?: AbortSignal,
   ) => Promise<WindowProbe | undefined>;
   readonly coverAt?: (
-    window: { pid: number; windowId: number; at: WindowPoint },
+    window: { pid: number; windowId: number; at: WindowPoint; anyAbove?: boolean },
     signal?: AbortSignal,
   ) => Promise<boolean>;
   readonly makeKey?: (window: { pid: number; windowId: number; again?: boolean }) => Promise<void>;
@@ -527,16 +527,19 @@ export class Desk {
     // By the driver: for a while after a step in the background it sends the app back if anyone else does this.
     const raised = await this.drive(run, "bring_to_front", {}, window);
     if (raised.isError) return false;
-    if (isOccludedAt(raised.data, window, point)) return false;
+    const verifyPointClear = async () =>
+      point && this.coverAt
+        ? this.coverAt({ pid, windowId, at: point, anyAbove: true }, run.signal)
+        : true;
     for (const until = this.now() + RAISE_MS; ;) {
       const front = await this.hooks.frontmost();
       if (!front) return this.platform !== "darwin";
-      if (front.pid === pid && front.windowId === windowId) return true;
+      if (front.pid === pid && front.windowId === windowId) return verifyPointClear();
       // A sheet of the window's own may stay above it, so tolerate unknown/modal windowId for the same pid,
       // but never accept a different layer-0 window of the same app.
       if (this.now() >= until) {
         if (front.pid !== pid) return false;
-        if (front.windowId === undefined) return true;
+        if (front.windowId === undefined) return verifyPointClear();
         let known = this.windows.known(front.windowId);
         if (!known) {
           await this.windows.list().catch(() => undefined);
@@ -544,7 +547,9 @@ export class Desk {
           const now = await this.hooks.frontmost();
           if (now?.pid !== pid || now.windowId !== front.windowId) return false;
         }
-        return known !== undefined && known.pid === pid && known.layer > 0;
+        return (
+          known !== undefined && known.pid === pid && known.layer > 0 && (await verifyPointClear())
+        );
       }
       await pause(20, run.signal);
     }
@@ -566,44 +571,4 @@ export class Desk {
     const window = this.windows.known(windowId);
     if (window) void this.system("bring_to_front", windowArgs(window)).catch(() => undefined);
   }
-}
-
-/** Whether `bring_to_front` reported an occluding window covering `point` (or obstructing the window when no point is given). */
-function isOccludedAt(data: Args, window: AppWindow, point?: WindowPoint): boolean {
-  const effect = data.exact_window_effect as
-    | {
-        readonly unobstructed?: unknown;
-        readonly occluding_window?: {
-          readonly bounds?: {
-            readonly x?: unknown;
-            readonly y?: unknown;
-            readonly width?: unknown;
-            readonly height?: unknown;
-          };
-        };
-      }
-    | undefined;
-  const occluder = (effect?.occluding_window ?? data.occluding_window) as
-    | {
-        readonly bounds?: {
-          readonly x?: unknown;
-          readonly y?: unknown;
-          readonly width?: unknown;
-          readonly height?: unknown;
-        };
-      }
-    | undefined;
-  if (!occluder && effect?.unobstructed !== false) return false;
-  if (!point || !window.bounds) return effect?.unobstructed === false || occluder !== undefined;
-  const b = occluder?.bounds;
-  const x = num(b?.x);
-  const y = num(b?.y);
-  const width = num(b?.width);
-  const height = num(b?.height);
-  if (x === undefined || y === undefined || width === undefined || height === undefined) {
-    return true;
-  }
-  const sx = window.bounds.x + point.x;
-  const sy = window.bounds.y + point.y;
-  return sx >= x && sx <= x + width && sy >= y && sy <= y + height;
 }

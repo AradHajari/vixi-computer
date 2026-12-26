@@ -74,7 +74,8 @@ export function sanitizeDaemonEnv(env: NodeJS.ProcessEnv = process.env): Record<
   return out;
 }
 
-const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 /** Strict semver parser (`major.minor.patch`, optional prerelease/build). Returns undefined on malformed strings. */
 export function parseSemver(v: string): readonly [number, number, number] | undefined {
@@ -137,10 +138,14 @@ async function readDaemonVersion(client: DaemonClient): Promise<DaemonVersionInf
   };
 }
 
-function isCompatibleDaemon(info: DaemonVersionInfo): boolean {
+export function isCompatibleDaemon(info: DaemonVersionInfo): boolean {
   if (!info.version || isOlder(info.version, VERSION)) return false;
-  // Require current protocol revision when running the same major.minor.patch so a newer build replaces an older daemon.
-  if (info.version === VERSION && (info.protocol ?? 0) < DAEMON_PROTOCOL) return false;
+  const got = parseSemver(info.version);
+  const want = parseSemver(VERSION);
+  if (!got || !want) return false;
+  // Require current protocol revision whenever major.minor.patch matches (including prerelease/build variants).
+  const sameCore = got[0] === want[0] && got[1] === want[1] && got[2] === want[2];
+  if (sameCore && (info.protocol ?? 0) < DAEMON_PROTOCOL) return false;
   return true;
 }
 
@@ -520,19 +525,25 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
   };
 
   let buffer = "";
+  let bufferBytes = 0;
+  let searchFrom = 0;
   let droppingOversized = false;
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk: string) => {
     buffer += chunk;
+    bufferBytes += Buffer.byteLength(chunk, "utf8");
     let newline: number;
-    while ((newline = buffer.indexOf("\n")) >= 0) {
+    while ((newline = buffer.indexOf("\n", searchFrom)) >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
+      const lineBytes = Buffer.byteLength(line, "utf8");
+      bufferBytes -= lineBytes + 1;
+      searchFrom = 0;
       if (droppingOversized) {
         droppingOversized = false;
         continue;
       }
-      if (!line.trim() || Buffer.byteLength(line, "utf8") > MAX_STDIN_BYTES) continue;
+      if (!line.trim() || lineBytes > MAX_STDIN_BYTES) continue;
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
@@ -593,8 +604,11 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
           if (inFlight.get(id) === controller) inFlight.delete(id);
         });
     }
-    if (buffer.length > MAX_STDIN_BYTES) {
+    searchFrom = buffer.length;
+    if (bufferBytes > MAX_STDIN_BYTES) {
       buffer = "";
+      bufferBytes = 0;
+      searchFrom = 0;
       droppingOversized = true;
     }
   });

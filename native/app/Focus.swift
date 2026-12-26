@@ -6,6 +6,7 @@ import AppKit
 struct WindowProbe {
   let blank: Bool
   let complete: Bool
+  let documentKnown: Bool
   let cgTitle: String?
   let axTitle: String?
   let document: String?
@@ -116,31 +117,45 @@ struct Focus {
     kAXZoomButtonSubrole, kAXToolbarButtonSubrole,
   ]
   private static let privacyRoles: Set<String> = [
-    "AXTab", kAXRadioButtonRole, kAXTextAreaRole, kAXPopUpButtonRole, kAXMenuButtonRole,
+    "AXTab", "AXTabItem", "AXPageTab", kAXRadioButtonRole, kAXTextAreaRole, kAXPopUpButtonRole,
+    kAXMenuButtonRole,
   ]
   private static let childAttrNames = [
     kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute, kAXTitleAttribute,
     kAXValueAttribute, kAXDescriptionAttribute, kAXDocumentAttribute,
   ]
   private static let walkAttrNames = [
-    kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
-    kAXSelectedAttribute, kAXChildrenAttribute,
+    kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute,
+    kAXIdentifierAttribute, kAXValueAttribute, kAXSelectedAttribute, kAXChildrenAttribute,
   ]
 
   private static func elementDict(role: String, attrs: [String: AXUIElement.BatchAttr])
     -> [String: Any]?
   {
     guard let titleOpt = attrs[kAXTitleAttribute]?.optionalString,
-      let descOpt = attrs[kAXDescriptionAttribute]?.optionalString
+      let descOpt = attrs[kAXDescriptionAttribute]?.optionalString,
+      let placeholderOpt = attrs[kAXPlaceholderValueAttribute]?.optionalString,
+      let idOpt = attrs[kAXIdentifierAttribute]?.optionalString
     else { return nil }
     var entry: [String: Any] = ["role": role]
+    let label = [titleOpt ?? nil, descOpt ?? nil, placeholderOpt ?? nil, idOpt ?? nil]
+      .compactMap { $0 }
+      .first { !$0.isEmpty }
     if let title = titleOpt, !title.isEmpty { entry["title"] = title }
     if let desc = descOpt, !desc.isEmpty { entry["description"] = desc }
+    if let label { entry["label"] = label }
     if let valAttr = attrs[kAXValueAttribute] {
       switch valAttr {
       case .value(let raw):
         if let str = raw as? String {
-          if !str.isEmpty { entry["value"] = str }
+          if !str.isEmpty {
+            // For text areas, privateInside only checks `label !== value && label.length < 200`;
+            // cap large document bodies so responses never exceed the 64 KiB socket line limit.
+            entry["value"] =
+              (role == kAXTextAreaRole && str.count > 256)
+              ? String(str.prefix(256)) + "…"
+              : str
+          }
         } else if let num = raw as? NSNumber {
           entry["value"] = num.stringValue
         }
@@ -167,7 +182,8 @@ struct Focus {
     pid: pid_t, window: CGWindowID, inspect: Bool = false, skipTableCells: Bool = false
   ) -> WindowProbe {
     let empty = WindowProbe(
-      blank: false, complete: false, cgTitle: nil, axTitle: nil, document: nil, elements: [])
+      blank: false, complete: false, documentKnown: false, cgTitle: nil, axTitle: nil,
+      document: nil, elements: [])
     guard
       let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]])?
         .first,
@@ -180,7 +196,8 @@ struct Focus {
     AXUIElementSetMessagingTimeout(app, 0.25)
     guard let win = resolveAXWindow(pid: pid, window: window, app: app) else {
       return WindowProbe(
-        blank: false, complete: false, cgTitle: cgTitle, axTitle: nil, document: nil, elements: [])
+        blank: false, complete: false, documentKnown: false, cgTitle: cgTitle, axTitle: nil,
+        document: nil, elements: [])
     }
     AXUIElementSetMessagingTimeout(win, 0.25)
     guard
@@ -189,17 +206,19 @@ struct Focus {
           + chromeAttrs)
     else {
       return WindowProbe(
-        blank: false, complete: false, cgTitle: cgTitle, axTitle: nil, document: nil, elements: [])
+        blank: false, complete: false, documentKnown: false, cgTitle: cgTitle, axTitle: nil,
+        document: nil, elements: [])
     }
     let axTitleOpt = winAttrs[kAXTitleAttribute]?.optionalString
     let documentOpt = winAttrs[kAXDocumentAttribute]?.optionalString
     let axTitle = axTitleOpt ?? nil
     let document = documentOpt ?? nil
+    let documentKnown = documentOpt != nil
     let sheets = winAttrs["AXSheets"]?.optionalChildren
     func partial(_ elements: [[String: Any]] = []) -> WindowProbe {
       WindowProbe(
-        blank: false, complete: false, cgTitle: cgTitle, axTitle: axTitle, document: document,
-        elements: elements)
+        blank: false, complete: false, documentKnown: documentKnown, cgTitle: cgTitle,
+        axTitle: axTitle, document: document, elements: elements)
     }
     guard
       axTitleOpt != nil,
@@ -278,8 +297,8 @@ struct Focus {
       }
       if isBlank {
         return WindowProbe(
-          blank: true, complete: true, cgTitle: cgTitle, axTitle: axTitle, document: document,
-          elements: [])
+          blank: true, complete: true, documentKnown: documentKnown, cgTitle: cgTitle,
+          axTitle: axTitle, document: document, elements: [])
       }
     }
 
@@ -293,9 +312,22 @@ struct Focus {
     if focusErr == .success, let focused = AXUIElement.from(focusedRaw) {
       if focused.fileDialog != nil { return partial() }
       AXUIElementSetMessagingTimeout(focused, 0.15)
-      if let fAttrs = focused.batchAttributes(walkAttrNames),
+      guard let fAttrs = focused.batchAttributes([kAXWindowAttribute] + walkAttrNames),
         let fRole = fAttrs[kAXRoleAttribute]?.optionalString ?? nil
-      {
+      else { return partial() }
+      var inThisWindow = true
+      if let fWinAttr = fAttrs[kAXWindowAttribute] {
+        switch fWinAttr {
+        case .error:
+          return partial()
+        case .absent:
+          inThisWindow = true
+        case .value:
+          guard let fWin = fWinAttr.optionalElement?.windowNumber else { return partial() }
+          inThisWindow = (fWin == window)
+        }
+      }
+      if inThisWindow {
         if fRole == "AXWebArea" || fRole == kAXSheetRole || fRole == "AXDrawer" {
           return partial()
         }
@@ -303,8 +335,6 @@ struct Focus {
           guard let entry = elementDict(role: fRole, attrs: fAttrs) else { return partial() }
           collected.append(entry)
         }
-      } else {
-        return partial()
       }
     } else if focusErr != .noValue && focusErr != .attributeUnsupported {
       return partial()
@@ -344,8 +374,8 @@ struct Focus {
       if !kids.isEmpty { queue.append(contentsOf: kids) }
     }
     return WindowProbe(
-      blank: false, complete: true, cgTitle: cgTitle, axTitle: axTitle, document: document,
-      elements: collected)
+      blank: false, complete: true, documentKnown: documentKnown, cgTitle: cgTitle,
+      axTitle: axTitle, document: document, elements: collected)
   }
 
   /// The address of the spreadsheet cell at a point of a window, also of an empty one, if the app says so.

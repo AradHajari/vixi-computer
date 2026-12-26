@@ -129,6 +129,7 @@ export class McpStdioDriver implements Driver {
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
   private buffer = "";
+  private bufferBytes = 0;
   private searchFrom = 0;
   private closed = false;
   private tail: Promise<unknown> = Promise.resolve();
@@ -190,8 +191,10 @@ export class McpStdioDriver implements Driver {
 
   private onData(chunk: string): void {
     this.buffer += chunk;
-    if (Buffer.byteLength(this.buffer, "utf8") > MAX_LINE_BYTES) {
+    this.bufferBytes += Buffer.byteLength(chunk, "utf8");
+    if (this.bufferBytes > MAX_LINE_BYTES) {
       this.buffer = "";
+      this.bufferBytes = 0;
       this.searchFrom = 0;
       void this.close(100);
       return;
@@ -200,6 +203,7 @@ export class McpStdioDriver implements Driver {
     while ((newline = this.buffer.indexOf("\n", this.searchFrom)) >= 0) {
       const line = this.buffer.slice(0, newline);
       this.buffer = this.buffer.slice(newline + 1);
+      this.bufferBytes -= Buffer.byteLength(line, "utf8") + 1;
       this.searchFrom = 0;
       if (!line.trim()) continue;
       let message: { id?: number; method?: string; result?: unknown; error?: { message?: string } };

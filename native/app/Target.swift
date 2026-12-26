@@ -103,10 +103,13 @@ enum SkyLight {
     return box.flatMap(CGRect.init(dictionaryRepresentation:))
   }
 
-  /// Whether a point (in window-local points) is free of any higher-layer window or same-app window above `window`.
-  /// Ignores only Vixi's own overlay (`ignorePid`). Ordinary layer-0 windows of other apps are fine because activation raises
-  /// `window` above them. Returns false on any ambiguity (fail closed).
-  static func coverAt(pid: pid_t, window: CGWindowID, at point: CGPoint, ignorePid: pid_t?) -> Bool {
+  /// Whether a point (in window-local points) is clear of covering windows above `window`.
+  /// Ignores only Vixi's own overlay (`ignorePid`). When `anyAbove` is false (before activation), ordinary layer-0 windows
+  /// of other apps are allowed because activation raises `window` above them; when `anyAbove` is true (after raising),
+  /// ANY visible window above `window` at `point` fails closed. Returns false on any missing metadata or ambiguity.
+  static func coverAt(
+    pid: pid_t, window: CGWindowID, at point: CGPoint, ignorePid: pid_t?, anyAbove: Bool = false
+  ) -> Bool {
     guard
       let all = CGWindowListCopyWindowInfo(
         [.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]],
@@ -122,17 +125,17 @@ enum SkyLight {
     let screenPoint = CGPoint(x: targetFrame.origin.x + point.x, y: targetFrame.origin.y + point.y)
     guard targetFrame.contains(screenPoint) else { return false }
     for above in all[..<idx] {
-      let otherPid = above[kCGWindowOwnerPID as String] as? pid_t ?? 0
+      guard let otherPid = above[kCGWindowOwnerPID as String] as? pid_t else { return false }
       if let ignorePid, otherPid == ignorePid { continue }
       let alpha = above[kCGWindowAlpha as String] as? Double ?? 1.0
       if alpha <= 0 { continue }
       guard
         let otherBox = above[kCGWindowBounds as String] as? NSDictionary,
-        let otherFrame = CGRect(dictionaryRepresentation: otherBox)
+        let otherFrame = CGRect(dictionaryRepresentation: otherBox),
+        let otherLayer = above[kCGWindowLayer as String] as? Int
       else { return false }
       guard otherFrame.contains(screenPoint) else { continue }
-      let otherLayer = above[kCGWindowLayer as String] as? Int ?? 0
-      if otherLayer > targetLayer || otherPid == pid { return false }
+      if anyAbove || otherLayer > targetLayer || otherPid == pid { return false }
     }
     return true
   }

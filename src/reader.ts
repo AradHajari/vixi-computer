@@ -101,7 +101,10 @@ export class Reader {
       this.desk.platform === "darwin" && this.desk.windowState
         ? this.desk
             .windowState({ pid: window.pid, windowId: window.windowId }, signal)
-            .catch(() => undefined)
+            .catch((error: unknown) => {
+              if (signal?.aborted) throw error;
+              return undefined;
+            })
         : Promise.resolve(undefined);
     const [state, probe] = await Promise.all([
       this.desk.system(
@@ -115,6 +118,7 @@ export class Reader {
       ),
       metaPromise,
     ]);
+    signal?.throwIfAborted();
     await checkReadable(this.desk, window, state, signal, false, probe);
     return state;
   }
@@ -138,12 +142,15 @@ export class Reader {
     if (this.desk.platform !== "linux" && kind === "letters") {
       if (this.desk.platform === "darwin" && this.desk.windowState) {
         signal?.throwIfAborted();
-        const probe = await this.desk.windowState(
-          { pid: window.pid, windowId: window.windowId },
-          signal,
-        );
+        const probe = await this.desk
+          .windowState({ pid: window.pid, windowId: window.windowId }, signal)
+          .catch((error: unknown) => {
+            if (signal?.aborted) throw error;
+            return undefined;
+          });
         signal?.throwIfAborted();
         checkProbePrivacy(window, probe);
+        await ensureDocumentMetadata(this.desk, window, probe, signal);
       }
       return;
     }
@@ -154,21 +161,32 @@ export class Reader {
       this.desk.windowState
     ) {
       signal?.throwIfAborted();
-      const probe = await this.desk.windowState(
-        {
-          pid: window.pid,
-          windowId: window.windowId,
-          ...(structured && !fast ? { inspect: true } : {}),
-          ...(structured && window.appId === "org.libreoffice.script"
-            ? { skipTableCells: true }
-            : {}),
-        },
-        signal,
-      );
+      const probe = await this.desk
+        .windowState(
+          {
+            pid: window.pid,
+            windowId: window.windowId,
+            ...(structured && !fast ? { inspect: true } : {}),
+            ...(structured && window.appId === "org.libreoffice.script"
+              ? { skipTableCells: true }
+              : {}),
+          },
+          signal,
+        )
+        .catch((error: unknown) => {
+          if (signal?.aborted) throw error;
+          return undefined;
+        });
       signal?.throwIfAborted();
       // Always act on any private metadata or elements the live probe observed, even when falling back.
       checkProbePrivacy(window, probe);
-      if (probe && (probe.blank || (structured && probe.complete === true))) return;
+      if (
+        probe &&
+        probe.documentKnown === true &&
+        (probe.blank || (structured && probe.complete === true))
+      ) {
+        return;
+      }
     }
     await this.checkWindow(window, signal ? { signal } : {});
   }
@@ -304,7 +322,10 @@ export class Reader {
         this.desk.platform === "darwin" && this.desk.windowState
           ? this.desk
               .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
-              .catch(() => undefined)
+              .catch((error: unknown) => {
+                if (run.signal.aborted) throw error;
+                return undefined;
+              })
           : Promise.resolve(undefined);
       const [state, probe] = await Promise.all([
         this.desk.drive(run, "get_window_state", {
@@ -315,6 +336,7 @@ export class Reader {
         }),
         metaPromise,
       ]);
+      run.signal.throwIfAborted();
       return { ...state, generation, probe };
     };
     let state = await ask();
@@ -363,6 +385,29 @@ function checkProbePrivacy(
   );
 }
 
+async function ensureDocumentMetadata(
+  desk: Desk,
+  window: AppWindow,
+  probe: import("./appClient.ts").WindowProbe | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (desk.platform !== "darwin" || !desk.windowState) return;
+  if (probe?.documentKnown === true) return;
+  signal?.throwIfAborted();
+  const retry = await desk
+    .windowState({ pid: window.pid, windowId: window.windowId }, signal)
+    .catch((error: unknown) => {
+      if (signal?.aborted) throw error;
+      return undefined;
+    });
+  signal?.throwIfAborted();
+  checkProbePrivacy(window, retry);
+  if (retry?.documentKnown === true) return;
+  throw new Refused(
+    fail("driver_error", `Cannot verify window ${window.windowId} document for private files.`),
+  );
+}
+
 export async function checkReadable(
   desk: Desk,
   window: AppWindow,
@@ -371,6 +416,7 @@ export async function checkReadable(
   allowUnprovenShotIfStructured = false,
   probe?: import("./appClient.ts").WindowProbe,
 ): Promise<void> {
+  signal?.throwIfAborted();
   const onlyUnprovenShot =
     allowUnprovenShotIfStructured &&
     !state.isError &&
@@ -393,4 +439,7 @@ export async function checkReadable(
       ...(probe?.document && !state.data.document ? { document: probe.document } : {}),
     }),
   );
+  if (!state.data.document) {
+    await ensureDocumentMetadata(desk, window, probe, signal);
+  }
 }

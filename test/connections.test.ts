@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { ConsentStore } from "../src/consent.ts";
 import {
   connectOrStartDaemon,
+  isCompatibleDaemon,
   isOlder,
   parseSemver,
   supportsFormElicitation,
@@ -139,10 +140,23 @@ describe("connections", () => {
   it("validates semver strictly and detects MCP 2025-11-25 form elicitation", () => {
     expect(parseSemver("2.0.6")).toEqual([2, 0, 6]);
     expect(parseSemver("2.0.6-rc.1")).toEqual([2, 0, 6]);
+    expect(parseSemver("2.0.6+build.1")).toEqual([2, 0, 6]);
     expect(parseSemver("not-a-version")).toBeUndefined();
+    expect(parseSemver("01.0.0")).toBeUndefined();
+    expect(parseSemver("2.0.6-")).toBeUndefined();
+    expect(parseSemver("2.0.6-01")).toBeUndefined();
+    expect(parseSemver("2.0.6-rc..1")).toBeUndefined();
+    expect(parseSemver("2.0.6+")).toBeUndefined();
     expect(isOlder("not-a-version", "2.0.6")).toBe(true);
     expect(isOlder("2.0.5", "2.0.6")).toBe(true);
     expect(isOlder("2.0.6", "2.0.6")).toBe(false);
+    expect(isCompatibleDaemon({ version: `${VERSION}-rc.1`, protocol: DAEMON_PROTOCOL - 1 })).toBe(
+      false,
+    );
+    expect(isCompatibleDaemon({ version: `${VERSION}+meta`, protocol: DAEMON_PROTOCOL - 1 })).toBe(
+      false,
+    );
+    expect(isCompatibleDaemon({ version: VERSION, protocol: DAEMON_PROTOCOL })).toBe(true);
 
     expect(supportsFormElicitation(undefined)).toBe(false);
     expect(supportsFormElicitation({})).toBe(false);

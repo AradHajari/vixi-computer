@@ -11,6 +11,7 @@ private struct Request: Decodable {
     let inspect: Bool?
     let skipTableCells: Bool?
     let ignorePid: pid_t?
+    let anyAbove: Bool?
   }
   struct Forward: Decodable { let holdsKeys: Bool }
   let user: Bool?
@@ -109,14 +110,15 @@ final class Server {
         pid: window.pid, window: window.windowId ?? 0,
         inspect: window.inspect ?? false, skipTableCells: window.skipTableCells ?? false)
       peer.send([
-        "blank": state.blank, "complete": state.complete, "cgTitle": state.cgTitle,
-        "axTitle": state.axTitle, "document": state.document,
+        "blank": state.blank, "complete": state.complete, "documentKnown": state.documentKnown,
+        "cgTitle": state.cgTitle, "axTitle": state.axTitle, "document": state.document,
         "elements": state.elements.isEmpty ? nil : state.elements,
       ])
     } else if let window = request.coverAt, let at = window.at, at.count == 2 {
       let point = CGPoint(x: at[0], y: at[1])
       let clear = SkyLight.coverAt(
-        pid: window.pid, window: window.windowId ?? 0, at: point, ignorePid: window.ignorePid)
+        pid: window.pid, window: window.windowId ?? 0, at: point, ignorePid: window.ignorePid,
+        anyAbove: window.anyAbove ?? false)
       peer.send(["clear": clear])
     } else if let window = request.cell, let at = window.at, at.count == 2 {
       let point = CGPoint(x: at[0], y: at[1])

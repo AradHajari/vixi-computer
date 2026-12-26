@@ -410,12 +410,15 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     const streams = new Set<string>();
     const threads = new Set<string>();
     let buffer = "";
+    let bufferBytes = 0;
     let searchFrom = 0;
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
       buffer += chunk;
-      if (Buffer.byteLength(buffer, "utf8") > MAX_REQUEST_BYTES) {
+      bufferBytes += Buffer.byteLength(chunk, "utf8");
+      if (bufferBytes > MAX_REQUEST_BYTES) {
         buffer = "";
+        bufferBytes = 0;
         searchFrom = 0;
         socket.destroy();
         return;
@@ -424,6 +427,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       while ((newline = buffer.indexOf("\n", searchFrom)) >= 0) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
+        bufferBytes -= Buffer.byteLength(line, "utf8") + 1;
         searchFrom = 0;
         // A daemon on its way out takes nothing new: its clients see the connection close, and start the next one.
         if (!line.trim() || shuttingDown) continue;
