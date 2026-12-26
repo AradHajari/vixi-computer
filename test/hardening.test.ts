@@ -2021,5 +2021,100 @@ describe("Option A hardening regressions", () => {
     });
     expect(lateRes).toMatchObject({ status: "error", code: "driver_error", completedCount: 1 });
     expect("failedIndex" in lateRes).toBe(false);
+
+    // 12. Timeout on the second post-step list_windows (inside after().later()) never hides that the click succeeded.
+    let postActLists = 0;
+    let actStarted = false;
+    const afterLaterWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+      },
+      tools: {
+        list_windows: () => {
+          if (actStarted && ++postActLists >= 2) throw new Error("window list timeout");
+          return answer({
+            windows: [
+              {
+                window_id: 11,
+                pid: 100,
+                app_name: "Notes",
+                title: "Notes",
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 600, height: 400 },
+              },
+            ],
+          });
+        },
+        run_steps: () => {
+          actStarted = true;
+          return answer({ steps: [{ ok: true }] });
+        },
+      },
+    });
+    expect((await afterLaterWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    const afterLaterRes = await afterLaterWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "click", name: "Save" }],
+    });
+    expect(afterLaterRes.status).toBe("ok");
+
+    // 13. AX -25204 accepted as done because a dialog opened, followed by list_windows failure, never says "Step 1 (undefined)".
+    let dialogOpen = false;
+    let throwAfterDialog = false;
+    const axDoneWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+      },
+      tools: {
+        list_windows: () => {
+          if (throwAfterDialog) throw new Error("list failed");
+          const wins = [
+            {
+              window_id: 11,
+              pid: 100,
+              app_name: "Notes",
+              title: "Notes",
+              layer: 0,
+              is_on_screen: true,
+              bounds: { x: 0, y: 0, width: 600, height: 400 },
+            },
+          ];
+          if (dialogOpen) {
+            throwAfterDialog = true;
+            wins.push({
+              window_id: 12,
+              pid: 100,
+              app_name: "Notes",
+              title: "Save",
+              layer: 0,
+              is_on_screen: true,
+              bounds: { x: 50, y: 50, width: 300, height: 200 },
+            });
+          }
+          return answer({ windows: wins });
+        },
+        run_steps: () => {
+          dialogOpen = true;
+          return answer({
+            steps: [
+              {
+                ok: false,
+                code: "action_failed",
+                message: "AXUIElementPerformAction(AXPress) returned -25204",
+              },
+            ],
+          });
+        },
+      },
+    });
+    expect((await axDoneWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    const axDoneRes = await axDoneWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "click", name: "Save" }],
+    });
+    expect(axDoneRes).toMatchObject({ status: "error", code: "driver_error", completedCount: 1 });
+    expect("failedIndex" in axDoneRes).toBe(false);
+    expect("message" in axDoneRes ? axDoneRes.message : "").not.toContain("undefined");
   });
 });

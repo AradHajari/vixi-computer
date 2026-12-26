@@ -336,7 +336,9 @@ export class ComputerEngine {
       const progress =
         lastAction !== undefined
           ? `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part (${detail}). Check the window before continuing. Do not repeat completed actions.`
-          : `Step ${failedIndex ?? completedCount} (${steps[failedIndex ?? completedCount]?.tool}) was interrupted (${detail}). Check the window before continuing. Do not repeat completed actions.`;
+          : failedIndex !== undefined
+            ? `Step ${failedIndex} (${steps[failedIndex]?.tool}) was interrupted (${detail}). Check the window before continuing. Do not repeat completed actions.`
+            : `${completedCount} step(s) completed, but refreshing windows afterwards failed. Check the window before continuing. Do not repeat completed actions.`;
       const partial = {
         completedCount,
         ...(failedIndex === undefined ? {} : { failedIndex }),
@@ -437,11 +439,17 @@ export class ComputerEngine {
         desk.take(run, [window], "act", false);
         return await reader.read(run, window, look);
       } catch (error) {
+        if (run.signal.aborted) throw error;
         if (error instanceof WindowGone) {
           return { text: `window ${window.windowId} has closed`, changed: true, emptied: true };
         }
-        if (!(error instanceof Refused)) throw error;
-        return { text: `window ${window.windowId}: ${error.reason}`, changed: true };
+        if (error instanceof Refused) {
+          return { text: `window ${window.windowId}: ${error.reason}`, changed: true };
+        }
+        return {
+          text: `window ${window.windowId}: could not read after action (${error instanceof Error ? error.message : String(error)})`,
+          changed: true,
+        };
       }
     };
     const readings: Reading[] = [];
@@ -451,11 +459,23 @@ export class ComputerEngine {
         await pause(LATE_MS, run.signal);
         reading = await read(window);
       }
-      const under = reading.emptied ? await outcome.under() : undefined;
+      const under = reading.emptied
+        ? await outcome.under().catch((error: unknown) => {
+            if (run.signal.aborted) throw error;
+            return undefined;
+          })
+        : undefined;
       readings.push(under ? await read(under) : reading);
     }
     // A dialog may take longer to appear than the steps and the reading took.
-    for (const late of failure || top || run.signal.aborted ? [] : await outcome.later()) {
+    const laterWindows =
+      failure || top || run.signal.aborted
+        ? []
+        : await outcome.later().catch((error: unknown) => {
+            if (run.signal.aborted) throw error;
+            return [];
+          });
+    for (const late of laterWindows) {
       if (run.signal.aborted) break;
       readings.push(await read(late));
     }

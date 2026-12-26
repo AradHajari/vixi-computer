@@ -572,6 +572,7 @@ export class StepRunner {
         return outcome({ ...failure, index });
       }
       if (todo[at + 1]?.index !== index) {
+        run.lastAction = index;
         run.completedSteps = Math.max(run.completedSteps, index + 1);
         // Step `index` is now complete; any late throw during post-step window refresh is not a failure of step `index`.
         delete run.currentAction;
