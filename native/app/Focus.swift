@@ -138,7 +138,30 @@ struct Focus {
       return el.windowNumber == window
     }
 
-    // 1. Standard AXWindows list (fast path).
+    func findParent(for sheet: AXUIElement, in windows: [AXUIElement]) -> AXUIElement? {
+      if let p = sheet.element(kAXParentAttribute) {
+        var cur: AXUIElement? = p
+        for _ in 0..<8 {
+          guard let node = cur else { break }
+          AXUIElementSetMessagingTimeout(node, 0.25)
+          if node.value(kAXRoleAttribute) == kAXWindowRole { return node }
+          cur = node.element(kAXParentAttribute)
+        }
+      }
+      for candidate in windows {
+        var rawSheets: CFTypeRef?
+        if AXUIElementCopyAttributeValue(candidate, "AXSheets" as CFString, &rawSheets) == .success,
+          let rawList = rawSheets,
+          let sheets = AXUIElement.elements(from: rawList),
+          sheets.contains(where: { CFEqual($0, sheet) })
+        {
+          return candidate
+        }
+      }
+      return nil
+    }
+
+    // Read AXWindows once so both direct lookup and attached AXSheets checks share it.
     var rawWindows: CFTypeRef?
     var axWindows: [AXUIElement] = []
     if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
@@ -146,36 +169,20 @@ struct Focus {
       let windows = AXUIElement.elements(from: rawList)
     {
       axWindows = windows
-      if let win = windows.first(where: matches) {
-        return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
+    }
+
+    // Resolve any matched element while ensuring an AXSheet NEVER drops its parent window.
+    func finalize(_ el: AXUIElement, knownParent: AXUIElement? = nil) -> ResolvedWindow? {
+      AXUIElementSetMessagingTimeout(el, 0.25)
+      guard let roleOpt = el.checkedString(kAXRoleAttribute) else { return nil }
+      if roleOpt == kAXSheetRole {
+        guard let parent = knownParent ?? findParent(for: el, in: axWindows) else { return nil }
+        return cacheAndReturn(ResolvedWindow(win: el, parent: parent))
       }
+      return cacheAndReturn(ResolvedWindow(win: el, parent: knownParent))
     }
 
-    // 2. Direct single-window attributes (focused, main, focused element's window).
-    for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
-      if let win = app.element(attr), matches(win) {
-        return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
-      }
-    }
-    if let focused = app.element(kAXFocusedUIElementAttribute),
-      let win = focused.element(kAXWindowAttribute),
-      matches(win)
-    {
-      return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
-    }
-
-    // 3. App AXChildren (e.g. LibreOffice document windows omitted from AXWindows).
-    var rawChildren: CFTypeRef?
-    if AXUIElementCopyAttributeValue(app, kAXChildrenAttribute as CFString, &rawChildren)
-      == .success,
-      let rawList = rawChildren,
-      let kids = AXUIElement.elements(from: rawList),
-      let win = kids.first(where: matches)
-    {
-      return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
-    }
-
-    // 4. Attached AXSheets of any known window (keep parent so parent's AXDocument is also checked).
+    // 1. Attached AXSheets of known windows first so focused sheets always bind their parent window.
     for parent in axWindows {
       var rawSheets: CFTypeRef?
       if AXUIElementCopyAttributeValue(parent, "AXSheets" as CFString, &rawSheets) == .success,
@@ -183,13 +190,42 @@ struct Focus {
         let sheets = AXUIElement.elements(from: rawList),
         let sheet = sheets.first(where: matches)
       {
-        return cacheAndReturn(ResolvedWindow(win: sheet, parent: parent))
+        return finalize(sheet, knownParent: parent)
       }
+    }
+
+    // 2. Standard AXWindows list (fast path).
+    if let win = axWindows.first(where: matches) {
+      return finalize(win)
+    }
+
+    // 3. Direct single-window attributes (focused, main, focused element's window).
+    for attr in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+      if let win = app.element(attr), matches(win) {
+        return finalize(win)
+      }
+    }
+    if let focused = app.element(kAXFocusedUIElementAttribute),
+      let win = focused.element(kAXWindowAttribute),
+      matches(win)
+    {
+      return finalize(win)
+    }
+
+    // 4. App AXChildren (e.g. LibreOffice document windows omitted from AXWindows).
+    var rawChildren: CFTypeRef?
+    if AXUIElementCopyAttributeValue(app, kAXChildrenAttribute as CFString, &rawChildren)
+      == .success,
+      let rawList = rawChildren,
+      let kids = AXUIElement.elements(from: rawList),
+      let win = kids.first(where: matches)
+    {
+      return finalize(win)
     }
 
     // 5. Off-Space remote-token probe (windows on another macOS Space omitted from AXWindows).
     if let win = probeOffSpaceWindow(pid: pid, window: window) {
-      return cacheAndReturn(ResolvedWindow(win: win, parent: nil))
+      return finalize(win)
     }
     return nil
   }
@@ -295,18 +331,22 @@ struct Focus {
     let parentDocument = parentDocumentOpt ?? nil
     guard
       let winAttrs = win.batchAttributes(
-        [kAXTitleAttribute, kAXDocumentAttribute, kAXChildrenAttribute, "AXSheets"]
+        [kAXRoleAttribute, kAXTitleAttribute, kAXDocumentAttribute, kAXChildrenAttribute, "AXSheets"]
           + chromeAttrs)
     else {
       return WindowProbe(
         blank: false, complete: false, documentKnown: false, cgTitle: cgTitle, axTitle: nil,
         document: nil, parentDocument: parentDocument, elements: [])
     }
+    let winRoleOpt = winAttrs[kAXRoleAttribute]?.optionalString
     let axTitleOpt = winAttrs[kAXTitleAttribute]?.optionalString
     let documentOpt = winAttrs[kAXDocumentAttribute]?.optionalString
     let axTitle = axTitleOpt ?? nil
     let document = documentOpt ?? nil
-    let documentKnown = documentOpt != nil && parentDocumentOpt != nil
+    let isSheet = resolved.parent != nil || (winRoleOpt ?? nil) == kAXSheetRole
+    // Never mark a sheet's document as known unless its parent window was resolved and checked.
+    let documentKnown =
+      documentOpt != nil && parentDocumentOpt != nil && (!isSheet || resolved.parent != nil)
     let sheets = winAttrs["AXSheets"]?.optionalChildren
     func partial(_ elements: [[String: Any]] = []) -> WindowProbe {
       WindowProbe(
@@ -315,7 +355,8 @@ struct Focus {
     }
     // Attached sheets always fall through to full privacy inspection (never blank/complete fast-path).
     guard
-      resolved.parent == nil,
+      !isSheet,
+      winRoleOpt != nil,
       axTitleOpt != nil,
       documentOpt != nil,
       let sheets, sheets.isEmpty,

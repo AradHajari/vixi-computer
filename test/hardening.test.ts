@@ -1637,30 +1637,42 @@ describe("Option A hardening regressions", () => {
     expect(resB.status).toBe("ok");
     expect(order).toEqual(["A1", "A2", "B1", "B2"]);
 
-    // Queued same-thread computer_act aborts immediately on cancel without waiting for the first call.
+    // Queued same-thread computer_act aborts immediately on cancel, AND a third call C still waits for A to finish.
     let releaseFirst!: () => void;
+    const gateLog: string[] = [];
     const gateWorld = world({
       engine: {
         foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
       },
       tools: {
-        run_steps: () =>
-          new Promise((resolve) => {
-            releaseFirst = () => resolve(answer({ steps: [{ ok: true }] }));
-          }),
+        run_steps: (args) => {
+          const steps = (args.steps as Array<{ args?: { text?: string } }>) ?? [];
+          const label = steps[0]?.args?.text ?? "A";
+          gateLog.push(`start:${label}`);
+          if (label === "A") {
+            return new Promise((resolve) => {
+              releaseFirst = () => {
+                gateLog.push("end:A");
+                resolve(answer({ steps: [{ ok: true }] }));
+              };
+            });
+          }
+          gateLog.push(`end:${label}`);
+          return answer({ steps: [{ ok: true }] });
+        },
       },
     });
     expect((await gateWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
     const p1 = gateWorld.engine.call(
       "computer_act",
-      { app: "Notes", steps: [{ tool: "click", name: "Save" }] },
+      { app: "Notes", steps: [{ tool: "type", text: "A" }] },
       { threadId: "t-queue", autoApprove: true },
       "c1",
     );
     await new Promise((r) => setTimeout(r, 15));
     const p2 = gateWorld.engine.call(
       "computer_act",
-      { app: "Notes", steps: [{ tool: "click", name: "Save" }] },
+      { app: "Notes", steps: [{ tool: "type", text: "B" }] },
       { threadId: "t-queue", autoApprove: true },
       "c2",
     );
@@ -1668,8 +1680,19 @@ describe("Option A hardening regressions", () => {
     gateWorld.engine.cancel("t-queue", "c2");
     const cancelledRes = await p2;
     expect(cancelledRes).toMatchObject({ status: "error", code: "stopped" });
+    // Send a third call C while A is still running; C must NOT start before A finishes!
+    const p3 = gateWorld.engine.call(
+      "computer_act",
+      { app: "Notes", steps: [{ tool: "type", text: "C" }] },
+      { threadId: "t-queue", autoApprove: true },
+      "c3",
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(gateLog).toEqual(["start:A"]);
     releaseFirst();
     expect((await p1).status).toBe("ok");
+    expect((await p3).status).toBe("ok");
+    expect(gateLog).toEqual(["start:A", "end:A", "start:C", "end:C"]);
 
     // 2. Structured completedCount, failedIndex, and unverified step reporting.
     let stepNum = 0;
@@ -1788,7 +1811,9 @@ describe("Option A hardening regressions", () => {
     // 4. Expanded blocked apps (Enpass, NordPass, Keeper, loginwindow).
     for (const app of [
       { appId: "in.sinew.Enpass-Desktop", name: "Enpass" },
-      { appId: "com.nordpass.macos.NordPass", name: "NordPass" },
+      { appId: "com.nordsec.nordpass", name: "NordPass" },
+      { appId: "com.nordpass.macos.nordpass", name: "NordPass" },
+      { appId: "com.keepersecurity.passwordmanager", name: "Keeper" },
       { appId: "com.callpod.keeper.mac", name: "Keeper" },
       { appId: "com.apple.loginwindow", name: "loginwindow" },
     ]) {
@@ -1811,6 +1836,14 @@ describe("Option A hardening regressions", () => {
     expect(noShot.status).toBe("ok");
     expect(screen(noShot)).toContain("no picture was returned (window_minimized)");
     expect(screen(noShot)).not.toContain("use the picture");
+
+    const disabledShot = await noShotWorld.call("computer_observe", {
+      app: "Notes",
+      screenshot: false,
+    });
+    expect(disabledShot.status).toBe("ok");
+    expect(screen(disabledShot)).toContain("screenshot disabled");
+    expect(screen(disabledShot)).not.toContain("use the picture");
 
     // 6. Named Return press without live token and silent-app clicked() without live token both fail closed.
     const noTokPress = world({
@@ -1868,5 +1901,68 @@ describe("Option A hardening regressions", () => {
     expect((await sheetParentWorld.call("computer_observe", { app: "Notes" })).status).toBe(
       "blocked",
     );
+
+    // 8. Mid-batch privacy block before step 1 (after step 0 succeeded) reports completedCount: 1, failedIndex: 1.
+    let midTitle = "Notes";
+    let midStep = 0;
+    const midBlockWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        windowState: async () => ({
+          blank: false,
+          complete: true,
+          documentKnown: true,
+          cgTitle: midTitle,
+          axTitle: midTitle,
+        }),
+      },
+      tools: {
+        run_steps: () => {
+          midStep++;
+          if (midStep === 1) midTitle = ".env";
+          return answer({ steps: [{ ok: true }] });
+        },
+      },
+    });
+    expect((await midBlockWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    const midBlocked = await midBlockWorld.call("computer_act", {
+      app: "Notes",
+      steps: [
+        { tool: "click", name: "Save" },
+        { tool: "click", name: "Search" },
+      ],
+    });
+    expect(midBlocked).toMatchObject({
+      status: "blocked",
+      completedCount: 1,
+      failedIndex: 1,
+    });
+
+    // 9. Unknown documentKnown during structured checkBeforeStep performs strictly 2 probes (not 3).
+    let observeDone = false;
+    let structuredProbeCalls = 0;
+    const twoProbeWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+        windowState: async () => {
+          if (observeDone) structuredProbeCalls++;
+          return {
+            blank: false,
+            complete: false,
+            documentKnown: !observeDone,
+            cgTitle: "Notes",
+            axTitle: "Notes",
+          };
+        },
+      },
+    });
+    expect((await twoProbeWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    observeDone = true;
+    const twoProbeRes = await twoProbeWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "click", name: "Save" }],
+    });
+    expect(twoProbeRes).toMatchObject({ status: "error", code: "driver_error" });
+    expect(structuredProbeCalls).toBe(2);
   });
 });

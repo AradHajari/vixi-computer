@@ -80,6 +80,10 @@ export interface Run {
   readonly admitted: Set<string>;
   /** A step may expand into several actions. Even a partial step must not be replayed. */
   lastAction?: number;
+  /** Index of the original step currently being checked or executed. */
+  currentAction?: number;
+  /** Count of original steps that have fully completed in this batch. */
+  completedSteps: number;
   /** The apps it keeps behind the user's, once they are. */
   readonly kept: Map<string, Promise<() => void>>;
 }
@@ -92,6 +96,7 @@ export const newRun = (caller: CallerContext): Run => {
     abort: (reason) => controller.abort(reason),
     held: new Set(),
     admitted: new Set(),
+    completedSteps: 0,
     kept: new Map(),
   };
 };

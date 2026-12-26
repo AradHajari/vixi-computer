@@ -461,6 +461,7 @@ export class StepRunner {
     for (let at = 0; at < todo.length; at++) {
       const task = todo[at]!;
       const { index, step, ways } = task;
+      run.currentAction = index;
       const isOpen = ways < MOST_WAYS;
       const insert = (steps: ReadonlyArray<Step>) =>
         todo.splice(at + 1, 0, ...steps.map((other) => ({ index, step: other, ways: ways + 1 })));
@@ -569,6 +570,9 @@ export class StepRunner {
       if (failure && !isDone) {
         await trail.update();
         return outcome({ ...failure, index });
+      }
+      if (todo[at + 1]?.index !== index) {
+        run.completedSteps = Math.max(run.completedSteps, index + 1);
       }
       moves = /click|press|menu/.test(step.tool);
       movedAt = this.desk.now();

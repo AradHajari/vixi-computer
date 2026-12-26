@@ -104,10 +104,12 @@ export class Reader {
       signal,
       picture = false,
       initialProbe,
+      alreadyProbed = false,
     }: {
       signal?: AbortSignal;
       picture?: boolean;
       initialProbe?: import("./appClient.ts").WindowProbe | undefined;
+      alreadyProbed?: boolean;
     } = {},
   ) {
     this.checkTarget(window);
@@ -136,7 +138,7 @@ export class Reader {
       metaPromise,
     ]);
     signal?.throwIfAborted();
-    await checkReadable(this.desk, window, state, signal, false, probe);
+    await checkReadable(this.desk, window, state, signal, false, probe, alreadyProbed);
     return state;
   }
 
@@ -172,12 +174,14 @@ export class Reader {
       return;
     }
     let initialProbe: import("./appClient.ts").WindowProbe | undefined;
+    let didProbe = false;
     if (
       (fast || structured) &&
       this.desk.platform === "darwin" &&
       kind === "other" &&
       this.desk.windowState
     ) {
+      didProbe = true;
       signal?.throwIfAborted();
       const probe = await this.desk
         .windowState(
@@ -207,7 +211,11 @@ export class Reader {
       }
       initialProbe = probe;
     }
-    await this.checkWindow(window, { ...(signal ? { signal } : {}), initialProbe });
+    await this.checkWindow(window, {
+      ...(signal ? { signal } : {}),
+      initialProbe,
+      alreadyProbed: didProbe,
+    });
   }
 
   /** Reads a window with Vixi's status on it. */
@@ -303,7 +311,9 @@ export class Reader {
     const text = isBlank(after)
       ? missingPicture
         ? `the app does not say what is in this window, and no picture was returned (${missingPicture})`
-        : "the app does not say what is in this window: use the picture"
+        : look.screenshot === false
+          ? "the app does not say what is in this window (screenshot disabled; call again without screenshot: false)"
+          : "the app does not say what is in this window: use the picture"
       : `${write(after, writing, look.query)}${missingNote}`;
     return { text: `${header}\n${text}`, changed };
   }
@@ -453,6 +463,7 @@ export async function checkReadable(
   signal?: AbortSignal,
   allowUnprovenShotIfStructured = false,
   probe?: import("./appClient.ts").WindowProbe,
+  skipMetaRetry = false,
 ): Promise<void> {
   signal?.throwIfAborted();
   const onlyUnprovenShot =
@@ -482,6 +493,17 @@ export async function checkReadable(
     }),
   );
   if (!driverDocument) {
-    await ensureDocumentMetadata(desk, window, probe, signal);
+    if (skipMetaRetry) {
+      if (desk.platform === "darwin" && desk.windowState && probe?.documentKnown !== true) {
+        throw new Refused(
+          fail(
+            "driver_error",
+            `Cannot verify window ${window.windowId} document for private files.`,
+          ),
+        );
+      }
+    } else {
+      await ensureDocumentMetadata(desk, window, probe, signal);
+    }
   }
 }

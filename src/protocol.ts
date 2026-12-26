@@ -83,7 +83,12 @@ export type ToolOutcome<T = unknown> =
       readonly completedCount?: number;
       readonly failedIndex?: number;
     }
-  | { readonly status: "not_found"; readonly message: string }
+  | {
+      readonly status: "not_found";
+      readonly message: string;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+    }
   | {
       readonly status: "blocked";
       readonly message: string;

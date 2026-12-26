@@ -288,7 +288,10 @@ export class ComputerEngine {
       return await work();
     } finally {
       release();
-      if (this.actQueues.get(key) === tail) this.actQueues.delete(key);
+      // Only remove our tail from the map once BOTH earlier calls (`prev`) and our gate have settled.
+      void tail.finally(() => {
+        if (this.actQueues.get(key) === tail) this.actQueues.delete(key);
+      });
     }
   }
 
@@ -313,26 +316,38 @@ export class ComputerEngine {
     try {
       outcome = await this.steps.run(run, start, steps, num(args.delay_ms) ?? 0);
     } catch (error) {
-      const { lastAction } = run;
-      if (lastAction === undefined || run.signal.aborted) throw error;
+      const { lastAction, completedSteps, currentAction } = run;
+      if ((lastAction === undefined && completedSteps === 0) || run.signal.aborted) throw error;
+      const failedIndex = currentAction ?? completedSteps;
+      const completedCount = completedSteps;
       desk.audit(run, start, {
         type: "act",
         tools: steps.map((step) => step.tool),
         lastAction,
+        completedCount,
+        failedIndex,
         ok: false,
       });
       // Do not read any more windows when a safety check interrupted the batch.
-      const progress = `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part. Check the window before continuing. Do not repeat completed actions.`;
-      const partial = { completedCount: lastAction, failedIndex: lastAction };
+      const progress =
+        lastAction !== undefined
+          ? `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part (${completedCount} step(s) completed, interrupted at step ${failedIndex}). Check the window before continuing. Do not repeat completed actions.`
+          : `Step ${failedIndex} (${steps[failedIndex]?.tool}) was interrupted after ${completedCount} step(s) completed. Check the window before continuing. Do not repeat completed actions.`;
+      const partial = { completedCount, failedIndex };
       if (error instanceof Refused) {
         const refusal = error.outcome;
         if (refusal.status === "consent_required")
           return { ...refusal, ...partial, noRetry: true, message: progress };
         if (refusal.status === "setup_required")
           return { ...refusal, ...partial, message: progress };
-        if (refusal.status === "blocked")
+        if (
+          refusal.status === "blocked" ||
+          refusal.status === "not_found" ||
+          refusal.status === "handoff" ||
+          refusal.status === "error"
+        ) {
           return { ...refusal, ...partial, message: `${progress} ${refusal.message}` };
-        if ("message" in refusal) return { ...refusal, message: `${progress} ${refusal.message}` };
+        }
       }
       if (error instanceof UserActiveError)
         return { ...fail("user_active", `${progress} ${error.message}`), ...partial };
