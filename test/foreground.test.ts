@@ -535,7 +535,15 @@ describe("another window of the app the user is in", () => {
       expect(lastSignal?.aborted).toBe(true);
       releaseSlow();
 
+      // User switched to another window of the same app before bring_to_front sent: do not raise W1 over W2.
+      at.front = { pid: 100, windowId: 12 };
+      await vi.advanceTimersByTimeAsync(200);
+      events?.onChosen?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toHaveLength(1);
+
       // After the driver's window has expired, no extra bring_to_front is sent.
+      at.front = { pid: 100, windowId: 11 };
       await vi.advanceTimersByTimeAsync(6000);
       events?.onChosen?.({ pid: 100, windowId: 11 });
       await vi.advanceTimersByTimeAsync(0);

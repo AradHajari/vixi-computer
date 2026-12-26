@@ -56,6 +56,11 @@ final class Pen {
     for stroke in job.strokes {
       if stopped() { throw PenError(code: "stopped", message: "stopped") }
       target = try find(stroke)
+      if KeyWindow.isBlockedByUser(pid: target.pid, window: target.window) {
+        throw PenError(
+          code: "user_active",
+          message: "another window of this app is in front. Wait until the user switches apps")
+      }
       try draw(stroke, in: target)
     }
   }

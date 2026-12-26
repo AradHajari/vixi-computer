@@ -456,7 +456,23 @@ export class StepRunner {
       const target = enter(trail.top(step));
       // A preceding step may have opened a private tab or changed a file-manager preview.
       if (target && (this.desk.platform === "linux" || kindOf(target) !== "letters")) {
-        await this.reader.checkWindow(target, { signal: run.signal });
+        try {
+          await this.reader.checkWindow(target, { signal: run.signal });
+        } catch (error) {
+          if (
+            error instanceof WindowGone &&
+            wanted === undefined &&
+            isOpen &&
+            trail.mayClose &&
+            (await trail.updateWithin(CLOSE_MS, run.signal)) &&
+            (at > 0 || windows.known(start.windowId) !== undefined)
+          ) {
+            todo[at--] = { ...task, ways: ways + 1 };
+            moves = false;
+            continue;
+          }
+          throw error;
+        }
       }
       // With a dialog on top of the picture's window it means no cell.
       const isOnTop = target !== undefined && target.windowId === trail.top()?.windowId;

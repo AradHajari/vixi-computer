@@ -152,6 +152,7 @@ export class Desk {
   private readonly guard: FrontGuard | undefined;
   /** When cua-driver last sent background input to each process (its send-back window lasts ~2 s). */
   private readonly drivenAt = new Map<number, number>();
+  private readonly drivenActive = new Map<number, number>();
   private readonly chosenAt = new Map<number, number>();
   private readonly chosenRuns = new Map<number, AbortController>();
   /** Remote viewers of the windows: they get a new picture sooner when something happens. */
@@ -253,7 +254,10 @@ export class Desk {
     const session = threadId.slice(0, 64);
     await Promise.all(run.kept.values());
     const command = { ...args, ...(input && windowArgs(input)), session };
-    if (input) this.drivenAt.set(input.pid, this.now());
+    if (input) {
+      this.drivenAt.set(input.pid, this.now());
+      this.drivenActive.set(input.pid, (this.drivenActive.get(input.pid) ?? 0) + 1);
+    }
     try {
       const result = await this.ask(threadId, tool, command, {
         signal: run.signal,
@@ -262,7 +266,12 @@ export class Desk {
       if (run.signal.aborted) throw new DriverTransportError("aborted", "stopped");
       return result;
     } finally {
-      if (input) this.drivenAt.set(input.pid, this.now());
+      if (input) {
+        this.drivenAt.set(input.pid, this.now());
+        const remaining = (this.drivenActive.get(input.pid) ?? 1) - 1;
+        if (remaining > 0) this.drivenActive.set(input.pid, remaining);
+        else this.drivenActive.delete(input.pid);
+      }
     }
   }
 
@@ -272,7 +281,8 @@ export class Desk {
     if (pid === undefined) return;
     const now = this.now();
     const driven = this.drivenAt.get(pid);
-    if (driven === undefined || now - driven > 5000) return;
+    const active = (this.drivenActive.get(pid) ?? 0) > 0;
+    if (!active && (driven === undefined || now - driven > 5000)) return;
     if (now - (this.chosenAt.get(pid) ?? -Infinity) < 150) return;
     this.chosenAt.set(pid, now);
     this.chosenRuns.get(pid)?.abort();
@@ -282,7 +292,14 @@ export class Desk {
       signal: controller.signal,
       beforeSend: async () => {
         const current = await this.hooks.frontmost();
-        if (current?.pid !== pid) throw new UserActiveError("user switched away");
+        if (
+          current?.pid !== pid ||
+          (front.windowId !== undefined &&
+            current.windowId !== undefined &&
+            current.windowId !== front.windowId)
+        ) {
+          throw new UserActiveError("user switched away");
+        }
       },
     })
       .catch(() => undefined)

@@ -34,6 +34,11 @@ struct Click: Decodable {
       Thread.sleep(forTimeInterval: 0.016)
       if count == 0 { move() }
       for click in stride(from: 1, through: count, by: 1) {
+        if KeyWindow.isBlockedByUser(pid: target.pid, window: target.window) {
+          throw PenError(
+            code: "user_active",
+            message: "another window of this app is in front. Wait until the user switches apps")
+        }
         // Right before the press, so that nothing gets between them. Blender also takes the second press for a click of its own
         // only after a move.
         move()
