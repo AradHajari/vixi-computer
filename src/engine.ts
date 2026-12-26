@@ -318,22 +318,29 @@ export class ComputerEngine {
     } catch (error) {
       const { lastAction, completedSteps, currentAction } = run;
       if ((lastAction === undefined && completedSteps === 0) || run.signal.aborted) throw error;
-      const failedIndex = currentAction ?? completedSteps;
+      const failedIndex = currentAction;
       const completedCount = completedSteps;
       desk.audit(run, start, {
         type: "act",
         tools: steps.map((step) => step.tool),
         lastAction,
         completedCount,
-        failedIndex,
+        ...(failedIndex === undefined ? {} : { failedIndex }),
         ok: false,
       });
       // Do not read any more windows when a safety check interrupted the batch.
+      const detail =
+        failedIndex === undefined
+          ? `${completedCount} step(s) completed, post-step window check failed`
+          : `${completedCount} step(s) completed, interrupted at step ${failedIndex}`;
       const progress =
         lastAction !== undefined
-          ? `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part (${completedCount} step(s) completed, interrupted at step ${failedIndex}). Check the window before continuing. Do not repeat completed actions.`
-          : `Step ${failedIndex} (${steps[failedIndex]?.tool}) was interrupted after ${completedCount} step(s) completed. Check the window before continuing. Do not repeat completed actions.`;
-      const partial = { completedCount, failedIndex };
+          ? `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part (${detail}). Check the window before continuing. Do not repeat completed actions.`
+          : `Step ${failedIndex ?? completedCount} (${steps[failedIndex ?? completedCount]?.tool}) was interrupted (${detail}). Check the window before continuing. Do not repeat completed actions.`;
+      const partial = {
+        completedCount,
+        ...(failedIndex === undefined ? {} : { failedIndex }),
+      };
       if (error instanceof Refused) {
         const refusal = error.outcome;
         if (refusal.status === "consent_required")

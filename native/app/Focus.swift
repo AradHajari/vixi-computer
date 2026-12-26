@@ -149,6 +149,7 @@ struct Focus {
         }
       }
       for candidate in windows {
+        AXUIElementSetMessagingTimeout(candidate, 0.25)
         var rawSheets: CFTypeRef?
         if AXUIElementCopyAttributeValue(candidate, "AXSheets" as CFString, &rawSheets) == .success,
           let rawList = rawSheets,
@@ -184,6 +185,7 @@ struct Focus {
 
     // 1. Attached AXSheets of known windows first so focused sheets always bind their parent window.
     for parent in axWindows {
+      AXUIElementSetMessagingTimeout(parent, 0.25)
       var rawSheets: CFTypeRef?
       if AXUIElementCopyAttributeValue(parent, "AXSheets" as CFString, &rawSheets) == .success,
         let rawList = rawSheets,

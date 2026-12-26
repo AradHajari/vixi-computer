@@ -492,18 +492,15 @@ export async function checkReadable(
       ...(probe?.document && !driverDocument ? { document: probe.document } : {}),
     }),
   );
-  if (!driverDocument) {
-    if (skipMetaRetry) {
-      if (desk.platform === "darwin" && desk.windowState && probe?.documentKnown !== true) {
-        throw new Refused(
-          fail(
-            "driver_error",
-            `Cannot verify window ${window.windowId} document for private files.`,
-          ),
-        );
-      }
-    } else {
-      await ensureDocumentMetadata(desk, window, probe, signal);
+  // Always require native macOS document metadata verification (including attached sheets' parent AXDocument),
+  // even if the driver supplied a document string.
+  if (skipMetaRetry) {
+    if (desk.platform === "darwin" && desk.windowState && probe?.documentKnown !== true) {
+      throw new Refused(
+        fail("driver_error", `Cannot verify window ${window.windowId} document for private files.`),
+      );
     }
+  } else {
+    await ensureDocumentMetadata(desk, window, probe, signal);
   }
 }

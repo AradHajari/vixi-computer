@@ -1810,12 +1810,12 @@ describe("Option A hardening regressions", () => {
 
     // 4. Expanded blocked apps (Enpass, NordPass, Keeper, loginwindow).
     for (const app of [
-      { appId: "in.sinew.Enpass-Desktop", name: "Enpass" },
-      { appId: "com.nordsec.nordpass", name: "NordPass" },
-      { appId: "com.nordpass.macos.nordpass", name: "NordPass" },
-      { appId: "com.keepersecurity.passwordmanager", name: "Keeper" },
-      { appId: "com.callpod.keeper.mac", name: "Keeper" },
-      { appId: "com.apple.loginwindow", name: "loginwindow" },
+      { appId: "in.sinew.Enpass-Desktop", name: "Vault" },
+      { appId: "com.nordsec.nordpass", name: "Vault" },
+      { appId: "com.nordpass.macos.nordpass", name: "Vault" },
+      { appId: "com.keepersecurity.passwordmanager", name: "Vault" },
+      { appId: "com.callpod.keeper.mac", name: "Vault" },
+      { appId: "com.apple.loginwindow", name: "System" },
     ]) {
       expect(isSensitiveBlocked(app)).toBe(true);
     }
@@ -1964,5 +1964,62 @@ describe("Option A hardening regressions", () => {
     });
     expect(twoProbeRes).toMatchObject({ status: "error", code: "driver_error" });
     expect(structuredProbeCalls).toBe(2);
+
+    // 10. Nonempty benign driver document still enforces native documentKnown verification (e.g. unresolved sheet parent).
+    const driverDocWorld = world({
+      engine: {
+        windowState: async () => ({ blank: false, documentKnown: false }),
+      },
+      tools: {
+        get_window_state: () =>
+          answer({
+            snapshot_id: "s1",
+            window_title: "Export",
+            document: "file:///tmp/safe.txt",
+            elements: [],
+          }),
+      },
+    });
+    expect(await driverDocWorld.call("computer_observe", { app: "Notes" })).toMatchObject({
+      status: "error",
+      code: "driver_error",
+    });
+
+    // 11. Late list_windows throw after the final step completes reports completedCount without blaming the completed step as failedIndex.
+    let failNextList = false;
+    const lateThrowWorld = world({
+      engine: {
+        foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
+      },
+      tools: {
+        list_windows: () => {
+          if (failNextList) throw new Error("window list timeout");
+          return answer({
+            windows: [
+              {
+                window_id: 11,
+                pid: 100,
+                app_name: "Notes",
+                title: "Notes",
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 600, height: 400 },
+              },
+            ],
+          });
+        },
+        run_steps: () => {
+          failNextList = true;
+          return answer({ steps: [{ ok: true }] });
+        },
+      },
+    });
+    expect((await lateThrowWorld.call("computer_observe", { app: "Notes" })).status).toBe("ok");
+    const lateRes = await lateThrowWorld.call("computer_act", {
+      app: "Notes",
+      steps: [{ tool: "click", name: "Save" }],
+    });
+    expect(lateRes).toMatchObject({ status: "error", code: "driver_error", completedCount: 1 });
+    expect("failedIndex" in lateRes).toBe(false);
   });
 });

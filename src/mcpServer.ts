@@ -443,11 +443,18 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
           method: "consent.respond",
           params: { requestId, scope },
         })) as { ok: boolean };
+        const progress = {
+          ...(outcome.completedCount === undefined
+            ? {}
+            : { completedCount: outcome.completedCount }),
+          ...(outcome.failedIndex === undefined ? {} : { failedIndex: outcome.failedIndex }),
+        };
         if (!answer.ok) {
           outcome = {
             status: "error",
             code: "stale_observation",
             message: `This approval is no longer pending. ${outcome.message ?? "Check the window before continuing."}`,
+            ...progress,
           };
           break;
         }
@@ -456,6 +463,7 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
             status: "error",
             code: "stale_observation",
             message: `${scope === "deny" ? "User denied access." : "Access granted."} ${outcome.message ?? "Earlier steps ran. Observe before continuing."}`,
+            ...progress,
           };
           break;
         }
