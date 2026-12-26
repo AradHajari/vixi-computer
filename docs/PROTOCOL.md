@@ -100,21 +100,21 @@ the length of a drag. `live` follows a moving pen without a glide.
 `~/.vixi-computer/app.sock`, mode `0600`, served by `Vixi Computer Use.app` to processes of the same user. One request per
 connection. `windowId` is the window server's number of a window, and coordinates are points from its top-left corner.
 
-| Request                                                          | Effect                                                                                                                                   |
-| ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ user: true }`                                                 | `{ idleMs, pid?, windowId?, locked }`: how long ago you last did something, the window you are in, and whether the Mac is locked         |
-| `{ screen: true }`                                               | `{ apps }`: `id` and `name` of the apps with something on the screen, on every layer                                                     |
-| `{ focus: { pid, windowId } }`                                   | `{ here, password?, … }`: what has the keyboard in a window, see below                                                                   |
-| `{ cell: { pid, windowId, at: [x, y] } }`                        | `{ cell? }`: the address of the spreadsheet cell at a point, if the app says so                                                          |
-| `{ makeKey: { pid, windowId, again } }`                          | gives the app's keyboard to one of its windows, behind yours; `again` even if it is there                                                |
-| `{ keepBack: { id, pid? } }`                                     | sends an app back that puts itself in front, until the connection closes; emits `{ chosen: { pid, windowId } }` when the user selects it |
-| `{ letForward: { holdsKeys } }`                                  | lets any app have the front, and may hold back what you type, until the connection closes                                                |
-| `{ reopen: pid }`                                                | makes an app without a window open one, behind yours, as a click on its icon in the Dock does                                            |
-| `{ quit: pid }`                                                  | asks an app to quit                                                                                                                      |
-| `{ bringForward: { pid, windowId? } }`                           | puts an app in front, with one window                                                                                                    |
-| `{ windowId, click: { at: [x, y], count, isRight, modifiers } }` | clicks in a window whose app doesn't say what is in it; a `count` of 0 only moves the mouse                                              |
-| `{ windowId, keys: [{ key, modifiers }, …], mouse }`             | presses keys there; `mouse` is where the last click or move was                                                                          |
-| `{ windowId, strokes: [[x, y, x, y, …], …], ms? }`               | draws; `ms` is the time from press to release of each stroke, by default 1 s for 1,200 points                                            |
+| Request                                                          | Effect                                                                                                                                  |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ user: true }`                                                 | `{ idleMs, pid?, windowId?, locked }`: how long ago you last did something, the window you are in, and whether the Mac is locked        |
+| `{ screen: true }`                                               | `{ apps }`: `id` and `name` of the apps with something on the screen, on every layer                                                    |
+| `{ focus: { pid, windowId } }`                                   | `{ here, password?, … }`: what has the keyboard in a window, see below                                                                  |
+| `{ cell: { pid, windowId, at: [x, y] } }`                        | `{ cell? }`: the address of the spreadsheet cell at a point, if the app says so                                                         |
+| `{ makeKey: { pid, windowId, again } }`                          | gives the app's keyboard to one of its windows, behind yours; `again` even if it is there                                               |
+| `{ keepBack: { id, pid? } }`                                     | sends an app back that puts itself in front, until the connection closes; emits `{ chosen: { pid, windowId } }` and `{ left: { pid } }` |
+| `{ letForward: { holdsKeys } }`                                  | lets any app have the front, and may hold back what you type, until the connection closes                                               |
+| `{ reopen: pid }`                                                | makes an app without a window open one, behind yours, as a click on its icon in the Dock does                                           |
+| `{ quit: pid }`                                                  | asks an app to quit                                                                                                                     |
+| `{ bringForward: { pid, windowId? } }`                           | puts an app in front, with one window                                                                                                   |
+| `{ windowId, click: { at: [x, y], count, isRight, modifiers } }` | clicks in a window whose app doesn't say what is in it; a `count` of 0 only moves the mouse                                             |
+| `{ windowId, keys: [{ key, modifiers }, …], mouse }`             | presses keys there; `mouse` is where the last click or move was                                                                         |
+| `{ windowId, strokes: [[x, y, x, y, …], …], ms? }`               | draws; `ms` is the time from press to release of each stroke, by default 1 s for 1,200 points                                           |
 
 An answer is one line: what is in the table, `{ ok: true }`, or `{ code, error }`. While the pen draws there is a line
 `{ at: [x, y] }` for every move before it. Closing the connection lifts the pen where it is, and ends the typing after the

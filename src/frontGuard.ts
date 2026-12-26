@@ -13,9 +13,14 @@ export interface Hold {
   end(): Promise<void>;
 }
 
+export interface KeepBackEvents {
+  readonly onChosen?: (front: Front) => void;
+  readonly onLeft?: (pid: number) => void;
+}
+
 /** What the native app does for as long as it is held to it. Each resolves once it does. */
 export interface Holds {
-  keepBack(app: GuardedApp, onChosen?: (front: Front) => void): Promise<Hold>;
+  keepBack(app: GuardedApp, events?: KeepBackEvents): Promise<Hold>;
   /** Lets any app have the front. With `holdsKeys` what the user types meanwhile goes to their own window afterwards. */
   letForward(holdsKeys: boolean): Promise<Hold>;
 }
@@ -30,11 +35,11 @@ interface Kept {
 export class FrontGuard {
   private readonly kept = new Map<string, Kept>();
   private readonly holds: Holds;
-  private readonly onChosen: ((front: Front) => void) | undefined;
+  private readonly events: KeepBackEvents | undefined;
 
-  constructor(holds: Holds, onChosen?: (front: Front) => void) {
+  constructor(holds: Holds, events?: KeepBackEvents) {
     this.holds = holds;
-    this.onChosen = onChosen;
+    this.events = events;
   }
 
   /** Resolves once the app is kept back, to what lets go of it a while later. */
@@ -70,7 +75,7 @@ export class FrontGuard {
       if ((!settled || settled.isOver) && kept.hold === hold) kept.hold = undefined;
     }
     if (!kept.hold) {
-      const created = this.holds.keepBack(kept.app, this.onChosen);
+      const created = this.holds.keepBack(kept.app, this.events);
       kept.hold = created;
       try {
         await created;

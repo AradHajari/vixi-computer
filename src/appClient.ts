@@ -2,7 +2,7 @@
 // cannot. One connection per request: closing it is what stops the pen.
 import * as NodeNet from "node:net";
 
-import type { GuardedApp, Hold, Holds } from "./frontGuard.ts";
+import type { GuardedApp, Hold, Holds, KeepBackEvents } from "./frontGuard.ts";
 import { UserActiveError, type Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
 import type { AppIdentity } from "./policy.ts";
@@ -55,6 +55,7 @@ type Answer = {
   readonly pid?: number;
   readonly windowId?: number;
   readonly chosen?: { readonly pid?: number; readonly windowId?: number };
+  readonly left?: { readonly pid?: number };
   readonly code?: string;
   readonly error?: string;
 };
@@ -165,8 +166,8 @@ export class AppClient implements Pen, Holds, Dock {
     return this.ask({ quit: pid }, { silenceMs: ANSWER_MS }, isDone);
   }
 
-  keepBack({ appId, pid }: GuardedApp, onChosen?: (front: Front) => void): Promise<Hold> {
-    return this.hold({ keepBack: { id: appId, pid } }, onChosen);
+  keepBack({ appId, pid }: GuardedApp, events?: KeepBackEvents): Promise<Hold> {
+    return this.hold({ keepBack: { id: appId, pid } }, events);
   }
 
   letForward(holdsKeys: boolean): Promise<Hold> {
@@ -174,7 +175,7 @@ export class AppClient implements Pen, Holds, Dock {
   }
 
   /** Lasts as long as its connection. Without an answer the native app does not do it, and nothing else is different. */
-  private hold(request: unknown, onChosen?: (front: Front) => void): Promise<Hold> {
+  private hold(request: unknown, events?: KeepBackEvents): Promise<Hold> {
     const socket = NodeNet.createConnection(this.socketPath);
     socket.unref();
     socket.setEncoding("utf8");
@@ -213,7 +214,7 @@ export class AppClient implements Pen, Holds, Dock {
       // Keep the socket flowing so unread response chunks can never stall socket "close".
       socket.on("data", (chunk: string) => {
         done();
-        if (!onChosen) return;
+        if (!events?.onChosen && !events?.onLeft) return;
         const lines = (buffer + chunk).split("\n");
         buffer = lines.pop() ?? "";
         if (buffer.length > MAX_LINE) buffer = "";
@@ -222,12 +223,15 @@ export class AppClient implements Pen, Holds, Dock {
           try {
             const answer = JSON.parse(line) as Answer;
             if (typeof answer.chosen?.pid === "number") {
-              onChosen({
+              events.onChosen?.({
                 pid: answer.chosen.pid,
                 ...(typeof answer.chosen.windowId === "number"
                   ? { windowId: answer.chosen.windowId }
                   : {}),
               });
+            }
+            if (typeof answer.left?.pid === "number") {
+              events.onLeft?.(answer.left.pid);
             }
           } catch {
             // Ignore malformed notification lines on a hold socket.

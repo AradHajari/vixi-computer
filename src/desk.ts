@@ -153,6 +153,7 @@ export class Desk {
   /** When cua-driver last sent background input to each process (its send-back window lasts ~2 s). */
   private readonly drivenAt = new Map<number, number>();
   private readonly chosenAt = new Map<number, number>();
+  private readonly chosenRuns = new Map<number, AbortController>();
   /** Remote viewers of the windows: they get a new picture sooner when something happens. */
   private readonly live: Pick<StreamHub, "isWatching" | "bump">;
 
@@ -169,7 +170,12 @@ export class Desk {
     };
     this.makeKey = options.makeKey ?? (async () => undefined);
     this.cellAt = options.cellAt ?? (async () => undefined);
-    this.guard = options.holds && new FrontGuard(options.holds, (front) => this.onUserChose(front));
+    this.guard =
+      options.holds &&
+      new FrontGuard(options.holds, {
+        onChosen: (front) => this.onUserChose(front),
+        onLeft: (pid) => this.onUserLeft(pid),
+      });
     this.dock = options.dock;
     this.onScreen = options.onScreen ?? (async () => []);
     this.isLocked = options.isLocked ?? (async () => false);
@@ -269,12 +275,28 @@ export class Desk {
     if (driven === undefined || now - driven > 5000) return;
     if (now - (this.chosenAt.get(pid) ?? -Infinity) < 150) return;
     this.chosenAt.set(pid, now);
+    this.chosenRuns.get(pid)?.abort();
+    const controller = new AbortController();
+    this.chosenRuns.set(pid, controller);
     void this.system("bring_to_front", windowArgs(front), {
+      signal: controller.signal,
       beforeSend: async () => {
         const current = await this.hooks.frontmost();
         if (current?.pid !== pid) throw new UserActiveError("user switched away");
       },
-    }).catch(() => undefined);
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.chosenRuns.get(pid) === controller) this.chosenRuns.delete(pid);
+      });
+  }
+
+  /** Cancels any queued or in-flight disarm call once the user clicks away from that app. */
+  private onUserLeft(pid: number): void {
+    const running = this.chosenRuns.get(pid);
+    if (!running) return;
+    this.chosenRuns.delete(pid);
+    running.abort();
   }
 
   /** A call of Vixi's own, for no agent in particular. */

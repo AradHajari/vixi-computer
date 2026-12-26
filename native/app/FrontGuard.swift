@@ -27,11 +27,17 @@ import AppKit
   private static let keyCheck = 0.01
   /// Whose panel Spotlight is, by version of macOS.
   private static let spotlight = ["com.apple.Spotlight", "com.apple.campo"]
+  /// System chrome or launchers whose clicks may activate another app.
+  private static let launchers = [
+    "com.apple.dock", "com.apple.finder", "com.apple.Spotlight", "com.apple.campo",
+    "com.apple.controlcenter", "com.apple.WindowManager", "com.apple.SystemUIServer",
+  ]
 
   private struct Entry {
     let id: UUID
     let app: App
     let onChosen: @Sendable (pid_t, CGWindowID) -> Void
+    let onLeft: @Sendable (pid_t) -> Void
   }
 
   private struct UserChoice {
@@ -51,6 +57,10 @@ import AppKit
   /// The app the user is in.
   private var users: NSRunningApplication?
   private var choseAt = Date.distantPast
+  /// The specific app the user clicked, or nil when a shortcut/Dock/Finder click may activate any app.
+  private var chosePid: pid_t?
+  /// A kept app the user just clicked away from: refuse stale bring_to_front bounces back to it.
+  private var leftApp: (pid: pid_t, until: Date)?
   /// When the user last clicked on something that is not the app they are in.
   private var clickedAt = Date.distantPast
   /// A window of a kept app that the user just clicked or switched to.
@@ -67,10 +77,14 @@ import AppKit
   private var monitor: Any?
   private var timer: Timer?
 
-  func keep(_ app: App, onChosen: @escaping @Sendable (pid_t, CGWindowID) -> Void = { _, _ in }) -> UUID {
+  func keep(
+    _ app: App,
+    onChosen: @escaping @Sendable (pid_t, CGWindowID) -> Void = { _, _ in },
+    onLeft: @escaping @Sendable (pid_t) -> Void = { _ in }
+  ) -> UUID {
     if kept.isEmpty { start() }
     let id = UUID()
-    kept.append(Entry(id: id, app: app, onChosen: onChosen))
+    kept.append(Entry(id: id, app: app, onChosen: onChosen, onLeft: onLeft))
     return id
   }
 
@@ -126,13 +140,18 @@ import AppKit
   func lift() {
     lifts += 1
     userChoice = nil
+    leftApp = nil
   }
 
   /// With `staying` the app that came is meant to stay. macOS may say only later that it has come.
   func endLift(staying: Bool) {
     lifts = max(0, lifts - 1)
     userChoice = nil
-    if staying { choseAt = Date() }
+    leftApp = nil
+    if staying {
+      choseAt = Date()
+      chosePid = nil
+    }
     if let front = NSWorkspace.shared.frontmostApplication,
       staying || !kept.contains(where: { $0.app.isSame(as: front) })
     {
@@ -154,8 +173,11 @@ import AppKit
         app.map(cameToFront)
       },
       observe(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
+        if let old = userChoice { notifyLeft(old.pid) }
         userChoice = nil
+        leftApp = nil
         choseAt = Date()
+        chosePid = nil
       },
     ]
     startInputWatch()
@@ -214,6 +236,8 @@ import AppKit
     taker = nil
     isAgentsMenu = false
     userChoice = nil
+    chosePid = nil
+    leftApp = nil
     held = []
   }
 
@@ -264,6 +288,16 @@ import AppKit
     }
   }
 
+  private func notifyLeft(_ pid: pid_t) {
+    guard let app = NSRunningApplication(processIdentifier: pid),
+      let entry = kept.first(where: { $0.app.isSame(as: app) })
+    else { return }
+    let notify = entry.onLeft
+    DispatchQueue.global(qos: .userInteractive).async {
+      notify(pid)
+    }
+  }
+
   private func scheduleKeyRepair(_ choice: UserChoice) {
     let id = choice.id
     let pid = choice.pid
@@ -299,7 +333,8 @@ import AppKit
         notifyChosen(current, force: true)
         let targetPid = current.pid
         let targetWindow = current.window
-        DispatchQueue.global(qos: .userInteractive).async {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+          guard onMain({ self?.userChoice?.id == id }) else { return }
           KeyWindow.bringForward(targetPid, targetWindow)
         }
         scheduleKeyRepair(current)
@@ -318,9 +353,10 @@ import AppKit
   private func cameToFront(_ app: NSRunningApplication) {
     let pid = app.processIdentifier
     let now = Date()
+    let justLeft = leftApp.map { $0.pid == pid && now < $0.until } ?? false
     // Fallback if macOS delivered activation on the same turn before the tap callback ran.
     let directClick: (pid: pid_t, window: CGWindowID, layer: Int)? = {
-      guard lifts == 0, keeps(pid) else { return nil }
+      guard lifts == 0, keeps(pid), !justLeft else { return nil }
       let recent = (NSEvent.pressedMouseButtons & 1) != 0
         || CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown) < 0.25
       guard recent, let hit = windowInfo(at: NSEvent.mouseLocation), hit.pid == pid, hit.layer == 0
@@ -330,6 +366,8 @@ import AppKit
     if let directClick, userChoice?.pid != pid {
       let prev = users?.processIdentifier
       choseAt = now
+      chosePid = pid
+      leftApp = nil
       clickedAt = now
       choiceSeq += 1
       userChoice = UserChoice(
@@ -352,9 +390,11 @@ import AppKit
         users = keptApp
       }
       notifyChosen(choice, force: true)
+      let choiceId = choice.id
       let targetPid = choice.pid
       let targetWindow = choice.window
-      DispatchQueue.global(qos: .userInteractive).async {
+      DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+        guard onMain({ self?.userChoice?.id == choiceId }) else { return }
         KeyWindow.bringForward(targetPid, targetWindow)
       }
       scheduleKeyRepair(choice)
@@ -362,9 +402,10 @@ import AppKit
     }
 
     // The app switcher shows an app as Command comes up, before that key's event gets here.
-    let isChosen =
-      !held.isEmpty || -choseAt.timeIntervalSinceNow < Self.choiceTime || isSpotlightOpen
-      || directClick != nil
+    let choseThisApp =
+      !justLeft && -choseAt.timeIntervalSinceNow < Self.choiceTime
+      && (chosePid == nil || chosePid == pid)
+    let isChosen = !held.isEmpty || choseThisApp || isSpotlightOpen || directClick != nil
     held = []
     guard let users, users != app, !users.isTerminated, !isChosen, lifts == 0,
       kept.contains(where: { $0.app.isSame(as: app) })
@@ -430,8 +471,15 @@ import AppKit
   }
 
   private func sawModifiers(_ now: NSEvent.ModifierFlags) {
-    if !held.subtracting(now).isEmpty { choseAt = Date() }
-    if !now.isEmpty || !held.isEmpty { userChoice = nil }
+    if !held.subtracting(now).isEmpty {
+      choseAt = Date()
+      chosePid = nil
+      leftApp = nil
+    }
+    if !now.isEmpty || !held.isEmpty {
+      if let old = userChoice { notifyLeft(old.pid) }
+      userChoice = nil
+    }
     held = now
   }
 
@@ -442,6 +490,8 @@ import AppKit
       let prev = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? users?.processIdentifier
       clickedAt = now
       choseAt = now
+      chosePid = hit.pid
+      leftApp = nil
       choiceSeq += 1
       let choice = UserChoice(
         id: choiceSeq, pid: hit.pid, window: hit.window,
@@ -451,10 +501,36 @@ import AppKit
       if choice.previousPid != nil { scheduleActivationCheck(choice) }
       return
     }
+    let leavingKeptPid: pid_t? = {
+      if let old = userChoice, old.pid != hit?.pid { return old.pid }
+      if let current = users?.processIdentifier, current != hit?.pid, keeps(current) { return current }
+      return nil
+    }()
+    if let old = userChoice { notifyLeft(old.pid) }
     userChoice = nil
+    if let leavingKeptPid, isLeft {
+      leftApp = (pid: leavingKeptPid, until: now.addingTimeInterval(Self.protectTime))
+      notifyLeft(leavingKeptPid)
+    }
+    if let hit, hit.layer == 0, isLeft,
+      let targetApp = NSRunningApplication(processIdentifier: hit.pid),
+      !Self.launchers.contains(targetApp.bundleIdentifier ?? "")
+    {
+      if hit.pid != users?.processIdentifier {
+        clickedAt = now
+        choseAt = now
+        chosePid = hit.pid
+        // Update users immediately so a stale driver bring_to_front arriving before AppKit activation is pushed back.
+        if !keeps(hit.pid) { users = targetApp }
+      }
+      return
+    }
     if hit?.pid != users?.processIdentifier || users?.bundleIdentifier == "com.apple.finder" {
       clickedAt = now
-      if isLeft { choseAt = clickedAt }
+      if isLeft {
+        choseAt = clickedAt
+        chosePid = nil
+      }
     }
   }
 

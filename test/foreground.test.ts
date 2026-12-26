@@ -462,15 +462,22 @@ describe("another window of the app the user is in", () => {
     });
   });
 
-  it("disarms the driver's send-back when the user chooses a recently driven app", async () => {
+  it("disarms the driver's send-back when the user chooses a recently driven app, and cancels if they leave", async () => {
     vi.useFakeTimers();
     try {
-      let notify: ((front: Front) => void) | undefined;
+      let events: { onChosen?: (front: Front) => void; onLeft?: (pid: number) => void } | undefined;
+      let lastSignal: AbortSignal | undefined;
       const { call, of, at } = user(safari, 2000, {
+        tools: {
+          bring_to_front: (_args, options) => {
+            lastSignal = options?.signal;
+            return answer({});
+          },
+        },
         engine: {
           holds: {
-            keepBack: async (_app, onChosen) => {
-              notify = onChosen;
+            keepBack: async (_app, keepEvents) => {
+              events = keepEvents;
               return { isOver: false, end: async () => undefined };
             },
             letForward: async () => ({ isOver: false, end: async () => undefined }),
@@ -481,20 +488,56 @@ describe("another window of the app the user is in", () => {
       expect(of("bring_to_front")).toEqual([]);
 
       // User switched to another app: do not pull Notes forward.
-      notify?.({ pid: 100, windowId: 11 });
+      events?.onChosen?.({ pid: 100, windowId: 11 });
       await vi.advanceTimersByTimeAsync(0);
       expect(of("bring_to_front")).toEqual([]);
 
       // User chose Notes within the driver's send-back window: disarm it.
       at.front = { pid: 100, windowId: 11 };
       await vi.advanceTimersByTimeAsync(200);
-      notify?.({ pid: 100, windowId: 11 });
+      events?.onChosen?.({ pid: 100, windowId: 11 });
       await vi.advanceTimersByTimeAsync(0);
       expect(of("bring_to_front")).toEqual([{ pid: 100, window_id: 11, session: "vixi" }]);
+      expect(lastSignal?.aborted).toBe(false);
+
+      // If the user leaves Notes immediately while a disarm call is in flight, abort it.
+      await vi.advanceTimersByTimeAsync(200);
+      let releaseSlow!: () => void;
+      const slow = new Promise<void>((resolve) => {
+        releaseSlow = resolve;
+      });
+      at.front = { pid: 100, windowId: 11 };
+      const { call: callSlow, at: atSlow } = user({ pid: 100, windowId: 11 }, 2000, {
+        tools: {
+          bring_to_front: async (_args, options) => {
+            lastSignal = options?.signal;
+            await slow;
+            return answer({});
+          },
+        },
+        engine: {
+          holds: {
+            keepBack: async (_app, keepEvents) => {
+              events = keepEvents;
+              return { isOver: false, end: async () => undefined };
+            },
+            letForward: async () => ({ isOver: false, end: async () => undefined }),
+          },
+        },
+      });
+      atSlow.front = safari;
+      await callSlow("computer_act", { app: "Notes", steps: [click("Save")] });
+      atSlow.front = { pid: 100, windowId: 11 };
+      events?.onChosen?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lastSignal?.aborted).toBe(false);
+      events?.onLeft?.(100);
+      expect(lastSignal?.aborted).toBe(true);
+      releaseSlow();
 
       // After the driver's window has expired, no extra bring_to_front is sent.
       await vi.advanceTimersByTimeAsync(6000);
-      notify?.({ pid: 100, windowId: 11 });
+      events?.onChosen?.({ pid: 100, windowId: 11 });
       await vi.advanceTimersByTimeAsync(0);
       expect(of("bring_to_front")).toHaveLength(1);
     } finally {

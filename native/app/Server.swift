@@ -103,9 +103,14 @@ final class Server {
       peer.send(["ok": true])
     } else if let app = request.keepBack {
       let id = onMain {
-        FrontGuard.shared.keep(app) { pid, windowId in
-          peer.send(["chosen": ["pid": pid, "windowId": windowId]])
-        }
+        FrontGuard.shared.keep(
+          app,
+          onChosen: { pid, windowId in
+            peer.send(["chosen": ["pid": pid, "windowId": windowId]])
+          },
+          onLeft: { pid in
+            peer.send(["left": ["pid": pid]])
+          })
       }
       peer.send(["ok": true])
       peer.waitForEnd()
