@@ -449,9 +449,14 @@ import Carbon.HIToolbox
     }
 
     // Only treat held modifiers as a switch when a switch key (Cmd+Tab/Cmd+`/Cmd+Space/Ctrl+Arrow) or the switcher was seen.
+    let switchKeyDown =
+      held.contains(.command)
+      && (CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Tab))
+        || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_ANSI_Grave))
+        || CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Space)))
     let wasExplicitSwitch =
       -explicitSwitchAt.timeIntervalSinceNow < Self.choiceTime || isSpotlightOpen
-    let hadSwitchHeld = !held.isEmpty && (sawSwitchKey || isAppSwitcherOpen)
+    let hadSwitchHeld = !held.isEmpty && (sawSwitchKey || switchKeyDown || isAppSwitcherOpen)
     let choseThisApp =
       !justLeft && -choseAt.timeIntervalSinceNow < Self.choiceTime
       && (chosePid == nil || chosePid == pid)
@@ -485,7 +490,7 @@ import Carbon.HIToolbox
           notifyChosen(choice)
           scheduleKeyRepair(choice)
         }
-      } else if lifts == 0, let prevPid, prevPid != pid, keeps(prevPid) {
+      } else if lifts == 0, isChosen, userChoice == nil, let prevPid, prevPid != pid, keeps(prevPid) {
         // The user switched away from a kept app (e.g. via Cmd+Tab to App B): consume the wildcard switch window
         // and block stale driver bring_to_front bounces back to `prevPid`.
         choseAt = Date.distantPast
@@ -512,7 +517,7 @@ import Carbon.HIToolbox
     if sender != 0 && (sender == driver.processIdentifier || sender == getpid()) { return }
     if type == .keyDown {
       let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
-      // Only notice system app/window/space switch shortcuts; never inspect or record ordinary keys.
+      // Check keycode strictly for system app/window/space switch shortcuts; keep and record no keystrokes.
       let isSwitchKey =
         (event.flags.contains(.maskCommand)
           && (code == kVK_Tab || code == kVK_ANSI_Grave || code == kVK_Space))
@@ -526,8 +531,11 @@ import Carbon.HIToolbox
         chosePid = nil
         explicitSwitchAt = now
         leftApp = nil
-        if let old = userChoice { notifyLeft(old.pid) }
-        userChoice = nil
+        // Do not cancel a UserChoice created milliseconds ago by this exact shortcut's activation racing ahead of the tap.
+        if let old = userChoice, -old.at.timeIntervalSinceNow > 0.05 {
+          notifyLeft(old.pid)
+          userChoice = nil
+        }
       }
       return
     }
@@ -566,23 +574,19 @@ import Carbon.HIToolbox
 
   private func sawModifiers(_ now: NSEvent.ModifierFlags) {
     let released = held.subtracting(now)
-    if !released.isEmpty {
-      let switcher = released.contains(.command) && isAppSwitcherOpen
-      if sawSwitchKey || switcher {
-        let at = Date()
-        choseAt = at
-        chosePid = nil
-        explicitSwitchAt = at
-        leftApp = nil
-      }
-      if now.isEmpty { sawSwitchKey = false }
-    }
-    if !now.isEmpty || !held.isEmpty {
-      if sawSwitchKey, let old = userChoice {
+    let switcher = released.contains(.command) && isAppSwitcherOpen
+    if !released.isEmpty, sawSwitchKey || switcher {
+      let at = Date()
+      choseAt = at
+      chosePid = nil
+      explicitSwitchAt = at
+      leftApp = nil
+      if let old = userChoice, -old.at.timeIntervalSinceNow > 0.05 {
         notifyLeft(old.pid)
         userChoice = nil
       }
     }
+    if now.isEmpty { sawSwitchKey = false }
     held = now
   }
 
@@ -595,15 +599,26 @@ import Carbon.HIToolbox
     let inTrafficLights = hit?.bounds.map { Self.isInTrafficLights(cgPoint, in: $0) } ?? false
 
     if let hit, hit.layer == 0, plain, keeps(hit.pid) {
-      let prev = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? users?.processIdentifier
+      // The listen-only tap can arrive ~1 ms after WindowServer already flipped frontmostApplication to hit.pid;
+      // prefer `users` (still the previous app) or an existing choice's previousPid so driver send-backs are still caught.
+      let existing = (userChoice?.pid == hit.pid) ? userChoice : nil
+      let wsPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      let prev = [users?.processIdentifier, wsPid, existing?.previousPid]
+        .compactMap { $0 }
+        .first { $0 != hit.pid }
       clickedAt = now
       choseAt = now
       chosePid = hit.pid
       leftApp = nil
+      if var same = existing, same.window == hit.window, -same.at.timeIntervalSinceNow < 0.25 {
+        same.pendingUntil = now.addingTimeInterval(Self.pendingTime)
+        userChoice = same
+        return
+      }
       choiceSeq += 1
       let choice = UserChoice(
         id: choiceSeq, pid: hit.pid, window: hit.window,
-        previousPid: prev == hit.pid ? nil : prev, at: now, cgPoint: cgPoint,
+        previousPid: prev, at: now, cgPoint: cgPoint,
         pendingUntil: now.addingTimeInterval(Self.pendingTime))
       userChoice = choice
       // Never run the non-activation fallback on traffic-light close/minimize/zoom clicks.

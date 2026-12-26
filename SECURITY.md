@@ -43,8 +43,8 @@ An agent can be wrong, or be talked into something by text it reads on the scree
   15 minutes. Quitting the app counts as a call on its windows. Cancelling in your MCP client ends the call you cancel; closing
   the client ends all of its work.
 - **It works behind you.** An app that puts itself in front while an agent works in it is sent back, so that what you type does
-  not end up in there. To tell your choice from the app's, Vixi watches for clicks and for the Command and Control keys while
-  an agent works. It does not see what you type.
+  not end up in there. To tell your choice from the app's, Vixi watches for clicks, the Command and Control keys, and system
+  switch shortcuts while an agent works. To spot a switch shortcut it checks each key's code, and keeps and records none.
 - **A record.** Every action is a line in `~/.vixi-computer/audit.jsonl`: which session, app, window and steps, without the text
   that was typed.
 
