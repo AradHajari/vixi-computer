@@ -11,8 +11,10 @@ struct Click: Decodable {
 
   private static let press = 0.03
 
-  func send(to window: UInt32) throws {
-    let target = try Target.find(window)
+  func send(to window: UInt32, expectedPid: pid_t? = nil, stopped: @escaping () -> Bool = { false })
+    throws
+  {
+    let target = try Target.find(window, expectedPid: expectedPid)
     guard at.count == 2, (0...3).contains(count) else {
       throw PenError(code: "invalid", message: "not a click")
     }
@@ -34,6 +36,7 @@ struct Click: Decodable {
       Thread.sleep(forTimeInterval: 0.016)
       if count == 0 { move() }
       for click in stride(from: 1, through: count, by: 1) {
+        if stopped() { throw PenError(code: "stopped", message: "stopped") }
         if KeyWindow.isBlockedByUser(pid: target.pid, window: target.window) {
           throw PenError(
             code: "user_active",

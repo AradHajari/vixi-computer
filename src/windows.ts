@@ -106,6 +106,11 @@ export class WindowDirectory {
     return windowId === undefined ? undefined : this.targets.get(windowId);
   }
 
+  /** All windows currently known from the last listing. */
+  listCached(): AppWindow[] {
+    return [...this.targets.values()];
+  }
+
   /** The windows of an app in the last listing, its main window first. */
   ofApp(app: Pick<Target, "pid"> | Pick<Target, "appId">): AppWindow[] {
     return [...this.targets.values()].filter((window) =>

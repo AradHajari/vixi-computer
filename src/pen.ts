@@ -8,6 +8,7 @@ const SPACING = 4;
 
 export interface PenJob {
   readonly windowId: number;
+  readonly pid?: number | undefined;
   /** In the window's own points. */
   readonly strokes: ReadonlyArray<ReadonlyArray<WindowPoint>>;
   /** From press to release of each stroke, by default as long as its length asks for. An app that is slow to follow takes longer. */
@@ -38,8 +39,13 @@ export interface Presses {
 export interface Pen {
   /** An abort lifts the pen where it is. */
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void>;
-  click(windowId: number, click: Click, signal: AbortSignal): Promise<void>;
-  press(windowId: number, presses: Presses, signal: AbortSignal): Promise<void>;
+  click(windowId: number, click: Click, signal: AbortSignal, expectedPid?: number): Promise<void>;
+  press(
+    windowId: number,
+    presses: Presses,
+    signal: AbortSignal,
+    expectedPid?: number,
+  ): Promise<void>;
 }
 
 export class PenError extends Error {

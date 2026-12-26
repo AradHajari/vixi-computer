@@ -54,6 +54,7 @@ export function connectDaemon(socketPath = defaultSocketPath()): Promise<DaemonC
 function wrap(socket: NodeNet.Socket): DaemonClient {
   let nextId = 1;
   let buffer = "";
+  let searchFrom = 0;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   const listeners = new Set<(event: DaemonEvent) => void>();
   const closeListeners = new Set<() => void>();
@@ -63,9 +64,10 @@ function wrap(socket: NodeNet.Socket): DaemonClient {
   socket.on("data", (chunk: string) => {
     buffer += chunk;
     let newline: number;
-    while ((newline = buffer.indexOf("\n")) >= 0) {
+    while ((newline = buffer.indexOf("\n", searchFrom)) >= 0) {
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
+      searchFrom = 0;
       if (line.length === 0) continue;
       if (Buffer.byteLength(line, "utf8") > MAX_BUFFER_BYTES) {
         buffer = "";
@@ -100,8 +102,10 @@ function wrap(socket: NodeNet.Socket): DaemonClient {
         entry.reject(new DaemonError(err?.code ?? "internal", err?.message ?? "daemon error"));
       }
     }
+    searchFrom = buffer.length;
     if (buffer.length > MAX_BUFFER_BYTES) {
       buffer = "";
+      searchFrom = 0;
       socket.destroy();
     }
   });

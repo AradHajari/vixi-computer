@@ -8,8 +8,14 @@ import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
 
 import { ConsentStore } from "../src/consent.ts";
+import {
+  connectOrStartDaemon,
+  isOlder,
+  parseSemver,
+  supportsFormElicitation,
+} from "../src/mcpServer.ts";
 import type { DaemonRequest } from "../src/protocol.ts";
-import { VERSION } from "../src/version.ts";
+import { DAEMON_PROTOCOL, VERSION } from "../src/version.ts";
 import { tempDir } from "./helpers.ts";
 
 async function bundle() {
@@ -56,7 +62,7 @@ describe("connections", () => {
           if (req.method === "tool.call" && req.params.name === "computer_list") return;
           const result =
             req.method === "version"
-              ? { version: VERSION }
+              ? { version: VERSION, protocol: DAEMON_PROTOCOL }
               : { status: "ok", result: { computer: hostname() } };
           socket.write(JSON.stringify({ id: req.id, ok: true, result }) + "\n");
         });
@@ -129,4 +135,57 @@ describe("connections", () => {
     now += 300000;
     expect(store.list()).toHaveLength(0);
   });
+
+  it("validates semver strictly and detects MCP 2025-11-25 form elicitation", () => {
+    expect(parseSemver("2.0.6")).toEqual([2, 0, 6]);
+    expect(parseSemver("2.0.6-rc.1")).toEqual([2, 0, 6]);
+    expect(parseSemver("not-a-version")).toBeUndefined();
+    expect(isOlder("not-a-version", "2.0.6")).toBe(true);
+    expect(isOlder("2.0.5", "2.0.6")).toBe(true);
+    expect(isOlder("2.0.6", "2.0.6")).toBe(false);
+
+    expect(supportsFormElicitation(undefined)).toBe(false);
+    expect(supportsFormElicitation({})).toBe(false);
+    expect(supportsFormElicitation({ elicitation: null })).toBe(false);
+    expect(supportsFormElicitation({ elicitation: [] })).toBe(false);
+    expect(supportsFormElicitation({ elicitation: {} })).toBe(true);
+    expect(supportsFormElicitation({ elicitation: { form: {} } })).toBe(true);
+    expect(supportsFormElicitation({ elicitation: { form: {}, url: {} } })).toBe(true);
+    expect(supportsFormElicitation({ elicitation: { url: {} } })).toBe(false);
+    expect(supportsFormElicitation({ elicitation: { form: null } })).toBe(false);
+    expect(supportsFormElicitation({ elicitation: { form: true } })).toBe(false);
+    expect(supportsFormElicitation({ elicitation: { form: [] } })).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses an incompatible older or lower-protocol daemon that ignores shutdown",
+    async () => {
+      const sock = join(tempDir(), "daemon.sock");
+      const sockets = new Set<import("node:net").Socket>();
+      const server = createServer((socket) => {
+        sockets.add(socket);
+        socket.on("close", () => sockets.delete(socket));
+        createInterface({ input: socket }).on("line", (line) => {
+          const req = JSON.parse(line) as { id: number; method: string };
+          // Same package version, older protocol revision (or unversioned 0.1.0), and ignores shutdown.
+          const result =
+            req.method === "version"
+              ? { version: VERSION, protocol: DAEMON_PROTOCOL - 1 }
+              : { ok: false };
+          socket.write(JSON.stringify({ id: req.id, ok: true, result }) + "\n");
+        });
+      });
+      server.listen(sock);
+      await once(server, "listening");
+      try {
+        await expect(connectOrStartDaemon(sock)).rejects.toThrow(
+          /incompatible vixi-computer daemon/,
+        );
+      } finally {
+        for (const s of sockets) s.destroy();
+        server.close();
+      }
+    },
+    15_000,
+  );
 });

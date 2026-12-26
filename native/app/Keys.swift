@@ -29,9 +29,10 @@ struct Keys {
 
   /// `mouse` is where the agent's was last: such apps send keys to what is there. `stopped` is asked before every key.
   static func press(
-    _ keys: [KeyPress], window: UInt32, mouse: CGPoint?, stopped: @escaping () -> Bool
+    _ keys: [KeyPress], window: UInt32, expectedPid: pid_t? = nil, mouse: CGPoint?,
+    stopped: @escaping () -> Bool
   ) throws {
-    let target = try Target.find(window)
+    let target = try Target.find(window, expectedPid: expectedPid)
     try target.activate(mouse: mouse)
     let keyboard = Keys(target: try target.ofKeyboard(), stopped: stopped)
     for key in keys {

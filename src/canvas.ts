@@ -44,7 +44,8 @@ export class Canvas {
     const drawing = { action: "drag", label: desk.words.drawing } as const;
     await desk.show(run, window, { ...drawing, at: paths[0]![0]! });
     const moved = (at: WindowPoint) => pointer.follow(windowId, { ...drawing, at, live: true });
-    const draw = () => pen.draw({ windowId, strokes: paths, ms }, run.signal, moved);
+    const draw = () =>
+      pen.draw({ windowId, pid: window.pid, strokes: paths, ms }, run.signal, moved);
     try {
       await desk.usePen(run, window, draw);
     } catch (error) {

@@ -51,6 +51,7 @@ export type OverlayEvent =
   | { readonly event: "disconnected" };
 
 export interface Overlay {
+  readonly pid?: number | undefined;
   set(windowId: number, state: OverlayState, app: string): void;
   cursor(windowId: number, message: CursorMessage): Promise<Arrival>;
   follow(windowId: number, message: CursorMessage): void;
@@ -89,6 +90,10 @@ export class NativeOverlay implements Overlay {
   constructor(language?: Language, spawn: () => ChildLike | undefined = spawnOverlay) {
     this.language = language;
     this.spawn = spawn;
+  }
+
+  get pid(): number | undefined {
+    return this.child?.pid;
   }
 
   set(windowId: number, state: OverlayState, app: string): void {

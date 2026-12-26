@@ -5,6 +5,7 @@ import type * as NodeStream from "node:stream";
 import { VERSION } from "../version.ts";
 
 export interface ChildLike {
+  readonly pid?: number | undefined;
   readonly stdin: NodeStream.Writable | null;
   readonly stdout: NodeStream.Readable | null;
   kill(signal?: NodeJS.Signals): boolean;
@@ -128,6 +129,7 @@ export class McpStdioDriver implements Driver {
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
   private buffer = "";
+  private searchFrom = 0;
   private closed = false;
   private tail: Promise<unknown> = Promise.resolve();
   private closing: () => void = () => undefined;
@@ -190,13 +192,15 @@ export class McpStdioDriver implements Driver {
     this.buffer += chunk;
     if (Buffer.byteLength(this.buffer, "utf8") > MAX_LINE_BYTES) {
       this.buffer = "";
+      this.searchFrom = 0;
       void this.close(100);
       return;
     }
     let newline: number;
-    while ((newline = this.buffer.indexOf("\n")) >= 0) {
+    while ((newline = this.buffer.indexOf("\n", this.searchFrom)) >= 0) {
       const line = this.buffer.slice(0, newline);
       this.buffer = this.buffer.slice(newline + 1);
+      this.searchFrom = 0;
       if (!line.trim()) continue;
       let message: { id?: number; method?: string; result?: unknown; error?: { message?: string } };
       try {
@@ -212,6 +216,7 @@ export class McpStdioDriver implements Driver {
         entry.reject(new DriverTransportError("rpc_error", message.error.message ?? "rpc error"));
       else entry.resolve(message.result);
     }
+    this.searchFrom = this.buffer.length;
   }
 
   private failAll(): void {

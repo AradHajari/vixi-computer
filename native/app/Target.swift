@@ -103,6 +103,40 @@ enum SkyLight {
     return box.flatMap(CGRect.init(dictionaryRepresentation:))
   }
 
+  /// Whether a point (in window-local points) is free of any higher-layer window or same-app window above `window`.
+  /// Ignores only Vixi's own overlay (`ignorePid`). Ordinary layer-0 windows of other apps are fine because activation raises
+  /// `window` above them. Returns false on any ambiguity (fail closed).
+  static func coverAt(pid: pid_t, window: CGWindowID, at point: CGPoint, ignorePid: pid_t?) -> Bool {
+    guard
+      let all = CGWindowListCopyWindowInfo(
+        [.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]],
+      let idx = all.firstIndex(where: { $0[kCGWindowNumber as String] as? CGWindowID == window })
+    else { return false }
+    let target = all[idx]
+    guard
+      target[kCGWindowOwnerPID as String] as? pid_t == pid,
+      let targetLayer = target[kCGWindowLayer as String] as? Int,
+      let box = target[kCGWindowBounds as String] as? NSDictionary,
+      let targetFrame = CGRect(dictionaryRepresentation: box)
+    else { return false }
+    let screenPoint = CGPoint(x: targetFrame.origin.x + point.x, y: targetFrame.origin.y + point.y)
+    guard targetFrame.contains(screenPoint) else { return false }
+    for above in all[..<idx] {
+      let otherPid = above[kCGWindowOwnerPID as String] as? pid_t ?? 0
+      if let ignorePid, otherPid == ignorePid { continue }
+      let alpha = above[kCGWindowAlpha as String] as? Double ?? 1.0
+      if alpha <= 0 { continue }
+      guard
+        let otherBox = above[kCGWindowBounds as String] as? NSDictionary,
+        let otherFrame = CGRect(dictionaryRepresentation: otherBox)
+      else { return false }
+      guard otherFrame.contains(screenPoint) else { continue }
+      let otherLayer = above[kCGWindowLayer as String] as? Int ?? 0
+      if otherLayer > targetLayer || otherPid == pid { return false }
+    }
+    return true
+  }
+
   /// Puts a window and its app in front, and none of the app's other windows.
   static func bringForward(window: CGWindowID) {
     let asTheUser: UInt32 = 0x200
@@ -170,8 +204,8 @@ struct Target {
   /// Which presses belong together.
   let gesture = Int64(DispatchTime.now().uptimeNanoseconds & 0x3FFF_FFFF)
 
-  /// The window as it is now.
-  static func find(_ window: UInt32) throws -> Target {
+  /// The window as it is now. When `expectedPid` is provided, rejects reused window IDs owned by another process.
+  static func find(_ window: UInt32, expectedPid: pid_t? = nil) throws -> Target {
     guard AXIsProcessTrusted() else {
       throw PenError(code: "not_trusted", message: "Vixi Computer Use needs Accessibility")
     }
@@ -185,6 +219,9 @@ struct Target {
       let box = info[kCGWindowBounds as String] as? NSDictionary,
       let frame = CGRect(dictionaryRepresentation: box)
     else { throw PenError(code: "not_found", message: "the window is gone") }
+    if let expectedPid, pid != expectedPid {
+      throw PenError(code: "not_found", message: "window owner changed")
+    }
     return Target(window: window, pid: pid, frame: frame)
   }
 

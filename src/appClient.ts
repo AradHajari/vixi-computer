@@ -5,6 +5,7 @@ import * as NodeNet from "node:net";
 import type { GuardedApp, Hold, Holds, KeepBackEvents } from "./frontGuard.ts";
 import { UserActiveError, type Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
+import type { RawElement } from "./passwords.ts";
 import type { AppIdentity } from "./policy.ts";
 import { PenError, type Click, type Pen, type PenJob, type Presses } from "./pen.ts";
 
@@ -31,12 +32,14 @@ export interface Focus {
   readonly at?: WindowPoint;
 }
 
-/** Live native check of a macOS window's title, document and whether it exposes no non-chrome AX controls. */
+/** Live native check of a macOS window's title, document, blankness and optional privacy-relevant controls. */
 export interface WindowProbe {
   readonly blank: boolean;
+  readonly complete?: boolean;
   readonly cgTitle?: string;
   readonly axTitle?: string;
   readonly document?: string;
+  readonly elements?: ReadonlyArray<RawElement>;
 }
 
 /** What the Dock does for an app that has no window to act on. */
@@ -63,9 +66,12 @@ type Answer = {
   readonly pid?: number;
   readonly windowId?: number;
   readonly blank?: boolean;
+  readonly complete?: boolean;
+  readonly clear?: boolean;
   readonly cgTitle?: string;
   readonly axTitle?: string;
   readonly document?: string;
+  readonly elements?: ReadonlyArray<RawElement>;
   readonly chosen?: { readonly pid?: number; readonly windowId?: number };
   readonly left?: { readonly pid?: number };
   readonly code?: string;
@@ -86,21 +92,45 @@ export class AppClient implements Pen, Holds, Dock {
 
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void> {
     const strokes = job.strokes.map((stroke) => stroke.flatMap((p) => [p.x, p.y]));
-    const request = { windowId: job.windowId, strokes, ms: job.ms };
+    const request = {
+      ...(job.pid === undefined ? {} : { pid: job.pid }),
+      windowId: job.windowId,
+      strokes,
+      ms: job.ms,
+    };
     return this.ask(request, { signal, silenceMs: SILENCE_MS }, (answer) => {
       if (answer.at) return void moved({ x: answer.at[0], y: answer.at[1] });
       return isDone(answer);
     });
   }
 
-  click(windowId: number, { at, ...click }: Click, signal: AbortSignal): Promise<void> {
-    const request = { windowId, click: { ...click, at: [at.x, at.y] } };
+  click(
+    windowId: number,
+    { at, ...click }: Click,
+    signal: AbortSignal,
+    expectedPid?: number,
+  ): Promise<void> {
+    const request = {
+      ...(expectedPid === undefined ? {} : { pid: expectedPid }),
+      windowId,
+      click: { ...click, at: [at.x, at.y] },
+    };
     return this.ask(request, { signal, silenceMs: SILENCE_MS }, isDone);
   }
 
-  press(windowId: number, { keys, mouse }: Presses, signal: AbortSignal): Promise<void> {
+  press(
+    windowId: number,
+    { keys, mouse }: Presses,
+    signal: AbortSignal,
+    expectedPid?: number,
+  ): Promise<void> {
     const silenceMs = SILENCE_MS + keys.length * KEY_MS;
-    const request = { windowId, keys, ...(mouse ? { mouse: [mouse.x, mouse.y] } : {}) };
+    const request = {
+      ...(expectedPid === undefined ? {} : { pid: expectedPid }),
+      windowId,
+      keys,
+      ...(mouse ? { mouse: [mouse.x, mouse.y] } : {}),
+    };
     return this.ask(request, { signal, silenceMs }, isDone);
   }
 
@@ -121,9 +151,9 @@ export class AppClient implements Pen, Holds, Dock {
     }).catch(() => ({}));
   }
 
-  /** Live check of a window's title, document, and whether it has no non-chrome AX controls. */
+  /** Live check of a window's title, document, blankness and optional bounded privacy controls. */
   windowState(
-    window: { pid: number; windowId: number },
+    window: { pid: number; windowId: number; inspect?: boolean; skipTableCells?: boolean },
     signal?: AbortSignal,
   ): Promise<WindowProbe | undefined> {
     return this.ask(
@@ -134,9 +164,11 @@ export class AppClient implements Pen, Holds, Dock {
         return {
           value: {
             blank: answer.blank,
+            ...(typeof answer.complete === "boolean" ? { complete: answer.complete } : {}),
             ...(typeof answer.cgTitle === "string" ? { cgTitle: answer.cgTitle } : {}),
             ...(typeof answer.axTitle === "string" ? { axTitle: answer.axTitle } : {}),
             ...(typeof answer.document === "string" ? { document: answer.document } : {}),
+            ...(Array.isArray(answer.elements) ? { elements: answer.elements } : {}),
           },
         };
       },
@@ -144,6 +176,40 @@ export class AppClient implements Pen, Holds, Dock {
       if (signal?.aborted) throw error;
       return undefined;
     });
+  }
+
+  /** Whether a window-local point is free of higher-layer or same-app covering windows (ignoring only Vixi's overlay). */
+  coverAt(
+    window: { pid: number; windowId: number; at: WindowPoint; ignorePid?: number },
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const { pid, windowId, at, ignorePid } = window;
+    const request = {
+      coverAt: {
+        pid,
+        windowId,
+        at: [at.x, at.y],
+        ...(ignorePid === undefined ? {} : { ignorePid }),
+      },
+    };
+    return this.ask(request, { ...(signal ? { signal } : {}), silenceMs: ANSWER_MS }, (answer) => ({
+      value: answer.clear === true,
+    })).catch((error: unknown) => {
+      if (signal?.aborted) throw error;
+      return false;
+    });
+  }
+
+  /** Lightweight lock-screen check. Retries once on transient error, then fails closed (`true`). */
+  async isLocked(): Promise<boolean> {
+    const query = () =>
+      this.ask({ lock: true }, { silenceMs: ANSWER_MS }, ({ locked }) => ({
+        value: typeof locked === "boolean" ? locked : undefined,
+      })).catch(() => undefined);
+    const first = await query();
+    if (first !== undefined) return first;
+    const second = await query();
+    return second ?? true;
   }
 
   /** The address of the spreadsheet cell at a point of a window, if its app says so. */
@@ -204,15 +270,18 @@ export class AppClient implements Pen, Holds, Dock {
   }
 
   keepBack({ appId, pid }: GuardedApp, events?: KeepBackEvents): Promise<Hold> {
-    return this.hold({ keepBack: { id: appId, pid } }, events);
+    return this.hold({ keepBack: { id: appId, pid } }, events, false);
   }
 
   letForward(holdsKeys: boolean): Promise<Hold> {
-    return this.hold({ letForward: { holdsKeys } });
+    return this.hold({ letForward: { holdsKeys } }, undefined, holdsKeys);
   }
 
-  /** Lasts as long as its connection. Without an answer the native app does not do it, and nothing else is different. */
-  private hold(request: unknown, events?: KeepBackEvents): Promise<Hold> {
+  /**
+   * Lasts as long as its connection. When `strict` is true (keyboard hold for foreground work), requires a verified
+   * `{ ok: true }` acknowledgement before resolving and rejects with `UserActiveError` on failure, timeout or close.
+   */
+  private hold(request: unknown, events?: KeepBackEvents, strict = false): Promise<Hold> {
     const socket = NodeNet.createConnection(this.socketPath);
     socket.unref();
     socket.setEncoding("utf8");
@@ -239,19 +308,25 @@ export class AppClient implements Pen, Holds, Dock {
       },
     };
     socket.write(`${JSON.stringify(request)}\n`);
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       let settled = false;
       let buffer = "";
-      const done = () => {
+      const succeed = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         resolve(hold);
       };
+      const failHold = (message: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.destroy();
+        if (strict) reject(new UserActiveError(message));
+        else resolve(hold);
+      };
       // Keep the socket flowing so unread response chunks can never stall socket "close".
       socket.on("data", (chunk: string) => {
-        done();
-        if (!events?.onChosen && !events?.onLeft) return;
         const lines = (buffer + chunk).split("\n");
         buffer = lines.pop() ?? "";
         if (buffer.length > MAX_LINE) buffer = "";
@@ -259,6 +334,14 @@ export class AppClient implements Pen, Holds, Dock {
           if (!line || line.length > MAX_LINE) continue;
           try {
             const answer = JSON.parse(line) as Answer;
+            if (!settled) {
+              if (answer.ok === true) succeed();
+              else if (answer.ok === false || answer.error !== undefined) {
+                failHold(answer.error ?? "could not hold user keyboard");
+                return;
+              }
+            }
+            if (!events?.onChosen && !events?.onLeft) continue;
             if (typeof answer.chosen?.pid === "number") {
               events.onChosen?.({
                 pid: answer.chosen.pid,
@@ -275,9 +358,9 @@ export class AppClient implements Pen, Holds, Dock {
           }
         }
       });
-      const timer = setTimeout(done, ANSWER_MS);
+      const timer = setTimeout(() => failHold("timed out waiting for keyboard hold"), ANSWER_MS);
       timer.unref();
-      void closed.then(done);
+      void closed.then(() => failHold("native helper closed before confirming keyboard hold"));
     });
   }
 

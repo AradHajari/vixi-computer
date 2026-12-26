@@ -103,9 +103,13 @@ export interface DeskOptions {
   readonly pen?: Pen;
   readonly focus?: (window: { pid: number; windowId: number }) => Promise<Focus>;
   readonly windowState?: (
-    window: { pid: number; windowId: number },
+    window: { pid: number; windowId: number; inspect?: boolean; skipTableCells?: boolean },
     signal?: AbortSignal,
   ) => Promise<WindowProbe | undefined>;
+  readonly coverAt?: (
+    window: { pid: number; windowId: number; at: WindowPoint },
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
   readonly makeKey?: (window: { pid: number; windowId: number; again?: boolean }) => Promise<void>;
   /** The address of the spreadsheet cell at a point of a window, if the app says so. */
   readonly cellAt?: (
@@ -135,6 +139,7 @@ export class Desk {
   readonly pen: Pen | undefined;
   readonly focus: NonNullable<DeskOptions["focus"]>;
   readonly windowState: DeskOptions["windowState"];
+  readonly coverAt: DeskOptions["coverAt"];
   /** The processes that have said what has their keyboard. Some never do. */
   readonly telling = new Set<number>();
   readonly makeKey: NonNullable<DeskOptions["makeKey"]>;
@@ -158,7 +163,10 @@ export class Desk {
   /** When cua-driver last sent background input to each process (its send-back window lasts ~2 s). */
   private readonly drivenAt = new Map<number, number>();
   private readonly drivenActive = new Map<number, number>();
-  private readonly chosenAt = new Map<number, number>();
+  private readonly chosenAt = new Map<
+    number,
+    { readonly at: number; readonly windowId?: number }
+  >();
   private readonly chosenRuns = new Map<number, AbortController>();
   /** Remote viewers of the windows: they get a new picture sooner when something happens. */
   private readonly live: Pick<StreamHub, "isWatching" | "bump">;
@@ -175,6 +183,7 @@ export class Desk {
       return focus;
     };
     this.windowState = options.windowState;
+    this.coverAt = options.coverAt;
     this.makeKey = options.makeKey ?? (async () => undefined);
     this.cellAt = options.cellAt ?? (async () => undefined);
     this.guard =
@@ -289,8 +298,12 @@ export class Desk {
     const driven = this.drivenAt.get(pid);
     const active = (this.drivenActive.get(pid) ?? 0) > 0;
     if (!active && (driven === undefined || now - driven > 5000)) return;
-    if (now - (this.chosenAt.get(pid) ?? -Infinity) < 150) return;
-    this.chosenAt.set(pid, now);
+    const prev = this.chosenAt.get(pid);
+    if (prev && prev.windowId === front.windowId && now - prev.at < 150) return;
+    this.chosenAt.set(pid, {
+      at: now,
+      ...(front.windowId === undefined ? {} : { windowId: front.windowId }),
+    });
     this.chosenRuns.get(pid)?.abort();
     const controller = new AbortController();
     this.chosenRuns.set(pid, controller);
@@ -300,9 +313,7 @@ export class Desk {
         const current = await this.hooks.frontmost();
         if (
           current?.pid !== pid ||
-          (front.windowId !== undefined &&
-            current.windowId !== undefined &&
-            current.windowId !== front.windowId)
+          (front.windowId !== undefined && current.windowId !== front.windowId)
         ) {
           throw new UserActiveError("user switched away");
         }
@@ -367,6 +378,15 @@ export class Desk {
       memory.keep(({ windowId, pid }) => this.windows.known(windowId)?.pid === pid);
     }
     this.pointer.keep((windowId) => this.windows.known(windowId) !== undefined);
+    // Prune PID-keyed caches for processes that no longer have any live windows so PID reuse stays clean.
+    const livePids = new Set(this.windows.listCached().map((w) => w.pid));
+    if (livePids.size > 0) {
+      for (const pid of this.telling) if (!livePids.has(pid)) this.telling.delete(pid);
+      for (const pid of this.drivenAt.keys()) {
+        if (!livePids.has(pid) && !(this.drivenActive.get(pid) ?? 0)) this.drivenAt.delete(pid);
+      }
+      for (const pid of this.chosenAt.keys()) if (!livePids.has(pid)) this.chosenAt.delete(pid);
+    }
   }
 
   /** Asks the user where that is needed, and throws the question. One-time approvals that it uses up go into `spent`. */
@@ -502,11 +522,12 @@ export class Desk {
    * Puts a window in front of everything, for a step whose click goes to whatever is on the screen at that place. Returns
    * whether it came: it must not be clicked if it did not, as another app's window may be there.
    */
-  async raise(run: Run, window: AppWindow): Promise<boolean> {
+  async raise(run: Run, window: AppWindow, point?: WindowPoint): Promise<boolean> {
     const { pid, windowId } = window;
     // By the driver: for a while after a step in the background it sends the app back if anyone else does this.
     const raised = await this.drive(run, "bring_to_front", {}, window);
     if (raised.isError) return false;
+    if (isOccludedAt(raised.data, window, point)) return false;
     for (const until = this.now() + RAISE_MS; ;) {
       const front = await this.hooks.frontmost();
       if (!front) return this.platform !== "darwin";
@@ -545,4 +566,44 @@ export class Desk {
     const window = this.windows.known(windowId);
     if (window) void this.system("bring_to_front", windowArgs(window)).catch(() => undefined);
   }
+}
+
+/** Whether `bring_to_front` reported an occluding window covering `point` (or obstructing the window when no point is given). */
+function isOccludedAt(data: Args, window: AppWindow, point?: WindowPoint): boolean {
+  const effect = data.exact_window_effect as
+    | {
+        readonly unobstructed?: unknown;
+        readonly occluding_window?: {
+          readonly bounds?: {
+            readonly x?: unknown;
+            readonly y?: unknown;
+            readonly width?: unknown;
+            readonly height?: unknown;
+          };
+        };
+      }
+    | undefined;
+  const occluder = (effect?.occluding_window ?? data.occluding_window) as
+    | {
+        readonly bounds?: {
+          readonly x?: unknown;
+          readonly y?: unknown;
+          readonly width?: unknown;
+          readonly height?: unknown;
+        };
+      }
+    | undefined;
+  if (!occluder && effect?.unobstructed !== false) return false;
+  if (!point || !window.bounds) return effect?.unobstructed === false || occluder !== undefined;
+  const b = occluder?.bounds;
+  const x = num(b?.x);
+  const y = num(b?.y);
+  const width = num(b?.width);
+  const height = num(b?.height);
+  if (x === undefined || y === undefined || width === undefined || height === undefined) {
+    return true;
+  }
+  const sx = window.bounds.x + point.x;
+  const sy = window.bounds.y + point.y;
+  return sx >= x && sx <= x + width && sy >= y && sy <= y + height;
 }

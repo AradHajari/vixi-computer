@@ -3,6 +3,7 @@ import AppKit
 
 struct PenJob {
   let window: UInt32
+  let expectedPid: pid_t?
   let strokes: [[CGPoint]]
   /// Seconds from press to release of each stroke. Without it, the pen goes at its own speed.
   let duration: Double?
@@ -10,7 +11,7 @@ struct PenJob {
   private static let maxPoints = 100_000
 
   /// Each stroke as x, y, x, y and so on.
-  init(window: UInt32, strokes flat: [[Double]], ms: Double?) throws {
+  init(window: UInt32, expectedPid: pid_t? = nil, strokes flat: [[Double]], ms: Double?) throws {
     guard flat.allSatisfy({ $0.count >= 4 && $0.count % 2 == 0 }) else {
       throw PenError(code: "invalid", message: "a stroke needs pairs of coordinates")
     }
@@ -20,6 +21,7 @@ struct PenJob {
     guard !strokes.isEmpty, strokes.reduce(0, { $0 + $1.count }) <= Self.maxPoints
     else { throw PenError(code: "invalid", message: "a stroke needs at least two points") }
     self.window = window
+    self.expectedPid = expectedPid
     duration = ms.map { min(max($0, 0), 10_000) / 1000 }
   }
 }
@@ -109,7 +111,7 @@ final class Pen {
 
   /// The window as it is now: it may have moved since the last stroke.
   private func find(_ stroke: [CGPoint]) throws -> Target {
-    let target = try Target.find(job.window)
+    let target = try Target.find(job.window, expectedPid: job.expectedPid)
     let inside = CGRect(origin: .zero, size: target.frame.size)
     guard stroke.allSatisfy(inside.contains) else {
       throw PenError(code: "invalid", message: "a point lies outside the window")

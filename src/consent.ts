@@ -365,6 +365,14 @@ export class ConsentStore {
   audit(entry: Record<string, unknown>): void {
     try {
       ensurePrivateDir(this.home);
+      try {
+        const stat = NodeFS.lstatSync(this.auditPath);
+        if (stat.isFile() && stat.size >= 10 * 1024 * 1024) {
+          NodeFS.renameSync(this.auditPath, `${this.auditPath}.1`);
+        }
+      } catch {
+        // File does not exist yet or cannot be rotated; append directly.
+      }
       const flags =
         NodeFS.constants.O_WRONLY |
         NodeFS.constants.O_APPEND |

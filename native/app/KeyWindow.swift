@@ -13,16 +13,18 @@ enum KeyWindow {
 
   struct Place: Equatable {
     let pid: pid_t
-    let window: CGWindowID?
+    let window: CGWindowID
   }
 
-  /// Where the user's keys go. Nil while the app in front does not know yet that it is.
+  /// Where the user's keys go. Nil while the app in front does not know yet that it is or has no verified focused window.
   static var place: Place? {
     guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, Float(patience))
-    guard app.value(kAXFrontmostAttribute) != false else { return nil }
-    return Place(pid: pid, window: app.element(kAXFocusedWindowAttribute)?.windowNumber)
+    guard app.value(kAXFrontmostAttribute) == true,
+      let window = app.element(kAXFocusedWindowAttribute)?.windowNumber
+    else { return nil }
+    return Place(pid: pid, window: window)
   }
 
   /// Whether the user's keys go back to the exact original process and window before buffered keys are replayed.
@@ -131,8 +133,8 @@ enum KeyWindow {
 
   /// Puts an app in front, with one window of it and no other, as when the user clicks on that window.
   static func bringForward(_ pid: pid_t, _ window: CGWindowID?) {
-    // What was on top may have been a bubble with a suggestion, gone since.
-    let wanted = window.flatMap { SkyLight.owner(of: $0) == nil ? nil : $0 }
+    // What was on top may have been a bubble with a suggestion, gone since. Verify ownership against `pid`.
+    let wanted = window.flatMap { SkyLight.owner(of: $0) == pid ? $0 : nil }
     guard let window = wanted ?? SkyLight.topWindow(of: pid) else { return }
     let wasInFront = users?.pid == pid
     SkyLight.bringForward(window: window)

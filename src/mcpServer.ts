@@ -17,7 +17,7 @@ import type {
   ToolOutcome,
 } from "./protocol.ts";
 import { COMPUTER_TOOLS, validateToolArgs } from "./tools.ts";
-import { VERSION } from "./version.ts";
+import { DAEMON_PROTOCOL, VERSION } from "./version.ts";
 
 const CLI_PATH = NodeURL.fileURLToPath(
   new URL(import.meta.url.endsWith(".ts") ? "./cli.ts" : "./cli.mjs", import.meta.url),
@@ -74,38 +74,101 @@ export function sanitizeDaemonEnv(env: NodeJS.ProcessEnv = process.env): Record<
   return out;
 }
 
-/** Whether version `a` is older than `b`, both "1.2.3" (tolerates prerelease suffixes). */
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** Strict semver parser (`major.minor.patch`, optional prerelease/build). Returns undefined on malformed strings. */
+export function parseSemver(v: string): readonly [number, number, number] | undefined {
+  const m = SEMVER_RE.exec(v.trim());
+  if (!m) return undefined;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+/** Whether version `a` is older than `b`. Returns true if `a` is malformed so callers fail closed. */
 export function isOlder(a: string, b: string): boolean {
-  const parse = (v: string) =>
-    v
-      .split("-")[0]!
-      .split(".")
-      .map((part) => {
-        const n = Number(part);
-        return Number.isFinite(n) ? n : 0;
-      });
-  const [x, y] = [parse(a), parse(b)];
+  const x = parseSemver(a);
+  const y = parseSemver(b);
+  if (!x || !y) return true;
   for (let i = 0; i < 3; i++) {
-    const difference = (x[i] ?? 0) - (y[i] ?? 0);
+    const difference = x[i]! - y[i]!;
     if (difference !== 0) return difference < 0;
   }
   return false;
 }
 
-/** The running daemon, or a new one if there is none. One left over from an older version is replaced. */
+/**
+ * Per MCP 2025-11-25, `{}` or `{ form: { ... } }` supports form elicitation;
+ * `{ url: { ... } }` alone or malformed non-object `form` values do not.
+ */
+export function supportsFormElicitation(capabilities: unknown): boolean {
+  if (typeof capabilities !== "object" || capabilities === null || Array.isArray(capabilities)) {
+    return false;
+  }
+  const elicit = (capabilities as { elicitation?: unknown }).elicitation;
+  if (typeof elicit !== "object" || elicit === null || Array.isArray(elicit)) {
+    return false;
+  }
+  const record = elicit as { form?: unknown; url?: unknown };
+  if ("form" in record && record.form !== undefined) {
+    return typeof record.form === "object" && record.form !== null && !Array.isArray(record.form);
+  }
+  return record.url === undefined;
+}
+
+interface DaemonVersionInfo {
+  readonly version?: string;
+  readonly protocol?: number;
+}
+
+async function readDaemonVersion(client: DaemonClient): Promise<DaemonVersionInfo> {
+  const answer = (await client
+    .request({ method: "version" }, { timeoutMs: 3000 })
+    .catch(() => undefined)) as { version?: unknown; protocol?: unknown } | undefined;
+  const version =
+    typeof answer?.version === "string" && parseSemver(answer.version)
+      ? answer.version.trim()
+      : undefined;
+  const protocol =
+    typeof answer?.protocol === "number" && Number.isInteger(answer.protocol)
+      ? answer.protocol
+      : undefined;
+  return {
+    ...(version === undefined ? {} : { version }),
+    ...(protocol === undefined ? {} : { protocol }),
+  };
+}
+
+function isCompatibleDaemon(info: DaemonVersionInfo): boolean {
+  if (!info.version || isOlder(info.version, VERSION)) return false;
+  // Require current protocol revision when running the same major.minor.patch so a newer build replaces an older daemon.
+  if (info.version === VERSION && (info.protocol ?? 0) < DAEMON_PROTOCOL) return false;
+  return true;
+}
+
+/** The running daemon, or a new one if there is none. One left over from an older version or protocol is replaced. */
 export async function connectOrStartDaemon(
   socketPath = defaultSocketPath(),
 ): Promise<DaemonClient> {
   const running = await connectDaemon(socketPath).catch(() => undefined);
   if (running) {
-    const answer = (await running
-      .request({ method: "version" }, { timeoutMs: 3000 })
-      .catch(() => undefined)) as { version?: string } | undefined;
-    if (answer?.version && !isOlder(answer.version, VERSION)) return running;
-    const gone = new Promise<void>((resolve) => running.onClose(resolve));
+    const info = await readDaemonVersion(running);
+    if (isCompatibleDaemon(info)) return running;
+    let closed = false;
+    const gone = new Promise<void>((resolve) =>
+      running.onClose(() => {
+        closed = true;
+        resolve();
+      }),
+    );
     await running.request({ method: "shutdown" }, { timeoutMs: 3000 }).catch(() => undefined);
-    await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    // Daemon shutdown can take >3.5 s (draining work + closing driver + app) before destroying client sockets last.
+    await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+    const stoppedByDaemon = closed;
     running.close();
+    if (!stoppedByDaemon) {
+      throw new Error(
+        `an incompatible vixi-computer daemon (${info.version ?? "unknown"}) is running on ${socketPath} and did not stop; stop it before starting vixi-computer ${VERSION}`,
+      );
+    }
   }
   const child = NodeChildProcess.spawn(process.execPath, [CLI_PATH, "serve"], {
     cwd: NodeOS.homedir(),
@@ -125,7 +188,14 @@ export async function connectOrStartDaemon(
   for (let attempt = 0; attempt < 60; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     const client = await connectDaemon(socketPath).catch(() => undefined);
-    if (client) return client;
+    if (client) {
+      const info = await readDaemonVersion(client);
+      if (isCompatibleDaemon(info)) return client;
+      client.close();
+      throw new Error(
+        `an incompatible vixi-computer daemon (${info.version ?? "unknown"}) answered on ${socketPath}; stop it before starting vixi-computer ${VERSION}`,
+      );
+    }
     if (spawnFailed && attempt >= 2) break;
   }
   throw new Error("could not start the vixi-computer daemon");
@@ -300,12 +370,15 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
     signal: AbortSignal,
   ): Promise<ConsentScope | undefined> => {
     const id = nextOutgoing++;
+    let onAbort: (() => void) | undefined;
     const reply = await new Promise<JsonRpc | undefined>((resolve) => {
       outgoing.set(id, resolve);
-      signal.addEventListener("abort", () => resolve(undefined), { once: true });
+      onAbort = () => resolve(undefined);
+      signal.addEventListener("abort", onAbort, { once: true });
       const params = buildElicitationParams(outcome);
       write({ jsonrpc: "2.0", id, method: "elicitation/create", params });
     });
+    if (onAbort) signal.removeEventListener("abort", onAbort);
     if (outgoing.delete(id)) {
       write({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } });
     }
@@ -415,8 +488,7 @@ export async function runMcpServer(expectedDevice?: string): Promise<void> {
     switch (message.method) {
       case "initialize": {
         const params = message.params ?? {};
-        const capabilities = params.capabilities as { elicitation?: object | null } | undefined;
-        elicitation = Boolean(capabilities?.elicitation);
+        elicitation = supportsFormElicitation(params.capabilities);
         return {
           protocolVersion: (params.protocolVersion as string | undefined) ?? "2025-11-25",
           capabilities: { tools: {} },

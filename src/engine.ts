@@ -51,6 +51,8 @@ const USES_WINDOWS: ReadonlySet<ComputerToolName> = new Set([
 
 export interface EngineOptions extends DeskOptions {
   readonly streamScheduler?: ConstructorParameters<typeof StreamHub>[0]["scheduler"];
+  /** Reload user-blocked apps (blocked.json) before live stream capture. */
+  readonly reloadBlocked?: () => void;
 }
 
 export class ComputerEngine {
@@ -60,11 +62,13 @@ export class ComputerEngine {
   private readonly apps: Apps;
   private readonly steps: StepRunner;
   private readonly handoffs: Handoffs;
+  private readonly reloadBlocked: (() => void) | undefined;
   /** The calls under way, with their ids. */
   private readonly runs = new Map<Run, string | undefined>();
   private healthyUntil = 0;
 
   constructor(options: EngineOptions) {
+    this.reloadBlocked = options.reloadBlocked;
     this.stream = new StreamHub({
       capture: (windowId) => this.captureWindow(windowId),
       cursorFor: (windowId) => this.streamCursor(windowId),
@@ -237,9 +241,12 @@ export class ComputerEngine {
       for (const app of await desk.onScreen()) {
         if (isSensitiveBlocked(app)) throw new Refused(blocked(app.name ?? app.appId));
       }
-      // Inspect visible non-chat windows so Finder previews and browser/editor private tabs block full_screen too.
+      // Inspect visible windows so Finder previews, browser/editor private tabs, and attached documents block full_screen too.
       for (const window of shown) {
-        if (desk.platform !== "linux" && kindOf(window) === "letters") continue;
+        if (desk.platform !== "linux" && kindOf(window) === "letters") {
+          await this.reader.checkBeforeStep(window, { signal: run.signal });
+          continue;
+        }
         await this.reader.checkWindow(window, { signal: run.signal });
       }
     };
@@ -448,6 +455,8 @@ export class ComputerEngine {
     const { windows, control } = this.desk;
     const available = () => !control.refusal(windowId) && !this.handoffs.waitingFor(windowId);
     if (!available()) return undefined;
+    // Reload user blocklist before every stream capture so adding an app to blocked.json ends active streams immediately.
+    this.reloadBlocked?.();
     await this.desk.requireDisplay();
     const { shown } = await windows.listSnapshot();
     const window = shown.find((w) => w.windowId === windowId);

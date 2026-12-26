@@ -8,12 +8,17 @@ private struct Request: Decodable {
     let windowId: CGWindowID?
     let again: Bool?
     let at: [Double]?
+    let inspect: Bool?
+    let skipTableCells: Bool?
+    let ignorePid: pid_t?
   }
   struct Forward: Decodable { let holdsKeys: Bool }
   let user: Bool?
+  let lock: Bool?
   let screen: Bool?
   let focus: Window?
   let windowState: Window?
+  let coverAt: Window?
   let cell: Window?
   let makeKey: Window?
   let bringForward: Window?
@@ -22,6 +27,7 @@ private struct Request: Decodable {
   let reopen: pid_t?
   let quit: pid_t?
 
+  let pid: pid_t?
   let windowId: CGWindowID?
   let click: Click?
   let keys: [KeyPress]?
@@ -84,7 +90,9 @@ final class Server {
     guard let request = try? JSONDecoder().decode(Request.self, from: line) else {
       return peer.send(["code": "invalid", "error": "not a request"])
     }
-    if request.user != nil {
+    if request.lock != nil {
+      peer.send(["locked": isLocked])
+    } else if request.user != nil {
       let front = FrontGuard.pendingFront() ?? KeyWindow.users
       let pause = onMain { KeyHold.pause }
       peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window, "locked": isLocked])
@@ -97,11 +105,19 @@ final class Server {
         "cell": focus.isInCell, "fileDialog": focus.isInFileDialog, "frame": focus.frame,
       ])
     } else if let window = request.windowState {
-      let state = Focus.windowState(pid: window.pid, window: window.windowId ?? 0)
+      let state = Focus.windowState(
+        pid: window.pid, window: window.windowId ?? 0,
+        inspect: window.inspect ?? false, skipTableCells: window.skipTableCells ?? false)
       peer.send([
-        "blank": state.blank, "cgTitle": state.cgTitle, "axTitle": state.axTitle,
-        "document": state.document,
+        "blank": state.blank, "complete": state.complete, "cgTitle": state.cgTitle,
+        "axTitle": state.axTitle, "document": state.document,
+        "elements": state.elements.isEmpty ? nil : state.elements,
       ])
+    } else if let window = request.coverAt, let at = window.at, at.count == 2 {
+      let point = CGPoint(x: at[0], y: at[1])
+      let clear = SkyLight.coverAt(
+        pid: window.pid, window: window.windowId ?? 0, at: point, ignorePid: window.ignorePid)
+      peer.send(["clear": clear])
     } else if let window = request.cell, let at = window.at, at.count == 2 {
       let point = CGPoint(x: at[0], y: at[1])
       peer.send(["cell": Focus.cell(pid: window.pid, window: window.windowId ?? 0, at: point)])
@@ -125,9 +141,17 @@ final class Server {
       onMain { FrontGuard.shared.release(id) }.forEach(KeyWindow.release)
     } else if let forward = request.letForward {
       let users = KeyWindow.place
-      let hold = onMain {
+      let (lifted, hold): (Bool, KeyHold?) = onMain {
         FrontGuard.shared.lift()
-        return forward.holdsKeys ? KeyHold() : nil
+        guard forward.holdsKeys else { return (true, nil) }
+        guard let h = KeyHold() else {
+          FrontGuard.shared.endLift(staying: false)
+          return (false, nil)
+        }
+        return (true, h)
+      }
+      guard lifted else {
+        return peer.send(["ok": false, "code": "hold_failed", "error": "could not hold user keyboard"])
       }
       peer.send(["ok": true])
       peer.waitForEnd()
@@ -172,21 +196,23 @@ final class Server {
       throw PenError(code: "invalid", message: "not a request")
     }
     if let click = request.click {
-      try click.send(to: window)
+      try click.send(to: window, expectedPid: request.pid) { peer.isGone }
     } else if let keys = request.keys {
       let mouse = request.mouse.flatMap { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
-      try Keys.press(keys, window: window, mouse: mouse) { peer.isGone }
+      try Keys.press(keys, window: window, expectedPid: request.pid, mouse: mouse) { peer.isGone }
     } else {
-      let job = try PenJob(window: window, strokes: request.strokes ?? [], ms: request.ms)
+      let job = try PenJob(
+        window: window, expectedPid: request.pid, strokes: request.strokes ?? [], ms: request.ms)
       try Pen(job, stopped: { peer.isGone }) { peer.send(["at": [$0.x, $0.y]]) }.draw()
     }
   }
 }
 
 /// Behind the lock screen macOS shows nobody what is in a window, and drops what is typed there without a word.
-private var isLocked: Bool {
-  let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-  return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
+/// Returns `nil` when session state cannot be queried so callers can fail closed.
+private var isLocked: Bool? {
+  guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return nil }
+  return session["CGSSessionScreenIsLocked"] as? Bool ?? false
 }
 
 func onMain<T: Sendable>(_ work: @MainActor () -> T) -> T {

@@ -23,6 +23,8 @@ draw. Underneath, [cua-driver](https://github.com/trycua/cua) delivers the input
   the dialogs they open.
 - **Careful by default.** Password managers are off limits, password fields can't be typed into, and terminals, System
   Settings, mail and the clipboard always ask ([SECURITY.md](SECURITY.md)).
+- **Device-local by design.** Vixi Computer Use stays on the machine it controls over a private `0600` socket. To control
+  another computer, run your agent—or delegate a Vixi thread—on that computer.
 
 ## Benchmark
 

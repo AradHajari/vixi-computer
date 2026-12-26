@@ -85,6 +85,7 @@ export class WindowMemory {
     seen.refs = new Map([...everyNode(after.nodes)].flatMap((n) => (n.ref ? [[n.ref, n]] : [])));
     const id = state.snapshot_id;
     if (typeof id === "string") seen.snapshot = { id, generation };
+    else delete seen.snapshot;
     return { before, after, pairs };
   }
 
@@ -103,6 +104,8 @@ export class WindowMemory {
     const isNew = seen.shot?.hash !== hash;
     if (size.width > 0 && size.height > 0 && bounds) {
       seen.shot = { ...size, hash, of: { width: bounds.width, height: bounds.height } };
+    } else {
+      delete seen.shot;
     }
     return isNew;
   }

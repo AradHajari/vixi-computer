@@ -25,7 +25,7 @@ import { NativeOverlay, noOverlay } from "./overlay.ts";
 import { computerHome, ensurePrivateDir } from "./paths.ts";
 import { blockApps } from "./policy.ts";
 import type { DaemonEvent, DaemonRequest, DaemonResponse } from "./protocol.ts";
-import { VERSION } from "./version.ts";
+import { DAEMON_PROTOCOL, VERSION } from "./version.ts";
 import { systemLanguage } from "./words.ts";
 
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
@@ -263,12 +263,20 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           pen: app,
           focus: (window) => app.focus(window),
           windowState: (window, signal) => app.windowState(window, signal),
+          coverAt: (window, signal) =>
+            app.coverAt(
+              {
+                ...window,
+                ...(overlay.pid === undefined ? {} : { ignorePid: overlay.pid }),
+              },
+              signal,
+            ),
           makeKey: (window) => app.makeKey(window),
           cellAt: (window, at) => app.cellAt(window, at),
           holds: app,
           dock: app,
           onScreen: () => app.screen(),
-          isLocked: async () => (await app.user()).isLocked === true,
+          isLocked: () => app.isLocked(),
           foreground: {
             idleMs: async () => (await app.user()).idleMs,
             frontmost: async () => (await app.user()).front,
@@ -279,6 +287,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           // Without macOS keyboard-isolation and focus-restoration safeguards, never fabricate idle or steal foreground.
           canForeground: false,
         }),
+    reloadBlocked: () => blockApps(readBlocked(home)),
   });
 
   let shuttingDown = false;
@@ -322,7 +331,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
   ): Promise<unknown> => {
     switch (request.method) {
       case "version":
-        return { version: VERSION };
+        return { version: VERSION, protocol: DAEMON_PROTOCOL };
       case "health":
         return { computer: consent.device, version: VERSION, ...(await engine.health()) };
       case "tool.call":
@@ -401,18 +410,21 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     const streams = new Set<string>();
     const threads = new Set<string>();
     let buffer = "";
+    let searchFrom = 0;
     socket.setEncoding("utf8");
     socket.on("data", (chunk: string) => {
       buffer += chunk;
       if (Buffer.byteLength(buffer, "utf8") > MAX_REQUEST_BYTES) {
         buffer = "";
+        searchFrom = 0;
         socket.destroy();
         return;
       }
       let newline: number;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
+      while ((newline = buffer.indexOf("\n", searchFrom)) >= 0) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
+        searchFrom = 0;
         // A daemon on its way out takes nothing new: its clients see the connection close, and start the next one.
         if (!line.trim() || shuttingDown) continue;
         let parsed: unknown;
@@ -443,6 +455,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
             }),
         );
       }
+      searchFrom = buffer.length;
     });
     socket.on("close", () => {
       connections.delete(socket);

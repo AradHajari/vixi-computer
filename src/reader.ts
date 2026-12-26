@@ -64,7 +64,7 @@ const isUnprovenShot = (result: DriverResult) =>
 /** The driver did not get to what is in a window, which is not the same as an app that says nothing about it. */
 export const isUnread = (result: DriverResult) =>
   (result.data.degraded === true &&
-    /ax_window_unresolved|identity_unproven/.test(whyUnread(result))) ||
+    /ax_window_unresolved|identity_unproven|app_unresponsive|ax_timeout/.test(whyUnread(result))) ||
   isUnprovenShot(result);
 
 export const isGone = ({ text }: DriverResult) =>
@@ -96,53 +96,79 @@ export class Reader {
     { signal, picture = false }: { signal?: AbortSignal; picture?: boolean } = {},
   ) {
     this.checkTarget(window);
-    const state = await this.desk.system(
-      "get_window_state",
-      {
-        ...windowArgs(window),
-        ...TREE,
-        ...(picture ? this.pictureArgs({}) : { include_screenshot: false }),
-      },
-      signal ? { signal } : undefined,
-    );
-    await checkReadable(this.desk, window, state, signal);
+    // On macOS, cua-driver's get_window_state omits AXDocument; probe metadata in parallel (0 ms extra latency).
+    const metaPromise =
+      this.desk.platform === "darwin" && this.desk.windowState
+        ? this.desk
+            .windowState({ pid: window.pid, windowId: window.windowId }, signal)
+            .catch(() => undefined)
+        : Promise.resolve(undefined);
+    const [state, probe] = await Promise.all([
+      this.desk.system(
+        "get_window_state",
+        {
+          ...windowArgs(window),
+          ...TREE,
+          ...(picture ? this.pictureArgs({}) : { include_screenshot: false }),
+        },
+        signal ? { signal } : undefined,
+      ),
+      metaPromise,
+    ]);
+    await checkReadable(this.desk, window, state, signal, false, probe);
     return state;
   }
 
   /**
-   * Live privacy check before a step. For blank-tree macOS "other" apps (e.g. Blender, Krita, Zed), uses the native helper's
-   * live AX/CG probe and falls back fail-closed to `checkWindow()` whenever the window is non-blank or unreadable.
+   * Live privacy check before a step.
+   * - For macOS `letters` apps (Mail/chat): checks live CG/AX titles and AXDocument without scanning message subjects.
+   * - For macOS `other` apps: uses the native live AX/CG probe (blank-window proof or bounded structured evidence walk
+   *   judged by TypeScript's `privateIn()`), always failing closed to full `checkWindow()` on any sheet, web area,
+   *   AX error or budget overrun.
    */
   async checkBeforeStep(
     window: AppWindow,
-    { signal, fast = false }: { signal?: AbortSignal; fast?: boolean } = {},
+    {
+      signal,
+      fast = false,
+      structured = false,
+    }: { signal?: AbortSignal; fast?: boolean; structured?: boolean } = {},
   ): Promise<void> {
+    const kind = kindOf(window);
+    if (this.desk.platform !== "linux" && kind === "letters") {
+      if (this.desk.platform === "darwin" && this.desk.windowState) {
+        signal?.throwIfAborted();
+        const probe = await this.desk.windowState(
+          { pid: window.pid, windowId: window.windowId },
+          signal,
+        );
+        signal?.throwIfAborted();
+        checkProbePrivacy(window, probe);
+      }
+      return;
+    }
     if (
-      fast &&
+      (fast || structured) &&
       this.desk.platform === "darwin" &&
-      kindOf(window) === "other" &&
+      kind === "other" &&
       this.desk.windowState
     ) {
       signal?.throwIfAborted();
       const probe = await this.desk.windowState(
-        { pid: window.pid, windowId: window.windowId },
+        {
+          pid: window.pid,
+          windowId: window.windowId,
+          ...(structured && !fast ? { inspect: true } : {}),
+          ...(structured && window.appId === "org.libreoffice.script"
+            ? { skipTableCells: true }
+            : {}),
+        },
         signal,
       );
       signal?.throwIfAborted();
-      // Always act on any private title/document the live probe observed, even when falling back because `blank` is false.
-      if (probe) {
-        refusePrivate(window, privateInTitle(window, probe.cgTitle ?? ""));
-        refusePrivate(window, privateInTitle(window, probe.axTitle ?? ""));
-        refusePrivate(
-          window,
-          privateIn(window, {
-            window_title: probe.axTitle ?? probe.cgTitle ?? "",
-            ...(probe.document ? { document: probe.document } : {}),
-            elements: [],
-          }),
-        );
-        if (probe.blank) return;
-      }
+      // Always act on any private metadata or elements the live probe observed, even when falling back.
+      checkProbePrivacy(window, probe);
+      if (probe && (probe.blank || (structured && probe.complete === true))) return;
     }
     await this.checkWindow(window, signal ? { signal } : {});
   }
@@ -274,13 +300,22 @@ export class Reader {
     const ask = async () => {
       this.checkTarget(window);
       const { generation } = drivers;
-      const state = await this.desk.drive(run, "get_window_state", {
-        ...windowArgs(window),
-        ...TREE,
-        include_screenshot: false,
-        ...more,
-      });
-      return { ...state, generation };
+      const metaPromise =
+        this.desk.platform === "darwin" && this.desk.windowState
+          ? this.desk
+              .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
+              .catch(() => undefined)
+          : Promise.resolve(undefined);
+      const [state, probe] = await Promise.all([
+        this.desk.drive(run, "get_window_state", {
+          ...windowArgs(window),
+          ...TREE,
+          include_screenshot: false,
+          ...more,
+        }),
+        metaPromise,
+      ]);
+      return { ...state, generation, probe };
     };
     let state = await ask();
     if (isCutOff(state)) {
@@ -299,17 +334,42 @@ export class Reader {
     } else {
       this.repairs.delete(window.pid);
     }
-    await checkReadable(this.desk, window, state, run.signal, allowUnprovenShotIfStructured);
+    await checkReadable(
+      this.desk,
+      window,
+      state,
+      run.signal,
+      allowUnprovenShotIfStructured,
+      state.probe,
+    );
     return state;
   }
 }
 
-async function checkReadable(
+function checkProbePrivacy(
+  window: AppWindow,
+  probe: import("./appClient.ts").WindowProbe | undefined,
+): void {
+  if (!probe) return;
+  refusePrivate(window, privateInTitle(window, probe.cgTitle ?? ""));
+  refusePrivate(window, privateInTitle(window, probe.axTitle ?? ""));
+  refusePrivate(
+    window,
+    privateIn(window, {
+      window_title: probe.axTitle ?? probe.cgTitle ?? "",
+      ...(probe.document ? { document: probe.document } : {}),
+      elements: probe.elements ?? [],
+    }),
+  );
+}
+
+export async function checkReadable(
   desk: Desk,
   window: AppWindow,
   state: DriverResult,
   signal?: AbortSignal,
   allowUnprovenShotIfStructured = false,
+  probe?: import("./appClient.ts").WindowProbe,
 ): Promise<void> {
   const onlyUnprovenShot =
     allowUnprovenShotIfStructured &&
@@ -325,5 +385,12 @@ async function checkReadable(
     );
   }
   if (desk.platform === "linux") await requireWindowTree(window, state.data, signal);
-  refusePrivate(window, privateIn(window, state.data));
+  checkProbePrivacy(window, probe);
+  refusePrivate(
+    window,
+    privateIn(window, {
+      ...state.data,
+      ...(probe?.document && !state.data.document ? { document: probe.document } : {}),
+    }),
+  );
 }

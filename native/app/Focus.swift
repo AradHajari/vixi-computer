@@ -5,9 +5,11 @@ import AppKit
 
 struct WindowProbe {
   let blank: Bool
+  let complete: Bool
   let cgTitle: String?
   let axTitle: String?
   let document: String?
+  let elements: [[String: Any]]
 }
 
 struct Focus {
@@ -56,8 +58,6 @@ struct Focus {
     guard let roleVal = roleOpt, subroleOpt != nil else { return }
     let role = roleVal ?? kAXUnknownRole
     let isSecret = password == true
-    // Wherever it is: no password field of the app gets any text.
-    if isSecret { password = true }
     isInFileDialog = focused.fileDialog != nil
     let home: AXUIElement? =
       attrs != nil
@@ -73,20 +73,23 @@ struct Focus {
     }
   }
 
-  /// A live check of a window's title, document and whether it exposes no non-chrome AX controls.
-  /// Any AX ambiguity fails closed (`blank: false`) so the daemon falls back to a full driver read.
-  static func windowState(pid: pid_t, window: CGWindowID) -> WindowProbe {
-    let notBlank = WindowProbe(blank: false, cgTitle: nil, axTitle: nil, document: nil)
-    guard
-      let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]])?
-        .first,
-      info[kCGWindowOwnerPID as String] as? pid_t == pid
-    else {
-      return notBlank
+  private static let axCacheLock = NSLock()
+  private static var axCache: [UInt64: AXUIElement] = [:]
+
+  private static func cacheKey(pid: pid_t, window: CGWindowID) -> UInt64 {
+    (UInt64(UInt32(bitPattern: pid)) << 32) | UInt64(window)
+  }
+
+  private static func resolveAXWindow(pid: pid_t, window: CGWindowID, app: AXUIElement)
+    -> AXUIElement?
+  {
+    let key = cacheKey(pid: pid, window: window)
+    let cached: AXUIElement? = axCacheLock.withLock { axCache[key] }
+    if let cached {
+      AXUIElementSetMessagingTimeout(cached, 0.25)
+      if cached.windowNumber == window { return cached }
+      axCacheLock.withLock { _ = axCache.removeValue(forKey: key) }
     }
-    let cgTitle = info[kCGWindowName as String] as? String
-    let app = AXUIElementCreateApplication(pid)
-    AXUIElementSetMessagingTimeout(app, 0.25)
     var rawWindows: CFTypeRef?
     guard
       AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
@@ -96,86 +99,253 @@ struct Focus {
         AXUIElementSetMessagingTimeout($0, 0.25)
         return $0.windowNumber == window
       })
+    else { return nil }
+    axCacheLock.withLock {
+      if axCache.count >= 64 { axCache.removeAll(keepingCapacity: true) }
+      axCache[key] = win
+    }
+    return win
+  }
+
+  private static let chromeAttrs = [
+    kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute,
+    "AXFullScreenButton", kAXToolbarButtonAttribute,
+  ]
+  private static let chromeButtons: Set<String> = [
+    kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXFullScreenButtonSubrole,
+    kAXZoomButtonSubrole, kAXToolbarButtonSubrole,
+  ]
+  private static let privacyRoles: Set<String> = [
+    "AXTab", kAXRadioButtonRole, kAXTextAreaRole, kAXPopUpButtonRole, kAXMenuButtonRole,
+  ]
+  private static let childAttrNames = [
+    kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute, kAXTitleAttribute,
+    kAXValueAttribute, kAXDescriptionAttribute, kAXDocumentAttribute,
+  ]
+  private static let walkAttrNames = [
+    kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
+    kAXSelectedAttribute, kAXChildrenAttribute,
+  ]
+
+  private static func elementDict(role: String, attrs: [String: AXUIElement.BatchAttr])
+    -> [String: Any]?
+  {
+    guard let titleOpt = attrs[kAXTitleAttribute]?.optionalString,
+      let descOpt = attrs[kAXDescriptionAttribute]?.optionalString
+    else { return nil }
+    var entry: [String: Any] = ["role": role]
+    if let title = titleOpt, !title.isEmpty { entry["title"] = title }
+    if let desc = descOpt, !desc.isEmpty { entry["description"] = desc }
+    if let valAttr = attrs[kAXValueAttribute] {
+      switch valAttr {
+      case .value(let raw):
+        if let str = raw as? String {
+          if !str.isEmpty { entry["value"] = str }
+        } else if let num = raw as? NSNumber {
+          entry["value"] = num.stringValue
+        }
+      case .absent: break
+      case .error: return nil
+      }
+    }
+    if let selAttr = attrs[kAXSelectedAttribute] {
+      switch selAttr {
+      case .value(let raw):
+        if let b = raw as? Bool { entry["selected"] = b }
+        else if let n = raw as? NSNumber { entry["selected"] = n.boolValue }
+      case .absent: break
+      case .error: return nil
+      }
+    }
+    return entry
+  }
+
+  /// A live check of a window's title, document, whether it exposes no non-chrome AX controls,
+  /// and (when `inspect` is true) a bounded live walk of privacy-relevant controls for TypeScript's `privateIn()`.
+  /// Any AX ambiguity fails closed (`blank: false, complete: false`) so the daemon falls back to a full driver read.
+  static func windowState(
+    pid: pid_t, window: CGWindowID, inspect: Bool = false, skipTableCells: Bool = false
+  ) -> WindowProbe {
+    let empty = WindowProbe(
+      blank: false, complete: false, cgTitle: nil, axTitle: nil, document: nil, elements: [])
+    guard
+      let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]])?
+        .first,
+      info[kCGWindowOwnerPID as String] as? pid_t == pid
     else {
-      return WindowProbe(blank: false, cgTitle: cgTitle, axTitle: nil, document: nil)
+      return empty
+    }
+    let cgTitle = info[kCGWindowName as String] as? String
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    guard let win = resolveAXWindow(pid: pid, window: window, app: app) else {
+      return WindowProbe(
+        blank: false, complete: false, cgTitle: cgTitle, axTitle: nil, document: nil, elements: [])
     }
     AXUIElementSetMessagingTimeout(win, 0.25)
-    let chromeAttrs = [
-      kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXZoomButtonAttribute,
-      "AXFullScreenButton", kAXToolbarButtonAttribute,
-    ]
     guard
       let winAttrs = win.batchAttributes(
-        [kAXTitleAttribute, kAXDocumentAttribute, kAXChildrenAttribute] + chromeAttrs)
+        [kAXTitleAttribute, kAXDocumentAttribute, kAXChildrenAttribute, "AXSheets"]
+          + chromeAttrs)
     else {
-      return WindowProbe(blank: false, cgTitle: cgTitle, axTitle: nil, document: nil)
+      return WindowProbe(
+        blank: false, complete: false, cgTitle: cgTitle, axTitle: nil, document: nil, elements: [])
     }
     let axTitleOpt = winAttrs[kAXTitleAttribute]?.optionalString
     let documentOpt = winAttrs[kAXDocumentAttribute]?.optionalString
     let axTitle = axTitleOpt ?? nil
     let document = documentOpt ?? nil
-    let structured = WindowProbe(
-      blank: false, cgTitle: cgTitle, axTitle: axTitle, document: document)
+    let sheets = winAttrs["AXSheets"]?.optionalChildren
+    func partial(_ elements: [[String: Any]] = []) -> WindowProbe {
+      WindowProbe(
+        blank: false, complete: false, cgTitle: cgTitle, axTitle: axTitle, document: document,
+        elements: elements)
+    }
     guard
       axTitleOpt != nil,
       documentOpt != nil,
-      let children = winAttrs[kAXChildrenAttribute]?.optionalChildren,
-      children.count <= 16
+      let sheets, sheets.isEmpty,
+      let children = winAttrs[kAXChildrenAttribute]?.optionalChildren
     else {
-      return structured
+      return partial()
     }
     let chromeElements: [AXUIElement] = chromeAttrs.compactMap { winAttrs[$0]?.optionalElement }
-    let chromeButtons: Set<String> = [
-      kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXFullScreenButtonSubrole,
-      kAXZoomButtonSubrole, kAXToolbarButtonSubrole,
-    ]
     let knownTitles = Set([axTitle, cgTitle].compactMap { $0 }.filter { !$0.isEmpty })
-    let childAttrNames = [
-      kAXRoleAttribute, kAXSubroleAttribute, kAXChildrenAttribute, kAXTitleAttribute,
-      kAXValueAttribute, kAXDescriptionAttribute, kAXDocumentAttribute,
-    ]
-    for child in children {
-      // Skip known title-bar chrome buttons already identified on the window without extra child IPCs.
-      if chromeElements.contains(where: { CFEqual($0, child) }) { continue }
-      AXUIElementSetMessagingTimeout(child, 0.25)
-      guard let attrs = child.batchAttributes(childAttrNames),
-        let role = attrs[kAXRoleAttribute]?.optionalString ?? nil
-      else { return structured }
-      if role == kAXButtonRole {
-        guard let sub = attrs[kAXSubroleAttribute]?.optionalString ?? nil,
-          chromeButtons.contains(sub)
-        else { return structured }
-        // Traffic-light chrome buttons (e.g. AXFullScreenButton) may return an AX error or a macOS tile-menu placeholder child.
-        continue
-      }
-      guard let grand = attrs[kAXChildrenAttribute]?.optionalChildren, grand.isEmpty else {
-        return structured
-      }
-      if role == kAXStaticTextRole {
-        guard let valOpt = attrs[kAXValueAttribute]?.optionalString,
-          let lblOpt = attrs[kAXTitleAttribute]?.optionalString,
-          let descOpt = attrs[kAXDescriptionAttribute]?.optionalString
-        else { return structured }
-        let val = valOpt ?? ""
-        let lbl = lblOpt ?? ""
-        let desc = descOpt ?? ""
-        guard val.isEmpty || knownTitles.contains(val),
-          lbl.isEmpty || knownTitles.contains(lbl),
-          desc.isEmpty || knownTitles.contains(desc)
-        else { return structured }
-      } else if role == kAXGroupRole || role == kAXUnknownRole {
-        for attr in [
-          kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXDocumentAttribute,
-        ] {
-          guard let valOpt = attrs[attr]?.optionalString, (valOpt ?? "").isEmpty else {
-            return structured
-          }
+
+    // Fast blank-window proof (Blender, Krita canvas, etc.).
+    if children.count <= 16 {
+      var isBlank = true
+      for child in children {
+        if chromeElements.contains(where: { CFEqual($0, child) }) { continue }
+        AXUIElementSetMessagingTimeout(child, 0.25)
+        guard let attrs = child.batchAttributes(childAttrNames),
+          let roleOpt = attrs[kAXRoleAttribute]?.optionalString,
+          let role = roleOpt
+        else {
+          isBlank = false
+          break
         }
-      } else {
-        return structured
+        if role == kAXButtonRole {
+          guard let subOpt = attrs[kAXSubroleAttribute]?.optionalString,
+            let sub = subOpt,
+            chromeButtons.contains(sub)
+          else {
+            isBlank = false
+            break
+          }
+          continue
+        }
+        guard let grand = attrs[kAXChildrenAttribute]?.optionalChildren, grand.isEmpty else {
+          isBlank = false
+          break
+        }
+        if role == kAXStaticTextRole {
+          guard let valOpt = attrs[kAXValueAttribute]?.optionalString,
+            let lblOpt = attrs[kAXTitleAttribute]?.optionalString,
+            let descOpt = attrs[kAXDescriptionAttribute]?.optionalString
+          else {
+            isBlank = false
+            break
+          }
+          let val = valOpt ?? ""
+          let lbl = lblOpt ?? ""
+          let desc = descOpt ?? ""
+          guard val.isEmpty || knownTitles.contains(val),
+            lbl.isEmpty || knownTitles.contains(lbl),
+            desc.isEmpty || knownTitles.contains(desc)
+          else {
+            isBlank = false
+            break
+          }
+        } else if role == kAXGroupRole || role == kAXUnknownRole {
+          var clean = true
+          for attr in [
+            kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXDocumentAttribute,
+          ] {
+            guard let valOpt = attrs[attr]?.optionalString, (valOpt ?? "").isEmpty else {
+              clean = false
+              break
+            }
+          }
+          if !clean {
+            isBlank = false
+            break
+          }
+        } else {
+          isBlank = false
+          break
+        }
+      }
+      if isBlank {
+        return WindowProbe(
+          blank: true, complete: true, cgTitle: cgTitle, axTitle: axTitle, document: document,
+          elements: [])
       }
     }
-    return WindowProbe(blank: true, cgTitle: cgTitle, axTitle: axTitle, document: document)
+
+    guard inspect else { return partial() }
+
+    // Bounded live structured-window evidence walk for TypeScript's `privateIn()`.
+    var collected: [[String: Any]] = []
+    var focusedRaw: CFTypeRef?
+    let focusErr = AXUIElementCopyAttributeValue(
+      app, kAXFocusedUIElementAttribute as CFString, &focusedRaw)
+    if focusErr == .success, let focused = AXUIElement.from(focusedRaw) {
+      if focused.fileDialog != nil { return partial() }
+      AXUIElementSetMessagingTimeout(focused, 0.15)
+      if let fAttrs = focused.batchAttributes(walkAttrNames),
+        let fRole = fAttrs[kAXRoleAttribute]?.optionalString ?? nil
+      {
+        if fRole == "AXWebArea" || fRole == kAXSheetRole || fRole == "AXDrawer" {
+          return partial()
+        }
+        if privacyRoles.contains(fRole) {
+          guard let entry = elementDict(role: fRole, attrs: fAttrs) else { return partial() }
+          collected.append(entry)
+        }
+      } else {
+        return partial()
+      }
+    } else if focusErr != .noValue && focusErr != .attributeUnsupported {
+      return partial()
+    }
+
+    var queue: [AXUIElement] = children.filter { child in
+      !chromeElements.contains(where: { CFEqual($0, child) })
+    }
+    var head = 0
+    var visited = 0
+    let maxNodes = 256
+    let deadline = CACurrentMediaTime() + 0.06
+    while head < queue.count {
+      if visited >= maxNodes || CACurrentMediaTime() >= deadline {
+        return partial(collected)
+      }
+      let node = queue[head]
+      head += 1
+      visited += 1
+      AXUIElementSetMessagingTimeout(node, 0.15)
+      guard let attrs = node.batchAttributes(walkAttrNames),
+        let role = attrs[kAXRoleAttribute]?.optionalString ?? nil
+      else { return partial(collected) }
+      if role == "AXWebArea" || role == kAXSheetRole || role == "AXDrawer" {
+        return partial(collected)
+      }
+      if privacyRoles.contains(role) {
+        guard let entry = elementDict(role: role, attrs: attrs) else {
+          return partial(collected)
+        }
+        collected.append(entry)
+      }
+      if skipTableCells && role == kAXTableRole { continue }
+      guard let kids = attrs[kAXChildrenAttribute]?.optionalChildren else {
+        return partial(collected)
+      }
+      if !kids.isEmpty { queue.append(contentsOf: kids) }
+    }
+    return WindowProbe(
+      blank: false, complete: true, cgTitle: cgTitle, axTitle: axTitle, document: document,
+      elements: collected)
   }
 
   /// The address of the spreadsheet cell at a point of a window, also of an empty one, if the app says so.
@@ -190,9 +360,14 @@ struct Focus {
       let address = found.cellAddress, let table = found.element(kAXParentAttribute)
     else { return nil }
     // A chart or a picture covers cells, and the app names the one behind it. After a chart was edited LibreOffice may list
-    // nothing on the sheet, not even its cells, and then nobody can tell.
-    let onSheet: [AXUIElement] = table.element(kAXParentAttribute)?.value(kAXChildrenAttribute) ?? []
-    let there = onSheet.filter { $0.frame?.contains(place) == true }
+    // nothing on the sheet, not even its cells, and then nobody can tell. Unreadable sibling geometry also fails safe.
+    guard let onSheet: [AXUIElement] = table.element(kAXParentAttribute)?.value(kAXChildrenAttribute)
+    else { return nil }
+    var there: [AXUIElement] = []
+    for sibling in onSheet {
+      guard let frame = sibling.frame else { return nil }
+      if frame.contains(place) { there.append(sibling) }
+    }
     return there.count == 1 && CFEqual(there[0], table) ? address : nil
   }
 }
@@ -321,15 +496,34 @@ extension AXUIElement {
     return (value as! AXUIElement)
   }
 
-  /// Of a cell, as LibreOffice shows its sheets: a text field that is right in the table and has its address for a title. A web
-  /// page can call anything that, so none of it counts.
+  /// Of a cell, as LibreOffice shows its sheets: a text field right in the table whose title or description is its address.
+  /// Requires proven non-web ancestry up to the window/application so a web page cannot pass.
   var cellAddress: String? {
-    guard value(kAXRoleAttribute) == kAXTextFieldRole, let title: String = value(kAXTitleAttribute),
-      title.range(of: "^[A-Z]{1,3}[1-9][0-9]{0,6}$", options: .regularExpression) != nil,
-      let table = element(kAXParentAttribute), table.value(kAXRoleAttribute) == kAXTableRole
+    let attrs = batchAttributes([
+      kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXParentAttribute,
+    ])
+    let role = (attrs?[kAXRoleAttribute]?.optionalString ?? nil) ?? value(kAXRoleAttribute)
+    guard role == kAXTextFieldRole else { return nil }
+    let candidates = [
+      (attrs?[kAXTitleAttribute]?.optionalString ?? nil) ?? value(kAXTitleAttribute),
+      (attrs?[kAXDescriptionAttribute]?.optionalString ?? nil) ?? value(kAXDescriptionAttribute),
+    ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+    guard
+      let address = candidates.first(where: {
+        $0.range(of: "^[A-Z]{1,3}[1-9][0-9]{0,6}$", options: .regularExpression) != nil
+      }),
+      let table = attrs?[kAXParentAttribute]?.optionalElement ?? element(kAXParentAttribute),
+      table.value(kAXRoleAttribute) == kAXTableRole
     else { return nil }
-    let parents = sequence(first: table) { $0.element(kAXParentAttribute) }
-    return parents.prefix(50).contains { $0.value(kAXRoleAttribute) == "AXWebArea" } ? nil : title
+    var current: AXUIElement? = table
+    for _ in 0..<50 {
+      guard let node = current else { return nil }
+      guard let nodeRole: String = node.value(kAXRoleAttribute) else { return nil }
+      if nodeRole == "AXWebArea" { return nil }
+      if nodeRole == kAXWindowRole || nodeRole == kAXApplicationRole { return address }
+      current = node.element(kAXParentAttribute)
+    }
+    return nil
   }
 
   var frame: CGRect? {
@@ -338,15 +532,33 @@ extension AXUIElement {
     return CGRect(value)
   }
 
-  /// Some password fields are ordinary text fields with a telling name. As in src/passwords.ts.
+  /// Some password fields are ordinary text fields with a telling name. Matches `src/passwords.ts` across all 9 languages.
   var isNamedAsSecret: Bool {
-    let title = element(kAXTitleUIElementAttribute)
-    let names: [String?] = [
-      value(kAXTitleAttribute), value(kAXDescriptionAttribute), value(kAXPlaceholderValueAttribute),
-      title?.value(kAXValueAttribute), title?.value(kAXTitleAttribute),
+    let attrs = batchAttributes([
+      kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXHelpAttribute,
+      kAXIdentifierAttribute, kAXTitleUIElementAttribute,
+    ])
+    let titleEl =
+      attrs?[kAXTitleUIElementAttribute]?.optionalElement ?? element(kAXTitleUIElementAttribute)
+    let titleAttrs = titleEl?.batchAttributes([kAXValueAttribute, kAXTitleAttribute])
+    let rawNames: [String?] = [
+      (attrs?[kAXTitleAttribute]?.optionalString ?? nil) ?? value(kAXTitleAttribute),
+      (attrs?[kAXDescriptionAttribute]?.optionalString ?? nil) ?? value(kAXDescriptionAttribute),
+      (attrs?[kAXPlaceholderValueAttribute]?.optionalString ?? nil)
+        ?? value(kAXPlaceholderValueAttribute),
+      (attrs?[kAXHelpAttribute]?.optionalString ?? nil) ?? value(kAXHelpAttribute),
+      (attrs?[kAXIdentifierAttribute]?.optionalString ?? nil) ?? value(kAXIdentifierAttribute),
+      (titleAttrs?[kAXValueAttribute]?.optionalString ?? nil) ?? titleEl?.value(kAXValueAttribute),
+      (titleAttrs?[kAXTitleAttribute]?.optionalString ?? nil) ?? titleEl?.value(kAXTitleAttribute),
     ]
-    let secret = #"(?i)\b(password|passcode|passphrase|pin)\b"#
-    return names.contains { $0?.range(of: secret, options: .regularExpression) != nil }
+    let secret =
+      #"(?i)(?:\b(?:password|passcode|passphrase|pin|mot de passe|passwort|contrase[nñ]a|senha)\b|パスワード|密码|비밀번호)"#
+    return rawNames.contains { raw in
+      guard let raw, !raw.isEmpty else { return false }
+      let normalized = raw.replacingOccurrences(
+        of: "[_-]+", with: " ", options: .regularExpression)
+      return normalized.range(of: secret, options: .regularExpression) != nil
+    }
   }
 
   /// Of a text area, unless it is scrolled out of view. In a field of one line the field itself is close enough.

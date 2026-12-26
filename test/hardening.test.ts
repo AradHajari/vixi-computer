@@ -792,19 +792,21 @@ describe("Option A hardening regressions", () => {
       ],
     });
     expect(actRes, JSON.stringify(actRes)).toMatchObject({ status: "ok" });
-    expect(probeCalls).toBe(2); // only click + press, NOT the 2 wait steps
+    // 2 step probes (click + press, skipping the 2 wait steps) + 1 parallel AXDocument probe during the final read.
+    expect(probeCalls).toBe(3);
     expect(checks().length - checksBeforeAct).toBe(0);
     expect(reads().length - readsBeforeAct).toBe(1);
 
     // Blank-tree editor (e.g. Zed) retitling mid-batch to `.env` WITH explicit window_id is blocked
     // immediately after the click before cmd+a / cmd+c can run!
+    let zedActing = false;
     let zedProbeCalls = 0;
     const zedWorld = world({
       engine: {
         foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
         windowState: async () => {
-          zedProbeCalls++;
-          // First probe (before step 0 click): app.ts; second probe (before step 1 cmd+a): click opened .env!
+          if (zedActing) zedProbeCalls++;
+          // First act probe (before step 0 click): app.ts; second act probe (before step 1 cmd+a): click opened .env!
           const liveTitle = zedProbeCalls >= 2 ? "project — .env" : "project — app.ts";
           return { blank: true, cgTitle: liveTitle, axTitle: liveTitle };
         },
@@ -839,6 +841,7 @@ describe("Option A hardening regressions", () => {
       },
     });
     expect((await zedWorld.call("computer_observe", { app: "Zed" })).status).toBe("ok");
+    zedActing = true;
     const zedBlocked = await zedWorld.call("computer_act", {
       window_id: 61,
       steps: [
@@ -998,11 +1001,12 @@ describe("Option A hardening regressions", () => {
 
     // A non-blank probe reporting a private cgTitle still blocks immediately even if the driver returns a benign title.
     let probeReturnsUndefined = false;
+    let probeTitle = "Blender";
     const probeTitleWorld = world({
       engine: {
         foreground: { frontmost: async () => ({ pid: 999, windowId: 99 }) },
         windowState: async () =>
-          probeReturnsUndefined ? undefined : { blank: false, cgTitle: ".env" },
+          probeReturnsUndefined ? undefined : { blank: false, cgTitle: probeTitle },
       },
       tools: {
         list_apps: () =>
@@ -1038,6 +1042,7 @@ describe("Option A hardening regressions", () => {
       },
     });
     expect((await probeTitleWorld.call("computer_observe", { app: "Blender" })).status).toBe("ok");
+    probeTitle = ".env";
     const nonBlankBlocked = await probeTitleWorld.call("computer_act", {
       window_id: 51,
       steps: [{ tool: "click", x: 100, y: 100 }],
@@ -1166,5 +1171,202 @@ describe("Option A hardening regressions", () => {
     // raise() accepted the refreshed layer>0 sheet, and strict checkKeyboard() still refused sending foreground input to window 11.
     expect(stayed.w.of("run_steps").filter((a) => a.foreground_fallback)).toHaveLength(0);
     expect(stayed.res).toMatchObject({ status: "error", code: "user_active" });
+  });
+
+  it("uses direct foreground delivery for clear pixel clicks, honors occluders and failure rules, and checks AXDocument & structured probes", async () => {
+    const calcApp = {
+      pid: 700,
+      name: "LibreOffice",
+      bundle_id: "org.libreoffice.script",
+    };
+    const calcWin = {
+      window_id: 71,
+      pid: 700,
+      app_name: "LibreOffice",
+      title: "budget.ods — LibreOffice Calc",
+      layer: 0,
+      is_on_screen: true,
+      bounds: { x: 0, y: 0, width: 1200, height: 800 },
+    };
+    const cellEl = { element_index: 1, role: "AXTextField", label: "B2", value: "10" };
+
+    // 1. Clear coverAt skips bring_to_front and sends delivery_mode: "foreground" directly.
+    let coverClear = true;
+    let directFailure: string | undefined;
+    let occluder: Record<string, unknown> | undefined;
+    let probeResult = {
+      blank: false,
+      complete: true,
+      cgTitle: "budget.ods — LibreOffice Calc",
+      axTitle: "budget.ods — LibreOffice Calc",
+      document: "file:///Users/test/budget.ods",
+      elements: [] as Array<Record<string, unknown>>,
+    };
+    let front: { pid: number; windowId: number } = { pid: 999, windowId: 99 };
+    const w = world({
+      engine: {
+        foreground: {
+          idleMs: async () => 5000,
+          frontmost: async () => front,
+          restore: async (to) => {
+            front = { pid: to.pid!, windowId: to.windowId! };
+          },
+          letForward: async () => ({ isOver: false, end: async () => undefined }),
+          wait: async () => undefined,
+        },
+        coverAt: async () => coverClear,
+        windowState: async () => probeResult,
+      },
+      tools: {
+        list_apps: () => answer({ apps: [calcApp] }),
+        list_windows: () => answer({ windows: [calcWin] }),
+        bring_to_front: () => {
+          front = { pid: 700, windowId: 71 };
+          return answer(occluder ? { ok: true, exact_window_effect: occluder } : { ok: true });
+        },
+        get_window_state: (args) =>
+          answer(
+            {
+              snapshot_id: "s1",
+              window_title: "budget.ods — LibreOffice Calc",
+              elements: [cellEl],
+            },
+            "",
+            args.include_screenshot
+              ? { image: { mime: "image/png", data: png(1200, 800, 1) } }
+              : {},
+          ),
+        run_steps: (args) => {
+          const steps = (args.steps as Array<{ args?: Record<string, unknown> }>) ?? [];
+          const mode = steps[0]?.args?.delivery_mode;
+          if (mode === "foreground") {
+            if (directFailure) {
+              return answer({
+                steps: [{ ok: false, code: "foreground_failed", message: directFailure }],
+              });
+            }
+            return answer({ steps: [{ ok: true }] });
+          }
+          if (args.foreground_fallback) return answer({ steps: [{ ok: true }] });
+          return answer({
+            steps: [{ ok: false, code: "background_unavailable", message: "needs front" }],
+          });
+        },
+      },
+    });
+    expect(
+      (await w.call("computer_observe", { app: "LibreOffice", screenshot: true })).status,
+    ).toBe("ok");
+    const checksBefore = w.of("get_window_state").filter((a) => a.session === "vixi").length;
+    const clearRes = await w.call("computer_act", {
+      window_id: 71,
+      steps: [{ tool: "click", x: 300, y: 200 }],
+    });
+    expect(clearRes, JSON.stringify(clearRes)).toMatchObject({ status: "ok" });
+    // Skipped bring_to_front completely AND skipped full get_window_state privacy check via structured complete probe.
+    expect(w.of("bring_to_front")).toHaveLength(0);
+    expect(w.of("get_window_state").filter((a) => a.session === "vixi").length - checksBefore).toBe(
+      0,
+    );
+    const directCalls = w
+      .of("run_steps")
+      .filter(
+        (a) =>
+          ((a.steps as Array<{ args?: Record<string, unknown> }>)?.[0]?.args?.delivery_mode ??
+            "") === "foreground",
+      );
+    expect(directCalls).toHaveLength(1);
+
+    // 2. "did not confirm the prior foreground window" NEVER retries (no double click!).
+    const runsBefore = w.of("run_steps").length;
+    directFailure = "did not confirm the prior foreground window";
+    const noRetryRes = await w.call("computer_act", {
+      window_id: 71,
+      steps: [{ tool: "click", x: 300, y: 200 }],
+    });
+    expect(noRetryRes.status).toBe("error");
+    expect(w.of("bring_to_front")).toHaveLength(0);
+    // Exactly 2 run_steps: 1 background attempt + 1 direct foreground attempt, NO retry after ambiguous restore failure.
+    expect(w.of("run_steps").length - runsBefore).toBe(2);
+
+    // 3. "exact target window did not become focused" (nothing sent) falls back once to raise().
+    directFailure = "exact target window did not become focused";
+    const fallbackRes = await w.call("computer_act", {
+      window_id: 71,
+      steps: [{ tool: "click", x: 300, y: 200 }],
+    });
+    expect(fallbackRes).toMatchObject({ status: "ok" });
+    expect(w.of("bring_to_front")).toHaveLength(1);
+
+    // 4. Covered point (coverAt=false) + occluding_window reported by raise() returns COVERED with no foreground click.
+    directFailure = undefined;
+    coverClear = false;
+    occluder = {
+      unobstructed: false,
+      occluding_window: { bounds: { x: 250, y: 150, width: 100, height: 100 } },
+    };
+    const runsBeforeOccluded = w.of("run_steps").length;
+    const occludedRes = await w.call("computer_act", {
+      window_id: 71,
+      steps: [{ tool: "click", x: 300, y: 200 }],
+    });
+    expect(occludedRes).toMatchObject({ status: "error" });
+    expect("message" in occludedRes ? occludedRes.message : "").toContain(
+      "did not come to the front",
+    );
+    // Only the initial background attempt ran; no foreground click was sent after occluder refusal.
+    expect(w.of("run_steps").length - runsBeforeOccluded).toBe(1);
+
+    // 5. Full read blocks `~/.kube/config` titled just "config" via parallel native AXDocument probe.
+    const kubeWorld = world({
+      engine: {
+        windowState: async () => ({
+          blank: false,
+          complete: false,
+          cgTitle: "config",
+          axTitle: "config",
+          document: "file:///Users/test/.kube/config",
+        }),
+      },
+      tools: {
+        list_apps: () =>
+          answer({ apps: [{ pid: 800, name: "TextEdit", bundle_id: "com.apple.TextEdit" }] }),
+        list_windows: () =>
+          answer({
+            windows: [
+              {
+                window_id: 81,
+                pid: 800,
+                app_name: "TextEdit",
+                title: "config",
+                layer: 0,
+                is_on_screen: true,
+                bounds: { x: 0, y: 0, width: 800, height: 600 },
+              },
+            ],
+          }),
+        get_window_state: () => answer({ snapshot_id: "s1", window_title: "config", elements: [] }),
+      },
+    });
+    expect((await kubeWorld.call("computer_observe", { app: "TextEdit" })).status).toBe("blocked");
+
+    // 6. Structured probe with private tab in `elements` blocks immediately before input.
+    coverClear = true;
+    occluder = undefined;
+    probeResult = {
+      blank: false,
+      complete: true,
+      cgTitle: "workspace",
+      axTitle: "workspace",
+      document: "",
+      elements: [{ role: "AXTab", title: ".env", selected: true }],
+    };
+    const runsBeforePrivateTab = w.of("run_steps").length;
+    const tabBlocked = await w.call("computer_act", {
+      window_id: 71,
+      steps: [{ tool: "click", x: 300, y: 200 }],
+    });
+    expect(tabBlocked.status).toBe("blocked");
+    expect(w.of("run_steps").length - runsBeforePrivateTab).toBe(0);
   });
 });

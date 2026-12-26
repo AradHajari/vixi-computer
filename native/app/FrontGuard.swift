@@ -501,9 +501,16 @@ import Carbon.HIToolbox
       }
       return
     }
-    // Keep synchronous AX IPC off the main thread so CGEventTaps never stall or time out.
+    // Keep synchronous AX IPC off the main thread so CGEventTaps never stall or time out,
+    // and revalidate choice generation + lifts before acting so a newer user choice is never undone.
     let targetPid = users.processIdentifier
-    DispatchQueue.global(qos: .userInteractive).async {
+    let gen = choiceSeq
+    DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+      let stillValid: Bool = onMain {
+        guard let self else { return false }
+        return self.lifts == 0 && self.choiceSeq == gen && self.users?.processIdentifier == targetPid
+      }
+      guard stillValid else { return }
       KeyWindow.bringForward(targetPid, nil)
     }
   }
