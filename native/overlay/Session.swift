@@ -42,7 +42,7 @@ final class Session {
   private let glass = QuietPanel(clicks: false)
   private let canvas = CALayer()
   private let outline: Outline
-  private let cursor: Cursor
+  private let cursor = Cursor()
   private let bar = Bar()
   private let banner = Banner()
   private var app: String
@@ -58,7 +58,6 @@ final class Session {
     self.id = id
     self.app = app
     outline = Outline(radius: Session.windowRadius)
-    cursor = Cursor(scale: NSScreen.main?.backingScaleFactor ?? 2)
     // Measured from the top, like the window. Not the view's own layer: AppKit sets that one's orientation itself.
     canvas.isGeometryFlipped = true
     canvas.addSublayer(outline.layer)
@@ -141,6 +140,7 @@ final class Session {
       bar.place(in: frame)
       banner.place(in: frame)
     }
+    cursor.scale = glass.backingScaleFactor
     if appeared, away == nil { appearedAt = CACurrentMediaTime() }
     if !isThere {
       hide()

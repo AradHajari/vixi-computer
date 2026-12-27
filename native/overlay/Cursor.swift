@@ -45,13 +45,23 @@ final class Cursor {
   private var statusSince = 0.0
   private var statusAt = -Double.infinity
 
-  init(scale: CGFloat) {
+  /// Pixels to a point on the window's display.
+  var scale: CGFloat {
+    get { tagText.contentsScale }
+    set {
+      guard newValue != scale else { return }
+      tagText.contentsScale = newValue
+      tagText.setNeedsDisplay()
+    }
+  }
+
+  init() {
     layer.opacity = 0
     layer.actions = Self.still
     buildHalo()
     buildRipple()
     buildArrow()
-    buildTag(scale: scale)
+    buildTag()
     for part in [halo, ripple, arrow, tag] { layer.addSublayer(part) }
   }
 
@@ -283,7 +293,7 @@ final class Cursor {
 
   private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
-  private func buildTag(scale: CGFloat) {
+  private func buildTag() {
     tag.anchorPoint = .zero
     tag.backgroundColor = Brand.indigo.cgColor
     tag.shadowColor = NSColor.black.cgColor
@@ -298,7 +308,6 @@ final class Cursor {
     tagText.font = Self.font
     tagText.fontSize = Self.font.pointSize
     tagText.foregroundColor = NSColor.white.cgColor
-    tagText.contentsScale = scale
     tagText.truncationMode = .end
     tagText.actions = Self.still
     chevron.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
