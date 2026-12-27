@@ -225,7 +225,7 @@ with their owner on the current virtual desktop.
 | ----------------------------------------------------- | --------------------------------------------------------------- |
 | `{ event: "cursor", id, ms, visible }`                | Arrival delay and window visibility                             |
 | `{ event: "button", windowId, action }`               | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue` |
-| `{ event: "window_closed", windowId }`                | Window gone                                                     |
+| `{ event: "window_closed", windowId }`                | Window gone, not just hidden or minimized                       |
 | `{ event: "float", id, wants }`                       | The floating window is this chat's and needs pictures           |
 | `{ event: "float_button", chat, card, view, action }` | `open`, `close` or `off`, for the view shown                    |
 

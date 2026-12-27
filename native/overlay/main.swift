@@ -3,21 +3,26 @@
 import AppKit
 
 final class Overlay: NSObject, NSApplicationDelegate {
-  private static let restInterval = 0.1
-  private static let trackInterval = 1.0 / 120
-  /// How long to keep following closely after a window last moved, and how long to wait for one to appear, or to come back.
-  private static let trackFor = 0.5
+  /// The window server tells what happens. For what it does not, and in case it does not tell: a small look at every frame
+  /// while the user could see a window, and now and then at everything.
+  private static let frame = 1.0 / 120
+  private static let rest = 0.25
+  /// How long to wait for a window to come back, as one does that goes full screen.
   private static let missingFor = 2.0
 
   private var strings = Strings()
   private var sessions: [UInt32: Session] = [:]
   private var missing: [UInt32: Double] = [:]
   private var timer: Timer?
-  private var trackUntil = 0.0
+  private var lookedAt = 0.0
   private var isInteractive = true
   private let floating = Floating()
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    WindowServer.listen { [weak self] window, change in
+      guard let self else { return }
+      if let window { self.sessions[window]?.follow(change) } else { self.follow() }
+    }
     let workspace = NSWorkspace.shared.notificationCenter
     for name in [
       NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification,
@@ -67,42 +72,53 @@ final class Overlay: NSObject, NSApplicationDelegate {
     if let session = sessions[id] { return session }
     let session = Session(id: id, app: app, strings: strings)
     session.interactive(isInteractive)
+    session.onFollowed = { [weak self] in self?.schedule() }
     sessions[id] = session
-    follow()
+    WindowServer.watch(Array(sessions.keys))
+    session.open()
+    schedule()
     return session
   }
 
   private func close(_ id: UInt32) {
     missing[id] = nil
     sessions.removeValue(forKey: id)?.close()
+    WindowServer.watch(Array(sessions.keys))
     schedule()
   }
 
+  /// Looks at everything.
   private func follow() {
     let now = CACurrentMediaTime()
+    lookedAt = now
     for (id, session) in sessions {
-      if let info = WindowInfo(id) {
+      session.follow(.surroundings)
+      if session.isShown || !WindowServer.isClosed(id) {
         missing[id] = nil
-        if session.follow(info) { trackUntil = now + Self.trackFor }
       } else if now - (missing[id] ?? now) > Self.missingFor {
         close(id)
         Event.windowClosed(id).send()
       } else {
-        session.hide()
         missing[id] = missing[id] ?? now
       }
     }
     schedule()
   }
 
-  /// Checks ten times a second while windows rest, and at display rate while one moves. Nothing runs without windows.
+  private func look() {
+    if CACurrentMediaTime() - lookedAt >= Self.rest { return follow() }
+    for session in sessions.values { session.look() }
+    schedule()
+  }
+
+  /// Nothing runs without windows.
   private func schedule() {
-    let interval: Double? =
-      sessions.isEmpty ? nil : CACurrentMediaTime() < trackUntil ? Self.trackInterval : Self.restInterval
+    let interval =
+      sessions.isEmpty ? nil : sessions.values.contains(where: \.needsEveryFrame) ? Self.frame : Self.rest
     guard timer?.timeInterval != interval else { return }
     timer?.invalidate()
     timer = interval.map { every in
-      let timer = Timer(timeInterval: every, repeats: true) { [weak self] _ in self?.follow() }
+      let timer = Timer(timeInterval: every, repeats: true) { [weak self] _ in self?.look() }
       timer.tolerance = every / 4
       RunLoop.main.add(timer, forMode: .common)
       return timer
