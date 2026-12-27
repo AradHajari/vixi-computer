@@ -136,7 +136,8 @@ Custom-drawn fields invisible to accessibility can escape detection.
 ### The live preview
 
 In T3 Code, Vixi and other apps that show MCP Apps, the chat has a live picture of the window your
-agent works in. When you see neither, a small floating window has it, on macOS and Windows.
+agent works in. When you see neither the chat nor that window, a small floating window has it. Both
+are on macOS and Windows.
 
 - **Everyone who has the chat open sees it**, on every device. The window is shown as it is on your
   screen and **not redacted**.
@@ -146,8 +147,8 @@ agent works in. When you see neither, a small floating window has it, on macOS a
   editor, can show it until [the next check](docs/PROTOCOL.md#views), about a second later.
 - **Vixi stores no picture**, and the agent's model does not get them. Its own screenshots are
   separate.
-- The floating window hides while the screen is shared or recorded. `node dist/cli.mjs float off`
-  turns it off.
+- The floating window hides when Vixi notices that the screen is shared or recorded, and asks the
+  system to leave it out of captures. `node dist/cli.mjs float off` turns it off.
 
 ### Full-screen pictures
 

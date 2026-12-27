@@ -172,15 +172,15 @@ fades. After 90 the overlay disappears. Labels follow your Mac's language.
 
 ## Watch it live
 
-In T3 Code and Vixi, the chat shows the window or tab your agent is in: the real picture, with Vixi's
-border, cursor and bar. Several windows make a stack. Take over, and it's gone from the card at once.
+On macOS and Windows, T3 Code and Vixi show the window your agent is in, right in the chat: the real
+picture, with Vixi's border, cursor and bar. Several windows make a stack. Take over, and it's gone from
+the card at once. There is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or later.
 
-On macOS and Windows, when you see neither the chat nor that window, a small floating window has
-the same picture. Click it for the real thing. **×** hides it for this reply. Turn it off for good with a
-right-click or `node dist/cli.mjs float off`. It stays away when it detects screen sharing or recording.
-On Windows it also asks the system to leave it out of captures.
+When you see neither the chat nor that window, a small floating window has the same picture. Click it to
+bring the real one to the front. **×** hides it for this reply. Turn it off for good with a right-click or
+`node dist/cli.mjs float off`. It stays away while you share or record the screen.
 
-[How it works](docs/ARCHITECTURE.md#9-live-preview).
+[How it works](docs/ARCHITECTURE.md#9-live-preview) · [Who can see it](SECURITY.md#the-live-preview)
 
 ## Tools
 
