@@ -58,7 +58,7 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 | `views.list`         | `{ threadId }`                           | The session's windows, as [views](#views)                                             |
 | `views.look`         | `{ threadId, view, seen?, ms }`          | What one looks like, once that is no longer `seen`, at the latest after `ms`          |
 | `views.show`         | `{ threadId, view }`                     | Brings the real window to the front                                                   |
-| `float`              | [What a session is in](#floating-window) | `{ wants, isOpened? }`                                                                |
+| `float`              | [What a session is in](#floating-window) | `{ wants, opened?, isClosed? }`                                                       |
 | `stream.subscribe`   | `{ windowId, maxFps? }`                  | `{ streamId }`, 0.5–30 fps, default 8                                                 |
 | `stream.ack`         | `{ streamId, seq }`                      | `{ ok }`, false for unowned streams                                                   |
 | `stream.unsubscribe` | `{ streamId }`                           | `{ ok }`, same ownership check                                                        |
@@ -90,24 +90,32 @@ For the live preview. macOS only so far: elsewhere the list is empty. Types are 
   `gone` or `busy` (no telling at the moment). Without `picture` it still looks as in `seen`,
   which is `{ hash, sharp }`.
 - A picture leaves the daemon only while Vixi has the window, and only after a check for private
-  files under the title the window has in it. One made while the user took over is thrown away.
+  files under the title and document the window has in it. One made while the user took over is thrown
+  away.
 - A window that changes is checked again in the background after a second, or after four times what
-  the last check took. A picture whose check is over three such pauses old waits for a new one, and
-  one with a new title always does. `private` lasts for one pause at least.
+  the last check took. A picture whose check is over three such pauses old waits for a new one. One
+  with a new title or document, or after Stop, Take over, a block or the lock screen, always does.
+  `private` lasts for one pause at least.
+- What is left: an app that opens a private file without a new title or document, such as in a tab of an
+  editor. It is in the preview until the next check, a second later as a rule. Pictures go to the
+  user's own card and never to the model.
 - An unreadable `blocked.json` or a locked screen means `private`.
 - `views.look` ends when its client disconnects.
 
 ### Floating window
 
-For when the user sees neither the chat nor the real window. While there is work, each MCP server sends
-`float` four times a second:
-`{ threadId, from, card, isOver, isWatched, place, count, view?, picture? }`. `from` is its own process,
-`isWatched` that a card is in sight somewhere, `view` the newest view, `place` and `count` where it is in
-the stack.
+For when the user sees neither the chat nor the real window. macOS only so far. While there is work, each
+MCP server sends `float` twice a second, and four times or with every picture while they are wanted:
+`{ threadId, from, card, isOver, hasCard, isWatched, view?, picture? }`. `from` is its own process,
+`hasCard` that the client can show the preview in the chat, and `isWatched` that somebody has it before
+them. `view` is the newest [view](#views) if it may be shown, with its `place` and `count` in the stack
+and, of a tab on top in its window, `bounds`: left, top, width and height on the screen.
 
 - `wants` asks for pictures of that view, with the next messages. Without it none is sent.
-- `isOpened` says once that the user clicked the picture. The server then brings the real thing forward.
-- After `isOver`, a disconnect or 2 s of silence the window goes.
+- `opened` says once which view's picture the user clicked. The server then brings the real thing forward.
+- `isClosed` says that the user wants no window for this card. The server rests until the next call.
+- After `isOver`, a disconnect or 2 s of silence the window goes. The daemon passes on no picture of a
+  window that the session has no longer.
 - × hides it until the session's next card. `vixi-computer float off` leaves the file
   `no-floating-window` in Vixi's folder, and no window appears until `float on`.
 
@@ -172,11 +180,11 @@ coordinates use points from the window's top left.
 
 | Command                                       | Effect                                                                              |
 | --------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `{ op: "strings", strings }`                  | Localise bar and banner. `strings.rtl` mirrors both                                 |
+| `{ op: "strings", strings }`                  | Localise bar, banner and floating window. `strings.rtl` mirrors them                |
 | `{ op: "set", windowId, state, app }`         | Show outline and bar in `active`, `idle`, `takeover` or `stopped` state             |
 | `{ op: "cursor", windowId, id?, cursor }`     | Show step. `id` requests a reply                                                    |
 | `{ op: "handoff", windowId, open, message? }` | Toggle "Your turn" banner                                                           |
-| `{ op: "interactive", on }`                   | Enable bar clicks. Disabled during foreground input                                 |
+| `{ op: "interactive", on }`                   | Enable clicks on Vixi's own panels. Disabled during foreground input                |
 | `{ op: "remove", windowId }`                  | Clear window overlay                                                                |
 | `{ op: "float", chat, id?, … }`               | What `chat` has for the [floating window](#floating-window). Nothing without `view` |
 
@@ -185,26 +193,30 @@ coordinates use points from the window's top left.
 cursor in the corner. `to` and `ms` set drag destination and duration, `up` sets scroll direction,
 and `live` tracks the pen without gliding.
 
-`float` has `from`, `isWatched`, `view`, `kind`, `title`, `at`, `place`, `count` and, when known,
-`isInFront` (a tab), `pid`, `windowId` and `picture`. The overlay shows one chat's view once, for 1.5 s,
+`float` has `from`, `hasCard`, `isWatched`, `view`, `kind`, `title`, `at`, `place`, `count` and, when
+known, `bounds` (a tab), `pid`, `windowId` and `picture`. The overlay shows one chat's view once, for
+1.5 s,
 
 - the app with the chat (the nearest parent of `from` with windows) is not in front, and is mostly
-  covered if `isWatched`,
-- the real window is mostly covered, or the tab is not in front,
-- and no app is presenting on a whole screen.
+  covered if `isWatched`. Without `hasCard` this does not matter,
+- the real window is mostly covered, for a tab the browser window at `bounds`,
+- no app is presenting on a whole screen,
+- and the screen is not locked, shared or recorded. `VIXI_COMPUTER_SHARED_FLOAT=1` in the daemon's
+  environment allows the last two, to record how Vixi works.
 
-It never takes the keyboard. With several chats it stays with one until that has paused for 3 s.
+It never takes the keyboard. With several chats it stays with one until that has paused for 3 s. A picture
+stays until the next view's first one, for 2 s at most.
 
 The panels on a window are named `vixi:<windowId>`, so that a picture of the window can have them. They
 go with it to another Space, and are never drawn without it.
 
-| Event                                     | Meaning                                                         |
-| ----------------------------------------- | --------------------------------------------------------------- |
-| `{ event: "cursor", id, ms, visible }`    | Arrival delay and window visibility                             |
-| `{ event: "button", windowId, action }`   | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue` |
-| `{ event: "window_closed", windowId }`    | Window gone                                                     |
-| `{ event: "float", id, wants }`           | The floating window is this chat's and needs pictures           |
-| `{ event: "float_button", chat, action }` | `open`, `close` or `off`                                        |
+| Event                                           | Meaning                                                         |
+| ----------------------------------------------- | --------------------------------------------------------------- |
+| `{ event: "cursor", id, ms, visible }`          | Arrival delay and window visibility                             |
+| `{ event: "button", windowId, action }`         | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue` |
+| `{ event: "window_closed", windowId }`          | Window gone                                                     |
+| `{ event: "float", id, wants }`                 | The floating window is this chat's and needs pictures           |
+| `{ event: "float_button", chat, view, action }` | `open`, `close` or `off`, for the view shown                    |
 
 ## Native app
 
@@ -217,16 +229,16 @@ Codes include `invalid`, `not_found`, `not_trusted`, `unsupported`, `user_active
 
 ### Questions
 
-| Request                                                             | Answer                                                                                                                         |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `{ look: { pid, windowId, overlay?, hash?, sharp?, ms } }`          | [`{ title, hash, sharp, width, corner, mime?, data? }`](#look), `{ gone: true }`, `{ locked: true }`, or `{}` if it can't look |
-| `{ user: true }`                                                    | `{ idleMs, pid?, windowId?, locked? }`                                                                                         |
-| `{ lock: true }`                                                    | `{ locked? }`. Retry unknown once, then assume locked                                                                          |
-| `{ screen: true }`                                                  | `{ apps? }` with `id` and `name` across visible layers, excluding transparent, tiny and status-bar icon windows                |
-| `{ focus: { pid, windowId } }`                                      | [Keyboard target](#focus)                                                                                                      |
-| `{ windowState: { pid, windowId, inspect?, skipTableCells? } }`     | [Live window check](#windowstate)                                                                                              |
-| `{ coverAt: { pid, windowId, at: [x, y], ignorePid?, anyAbove? } }` | [`{ clear }`](#coverat)                                                                                                        |
-| `{ cell: { pid, windowId, at: [x, y] } }`                           | `{ cell? }` spreadsheet address                                                                                                |
+| Request                                                             | Answer                                                                                                                                    |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `{ look: { pid, windowId, overlay?, hash?, sharp?, ms } }`          | [`{ title, document?, hash, sharp, width, corner, mime?, data? }`](#look), `{ gone: true }`, `{ locked: true }`, or `{}` if it can't look |
+| `{ user: true }`                                                    | `{ idleMs, pid?, windowId?, locked? }`                                                                                                    |
+| `{ lock: true }`                                                    | `{ locked? }`. Retry unknown once, then assume locked                                                                                     |
+| `{ screen: true }`                                                  | `{ apps? }` with `id` and `name` across visible layers, excluding transparent, tiny and status-bar icon windows                           |
+| `{ focus: { pid, windowId } }`                                      | [Keyboard target](#focus)                                                                                                                 |
+| `{ windowState: { pid, windowId, inspect?, skipTableCells? } }`     | [Live window check](#windowstate)                                                                                                         |
+| `{ coverAt: { pid, windowId, at: [x, y], ignorePid?, anyAbove? } }` | [`{ clear }`](#coverat)                                                                                                                   |
+| `{ cell: { pid, windowId, at: [x, y] } }`                           | `{ cell? }` spreadsheet address                                                                                                           |
 
 ### Actions
 

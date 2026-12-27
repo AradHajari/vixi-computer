@@ -8,7 +8,7 @@ import * as NodeURL from "node:url";
 import { connectDaemon, defaultSocketPath, type DaemonCall, type DaemonClient } from "./client.ts";
 import { isAlwaysAskReason } from "./consent.ts";
 import { startConsentPage, type ConsentPageHandle } from "./consentPage.ts";
-import { floatFor, isFloatOff, type FloatAnswer } from "./float.ts";
+import { floatFor, type FloatAnswer } from "./float.ts";
 import { createPreviewApp, isPerCall } from "./preview/app.ts";
 import type { Look, Source, View } from "./preview/session.ts";
 import type {
@@ -430,7 +430,7 @@ export async function runMcpServer(options: {
     perCall: isPerCall(process.env),
   });
   const float = floatFor(preview.session, async (state) => {
-    const params = { ...state, threadId, from: process.pid };
+    const params = { ...state, threadId, from: process.pid, hasCard: preview.hasCard };
     return (await (await getDaemon()).request({ method: "float", params })) as FloatAnswer;
   });
   /** Runs one of the agent's tools, and lets the user see what it does. */
@@ -442,7 +442,7 @@ export async function runMcpServer(options: {
   ): Promise<T> => {
     signal.throwIfAborted();
     const result = preview.work(name, meta, run, signal);
-    if (process.platform !== "linux" && !isFloatOff()) float();
+    if (process.platform === "darwin") float();
     return result;
   };
   const write = (message: JsonRpc | { jsonrpc: "2.0"; id: null; error: unknown }) =>

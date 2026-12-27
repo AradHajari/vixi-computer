@@ -3,15 +3,17 @@
 import AppKit
 import IOKit.pwr_mgt
 
-/// What a session has to show, as it says itself four times a second while there is work.
+/// What a session has to show, as it goes on saying itself while there is work.
 struct FloatMessage: Decodable {
   struct Picture: Decodable {
     let data: String
+    let width: Double?
     let corner: Double?
   }
-  /// A process whose parents have the chat.
+  /// The app with the chat has started this process, or one that did.
   let from: pid_t
-  /// The chat is open somewhere, with its card in sight.
+  /// The chat can have a card, and somebody has it before them.
+  let hasCard: Bool
   let isWatched: Bool
   let view: String
   let kind: String
@@ -19,18 +21,24 @@ struct FloatMessage: Decodable {
   let at: Double
   let place: Int
   let count: Int
-  let isInFront: Bool?
+  /// Where the browser window is, from the top left of the main screen, if the tab is the one on top in it.
+  let bounds: [Double]?
   let pid: pid_t?
   let windowId: UInt32?
   let picture: Picture?
+
+  /// Whether another look at the screen could come out differently than for the last message.
+  func isAbout(_ last: FloatMessage) -> Bool {
+    view == last.view && isWatched == last.isWatched && windowId == last.windowId && bounds == last.bounds
+  }
 }
 
 /// A picture that is ready to be drawn.
 struct FloatPicture {
   let image: CGImage
-  let corner: Double
-  /// The size of the real thing, in pixels.
+  /// Its size in the floating window, and there the radius of its corners.
   let size: CGSize
+  let radius: Double
 
   init?(_ picture: FloatMessage.Picture) {
     guard let data = Data(base64Encoded: picture.data),
@@ -39,18 +47,20 @@ struct FloatPicture {
       let width = facts[kCGImagePropertyPixelWidth] as? Double,
       let height = facts[kCGImagePropertyPixelHeight] as? Double, width > 0, height > 0
     else { return nil }
-    size = CGSize(width: width, height: height)
-    let fitted = FloatingPanel.pictureSize(for: size)
+    // Never larger than the real thing.
+    let most = FloatingPanel.most
+    let scale = min(most.width / width, most.height / height, (picture.width ?? width) / width)
+    size = CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
+    radius = (picture.corner ?? 0) * size.width
     let options =
       [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceShouldCacheImmediately: true,
         // The pixels it takes on a display with two to the point.
-        kCGImageSourceThumbnailMaxPixelSize: max(fitted.width, fitted.height) * 2,
+        kCGImageSourceThumbnailMaxPixelSize: max(size.width, size.height) * 2,
       ] as [CFString: Any]
     guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
     self.image = image
-    corner = picture.corner ?? 0
   }
 }
 
@@ -73,33 +83,40 @@ final class Floating {
 
   private let panel = FloatingPanel()
   private var chats: [String: Chat] = [:]
+  /// Whose turn it is, and what there is a picture of: for a moment that may still be the one before.
   private var current: String?
+  private var shown: (chat: String, view: String, at: Double)?
   private var timer: Timer?
 
   init() {
     panel.onAction = { [weak self] action in
-      guard let self, let chat = self.current else { return }
-      Event.floatButton(chat: chat, action: action).send()
+      guard let self, let (chat, view, _) = self.shown else { return }
+      Event.floatButton(chat: chat, view: view, action: action).send()
       if action != "open" { self.hear(chat, nil, nil) }
     }
   }
 
   func apply(_ strings: Strings) { panel.strings = strings }
 
+  /// Off while real clicks are sent, so that one can never land on it.
+  func interactive(_ on: Bool) { panel.isInteractive = on }
+
   /// Whether the window is this chat's, so that it needs pictures.
   @discardableResult
   func hear(_ id: String, _ message: FloatMessage?, _ picture: FloatPicture?) -> Bool {
-    if let message {
-      let before = chats[id]
-      chats[id] = Chat(
-        message: message, host: before == nil ? Self.host(of: message.from) : before!.host, heardAt: CACurrentMediaTime(),
-        eligibleSince: before?.eligibleSince)
-    } else {
-      chats[id] = nil
+    let last = chats[id]
+    chats[id] = message.map {
+      Chat(
+        message: $0, host: last.map { $0.host } ?? Self.host(of: $0.from), heardAt: CACurrentMediaTime(),
+        eligibleSince: last?.eligibleSince)
     }
-    check()
+    let isSame = message.flatMap { new in last.map { new.isAbout($0.message) } } ?? false
+    if !isSame { check() }
     guard let message, current == id else { return false }
-    if let picture { panel.show(picture, message, on: message.windowId.flatMap(WindowInfo.init)?.frame) }
+    if picture != nil || shown?.chat == id && shown?.view == message.view {
+      shown = (id, message.view, CACurrentMediaTime())
+      panel.show(picture, message)
+    }
     return true
   }
 
@@ -113,14 +130,14 @@ final class Floating {
     }
     let ready = chats.filter { now - ($0.value.eligibleSince ?? now) >= Self.settle }
     let newest = ready.max { $0.value.message.at < $1.value.message.at }
-    let before = current
-    if let mine = current.flatMap({ ready[$0] }), let newest, newest.value.message.at - mine.message.at < Self.pause {
-      // It stays.
-    } else {
-      current = newest?.key
+    // It stays with the one it has, unless that has paused.
+    let mine = current.flatMap { ready[$0] }
+    if mine == nil || newest!.value.message.at - mine!.message.at >= Self.pause { current = newest?.key }
+    // The next one's first picture takes the place of this one, unless that takes long or this one may not be seen any more.
+    if let last = shown, ready[last.chat] == nil || now - last.at > Self.quiet {
+      shown = nil
+      panel.hide()
     }
-    // The next one's first picture takes the place of this one, unless this one may not be seen any more.
-    if current == nil || before.map({ ready[$0] == nil }) == true { panel.hide() }
     schedule()
   }
 
@@ -137,13 +154,17 @@ final class Floating {
 
   private func isNeeded(_ chat: Chat, _ desk: Desk) -> Bool {
     let message = chat.message
-    if message.isInFront == true || desk.isPresenting { return false }
-    if let host = chat.host {
-      if host == desk.front || message.isWatched && desk.isSeen({ $0.pid == host }) { return false }
-    } else if message.isWatched {
-      return false
+    if desk.isPrivate || desk.isPresenting { return false }
+    if message.hasCard {
+      if let host = chat.host {
+        if host == desk.front || message.isWatched && desk.isSeen({ $0.pid == host }) { return false }
+      } else if message.isWatched {
+        return false
+      }
     }
-    return message.windowId.map { id in !desk.isSeen { $0.id == id } } ?? true
+    if let id = message.windowId { return !desk.isSeen { $0.id == id } }
+    if let bounds = message.bounds { return !desk.isBrowserSeen(at: bounds) }
+    return true
   }
 
   /// The app that has the chat: the nearest parent that is one with windows.
@@ -166,6 +187,36 @@ final class Floating {
     /// Ordinary windows from the front to the back. What lies above them all, such as the Dock, hides little.
     private let windows = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]]) ?? []).compactMap(WindowInfo.init).filter { $0.layer == 0 && $0.onScreen }
+
+    /// Nobody is there to look at it, or more people than the user are.
+    let isPrivate: Bool = {
+      let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+      let isThere = session?[kCGSessionOnConsoleKey as String] as? Bool == true
+      let isLocked = session?["CGSSessionScreenIsLocked"] as? Bool == true
+      return !isThere || isLocked || !mayBeShared && isWatched?() == true
+    }()
+    /// Whether the screen is shared or recorded. There is no public way to ask.
+    private static let isWatched = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSIsScreenWatcherPresent").map {
+      unsafeBitCast($0, to: (@convention(c) () -> Bool).self)
+    }
+    /// For whoever records how Vixi works.
+    private static let mayBeShared = ProcessInfo.processInfo.environment["VIXI_COMPUTER_SHARED_FLOAT"] == "1"
+
+    /// The browser does not say which of the Mac's windows it means, but it is one of an app for web pages, in the same place.
+    func isBrowserSeen(at bounds: [Double]) -> Bool {
+      guard bounds.count == 4, let top = NSScreen.screens.first?.frame.height else { return false }
+      let place = NSRect(x: bounds[0], y: top - bounds[1] - bounds[3], width: bounds[2], height: bounds[3])
+      let isThere = { (frame: NSRect) in
+        abs(frame.minX - place.minX) <= 2 && abs(frame.maxX - place.maxX) <= 2
+          && abs(frame.minY - place.minY) <= 2 && abs(frame.maxY - place.maxY) <= 2
+      }
+      return isSeen { isThere($0.frame) && Self.browsers.contains($0.pid) }
+    }
+    private static var browsers: Set<pid_t> {
+      let apps = Set(NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).map(\.standardized))
+      let running = NSWorkspace.shared.runningApplications
+      return Set(running.filter { $0.bundleURL.map { apps.contains($0.standardized) } == true }.map(\.processIdentifier))
+    }
 
     /// Whether enough of one of these windows is uncovered.
     func isSeen(_ isMeant: (WindowInfo) -> Bool) -> Bool {

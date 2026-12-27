@@ -334,7 +334,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     ...(app ? { camera: (request, signal) => app.look(request, signal) } : {}),
   });
 
-  const floats = new Floats(overlay, (threadId, view) => engine.views.find(threadId, view));
+  const floats = new Floats(overlay, (threadId, view) => engine.views.shown(threadId, view));
 
   let shuttingDown = false;
   let server: NodeNet.Server;

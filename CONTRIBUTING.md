@@ -30,7 +30,7 @@ Use `npm run format` to fix formatting.
 npm run format:check
 npm run typecheck
 npm run build:all
-npm test                  # 439 unit tests
+npm test                  # 447 unit tests
 ```
 
 On Windows, also run the Rust protocol tests in `native/platform/`:

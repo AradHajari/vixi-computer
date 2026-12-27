@@ -12,11 +12,12 @@ const press = (action: "takeover" | "handback" | "handoff_continue") =>
 
 function desktop(options: WorldOptions = {}) {
   let title = "Groceries";
+  let document = "";
   let picture = "one";
   let during = async () => {};
   let isLocked = false;
   const camera = vi.fn<Camera>(async ({ hash }) => {
-    const shot = { title, hash: picture, sharp: false };
+    const shot = { title, document, hash: picture, sharp: false };
     await during();
     if (isLocked) return { locked: true };
     return hash === shot.hash ? shot : { ...shot, mime: "image/jpeg", data: picture };
@@ -32,12 +33,14 @@ function desktop(options: WorldOptions = {}) {
       views.look(threadId, id, hash === undefined ? undefined : { hash, sharp: false }, 0),
     set: (next: {
       title?: string;
+      document?: string;
       picture?: string;
       during?: () => Promise<void>;
       isLocked?: boolean;
     }) => {
       isLocked = next.isLocked ?? isLocked;
       title = next.title ?? title;
+      document = next.document ?? document;
       picture = next.picture ?? picture;
       during = next.during ?? during;
     },
@@ -149,9 +152,10 @@ describe("a private file in one", () => {
   });
 
   /** Its tab in front says what is open. */
-  const editor = () => {
+  const editor = (engine: WorldOptions["engine"] = {}) => {
     let file = "plan.txt";
     const made = desktop({
+      engine,
       tools: {
         get_window_state: () =>
           answer({
@@ -194,6 +198,59 @@ describe("a private file in one", () => {
     open("credentials.json");
     set({ picture: "two" });
     expect(await look()).toEqual({ state: "private" });
+  });
+
+  it("is looked for as soon as the window says that something else is open in it", async () => {
+    const { call, look, set, open } = editor();
+    await call("computer_observe", { app: "Notes" });
+    set({ document: "file:///site/plan.txt" });
+    expect(await look()).toMatchObject({ state: "live" });
+    set({ picture: "two" });
+    expect(await look()).toMatchObject({ state: "live", hash: "two" });
+    // Its title is still the project's.
+    open("credentials.json");
+    set({ document: "file:///site/two.txt", picture: "three" });
+    expect(await look()).toEqual({ state: "private" });
+    set({ document: "file:///site/.env" });
+    open("plan.txt");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await look()).toEqual({ state: "private" });
+  });
+
+  it("is looked for again after a time in which there was no picture", async () => {
+    let isBlocked = false;
+    const { call, look, set, open } = editor({
+      reloadBlocked: () => {
+        if (isBlocked) throw new Error("nobody can tell which apps are blocked");
+      },
+    });
+    const between = [
+      async () => {
+        set({ isLocked: true });
+        expect(await look()).toEqual({ state: "private" });
+        set({ isLocked: false });
+      },
+      async () => {
+        isBlocked = true;
+        expect(await look()).toEqual({ state: "private" });
+        isBlocked = false;
+      },
+      async () => {
+        await call("computer_session", { action: "release" });
+        await call("computer_observe", { app: "Notes" });
+      },
+    ];
+    await call("computer_observe", { app: "Notes" });
+    for (const [i, leave] of between.entries()) {
+      await vi.advanceTimersByTimeAsync(5000);
+      open("plan.txt");
+      set({ picture: `before ${i}` });
+      expect(await look()).toMatchObject({ state: "live" });
+      await leave();
+      open("credentials.json");
+      set({ picture: `after ${i}` });
+      expect(await look()).toEqual({ state: "private" });
+    }
   });
 
   it("is looked for when the user hands the window back", async () => {

@@ -79,18 +79,20 @@ describe("the overlay's client", () => {
     const { client, processes, events } = overlay();
     expect(await client.float("a")).toBe(false);
     expect(processes).toHaveLength(0);
-    const about = { from: 42, isWatched: false, view: "t", kind: "tab", title: "Shop" } as const;
-    const asked = client.float("a", { ...about, at: 1, place: 1, count: 1 });
+    const about = { from: 42, view: "t", kind: "tab", title: "Shop" } as const;
+    const chat = { hasCard: true, isWatched: false };
+    const asked = client.float("a", { ...about, ...chat, at: 1, place: 1, count: 1 });
     const { sent, says } = processes[0]!;
     await vi.advanceTimersByTimeAsync(0);
     expect(sent).toMatchObject([{ op: "float", id: 1, chat: "a", ...about }]);
     says({ event: "float", id: 1, wants: true });
     expect(await asked).toBe(true);
     void client.float("a");
-    says({ event: "float_button", chat: "a", action: "close" });
+    const button = { event: "float_button", chat: "a", view: "t", action: "close" };
+    says(button);
     await vi.advanceTimersByTimeAsync(0);
     expect(sent.at(-1)).toEqual({ op: "float", chat: "a" });
-    expect(events).toEqual([{ event: "float_button", chat: "a", action: "close" }]);
+    expect(events).toEqual([button]);
   });
 
   it("carries on without an overlay that does not answer or has died", async () => {
@@ -107,14 +109,19 @@ describe("the overlay's client", () => {
   });
 
   it("starts a new one after a crash, but not over and over", async () => {
-    const { client, processes } = overlay();
+    const { client, processes, events } = overlay();
     client.set(1, "active", "Notes");
     processes[0]!.child.emit("exit");
+    expect(events).toHaveLength(1);
     client.set(1, "active", "Notes");
     expect(processes).toHaveLength(1);
+    // Now it may, and everything there is has to be drawn again.
     await vi.advanceTimersByTimeAsync(1000);
+    expect(events).toEqual([{ event: "disconnected" }, { event: "disconnected" }]);
     client.set(1, "active", "Notes");
     expect(processes).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(events).toHaveLength(2);
   });
 
   it("passes on buttons and closed windows, also when a line comes in pieces", async () => {

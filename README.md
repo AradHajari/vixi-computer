@@ -171,12 +171,11 @@ fades. After 90 the overlay disappears. Labels follow your Mac's language.
 ## Watch it live
 
 In T3 Code and Vixi, the chat shows the window or tab your agent is in: the real picture, with Vixi's
-border, cursor and bar. Several windows make a stack. Click the picture for the real thing. Take over,
-and it's gone from the card at once.
+border, cursor and bar. Several windows make a stack. Take over, and it's gone from the card at once.
 
-When you're in another app and see neither the chat nor that window, a small floating window has the same
-picture. **×** hides it for this reply. Turn it off for good with a right-click or
-`node dist/cli.mjs float off`.
+On a Mac, when you're in another app and see neither the chat nor that window, a small floating window has
+the same picture. Click it for the real thing. **×** hides it for this reply. Turn it off for good with a
+right-click or `node dist/cli.mjs float off`. It stays away while you share or record your screen.
 
 [How it works](docs/ARCHITECTURE.md#9-live-preview).
 
@@ -212,7 +211,8 @@ batches over 50 steps before anything runs, and says what to fix.
 | Variable                      | Default            | Use                                                                    |
 | ----------------------------- | ------------------ | ---------------------------------------------------------------------- |
 | `VIXI_COMPUTER_APPROVAL_MODE` | `auto`             | `ask` prompts for ordinary apps too                                    |
-| `VIXI_PREVIEW_HOST`           | off                | `t3` in T3 Code and Vixi: one live card per reply                      |
+| `VIXI_PREVIEW_HOST`           | auto               | `t3` in T3 Code and Vixi: one live card per reply                      |
+| `VIXI_COMPUTER_SHARED_FLOAT`  | `0` (off)          | `1` shows the floating window while you share or record the screen     |
 | `VIXI_COMPUTER_HOME`          | `~/.vixi-computer` | Sockets, approvals, log, driver, bridges and app                       |
 | `VIXI_COMPUTER_SOCKET`        | auto               | Override daemon socket or Windows named pipe (`\\.\pipe\...`)          |
 | `VIXI_ALLOW_FOREGROUND`       | `0` (off)          | Opt in to guarded foreground `SendInput` fallback on Windows (`1`)     |

@@ -221,8 +221,8 @@ The chat shows the window an agent works in as it is, in clients with
   time.
 - Nothing is captured while nobody looks.
 - The [floating window](../native/overlay/Floating.swift) shows the same picture when the user sees
-  neither the chat nor the real window. Only the overlay knows what is on the screens, so it decides, and
-  [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.
+  neither the chat nor the real window, on macOS so far. Only the overlay knows what is on the screens, so
+  it decides, and [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.
 
 A separate [stream](../src/stream.ts) lets a viewer follow one window over the daemon socket.
 [Stream rules](PROTOCOL.md#streams) cover pacing, acknowledgements and resubscribing.

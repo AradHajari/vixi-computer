@@ -237,7 +237,10 @@ private final class Peer {
   var isGone: Bool {
     var state = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
     var byte: UInt8 = 0
-    if poll(&state, 1, 0) > 0, recv(state.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 0 { leave() }
+    if poll(&state, 1, 0) > 0 {
+      let count = recv(state.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+      if count == 0 || count < 0 && errno != EAGAIN && errno != EINTR { leave() }
+    }
     return lock.withLock { hasLeft }
   }
 

@@ -50,7 +50,7 @@ interface Hold {
 
 export class WindowControl {
   private readonly holds = new Map<number, Hold>();
-  /** Counts up when the user takes a window. */
+  /** Counts up when a window changes hands: the user takes it, or Vixi lets go of it. */
   turns = 0;
   private readonly overlay: Overlay;
 
@@ -119,6 +119,7 @@ export class WindowControl {
   release(windowId: number): void {
     const hold = this.holds.get(windowId);
     if (!hold) return;
+    this.turns++;
     clearTimeout(hold.timer);
     this.holds.delete(windowId);
     this.overlay.remove(windowId);

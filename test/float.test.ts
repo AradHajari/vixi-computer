@@ -31,6 +31,7 @@ const state: FloatState = {
   card: 1,
   isOver: false,
   isWatched: false,
+  hasCard: true,
   view,
 };
 
@@ -45,31 +46,46 @@ function daemon() {
     },
     onEvent: (listener: typeof emit) => void (emit = listener),
   };
-  const floats = new Floats(overlay, () => ({ pid: 7, windowId: 11 }) as AppWindow);
+  const windows = new Map([["w", { pid: 7, windowId: 11 } as AppWindow]]);
+  const floats = new Floats(overlay, (_, id) => windows.get(id));
   const press = (action: "open" | "close" | "off") =>
-    emit({ event: "float_button", chat: "a", action });
-  return { floats, heard, press };
+    emit({ event: "float_button", chat: "a", view: "w", action });
+  return { floats, heard, press, windows };
 }
+const picture = { mime: "image/jpeg", data: "one" } as const;
 
-it("tells the overlay which window it is about, and that there is nothing any more", async () => {
+it("tells the overlay which window it is about, and once that there is nothing any more", async () => {
   const { floats, heard } = daemon();
   expect(await floats.say(state)).toEqual({ wants: true });
   const message = { from: 42, isWatched: false, view: "w", title: "Notes", pid: 7, windowId: 11 };
-  expect(heard).toMatchObject([["a", message]]);
+  expect(heard).toMatchObject([["a", { ...message, hasCard: true }]]);
   const { view: _, ...nothing } = state;
   expect(await floats.say(nothing)).toEqual({ wants: false });
+  await floats.say(nothing);
+  expect(heard.slice(1)).toEqual([["a", undefined]]);
+});
+
+it("passes on no picture of a window that is no longer the agent's, and takes the last one away", async () => {
+  const { floats, heard, windows } = daemon();
+  await floats.say({ ...state, picture });
+  windows.clear();
+  expect(await floats.say({ ...state, picture })).toEqual({ wants: false });
   expect(heard.at(-1)).toEqual(["a", undefined]);
+  const bounds = [0, 25, 800, 600] as const;
+  const tab = { ...view, id: "t", kind: "tab", bounds } as const;
+  expect(await floats.say({ ...state, view: tab, picture })).toEqual({ wants: true });
+  expect(heard.at(-1)).toMatchObject(["a", { view: "t", kind: "tab", bounds, picture }]);
 });
 
 it("stays closed for the rest of the reply, and off until it is turned on again", async () => {
   const { floats, press } = daemon();
   await floats.say(state);
   press("close");
-  expect(await floats.say(state)).toEqual({ wants: false });
+  expect(await floats.say(state)).toEqual({ wants: false, isClosed: true });
   expect(await floats.say({ ...state, card: 2 })).toEqual({ wants: true });
   press("off");
   expect(isFloatOff()).toBe(true);
-  expect(await floats.say({ ...state, card: 3 })).toEqual({ wants: false });
+  expect(await floats.say({ ...state, card: 3 })).toEqual({ wants: false, isClosed: true });
 });
 
 it("passes a click on the picture on to its own session, once", async () => {
@@ -77,7 +93,7 @@ it("passes a click on the picture on to its own session, once", async () => {
   await floats.say(state);
   press("open");
   expect(await floats.say({ ...state, threadId: "b" })).toEqual({ wants: true });
-  expect(await floats.say(state)).toEqual({ wants: true, isOpened: true });
+  expect(await floats.say(state)).toEqual({ wants: true, opened: "w" });
   expect(await floats.say(state)).toEqual({ wants: true });
 });
 
@@ -85,6 +101,7 @@ it("passes a click on the picture on to its own session, once", async () => {
 function server() {
   let picture = "one";
   let views: View[] = [];
+  let isBroken = false;
   const show = vi.fn(async () => undefined);
   const source: Source = {
     views: async () => views,
@@ -102,6 +119,7 @@ function server() {
   const said: Array<Parameters<Parameters<typeof floatFor>[1]>[0]> = [];
   const start = floatFor(session, async (now) => {
     said.push(now);
+    if (isBroken) throw new Error("no daemon");
     return answer;
   });
   const { end } = session.begin("1", true);
@@ -112,9 +130,11 @@ function server() {
     said,
     show,
     start,
+    session,
     look: source.look,
     pictures: () => said.flatMap((now) => now.picture?.data ?? []),
-    set: (next: { answer?: FloatAnswer; picture?: string; views?: View[] }) => {
+    set: (next: { answer?: FloatAnswer; picture?: string; views?: View[]; isBroken?: boolean }) => {
+      isBroken = next.isBroken ?? isBroken;
       answer = next.answer ?? answer;
       picture = next.picture ?? picture;
       views = next.views ?? views;
@@ -127,8 +147,8 @@ it("sends pictures only while they are wanted, and each once", async () => {
   start();
   start();
   await vi.advanceTimersByTimeAsync(1000);
-  expect(said.length).toBeGreaterThanOrEqual(4);
-  expect(said.length).toBeLessThanOrEqual(6);
+  expect(said.length).toBeGreaterThanOrEqual(2);
+  expect(said.length).toBeLessThanOrEqual(4);
   expect(said.at(-1)).toMatchObject({ view: { id: "w", place: 1, count: 1 } });
   expect(look).not.toHaveBeenCalled();
   set({ answer: { wants: true } });
@@ -137,6 +157,10 @@ it("sends pictures only while they are wanted, and each once", async () => {
   set({ picture: "two" });
   await vi.advanceTimersByTimeAsync(300);
   expect(pictures()).toEqual(["one", "two"]);
+  const before = said.length;
+  await vi.advanceTimersByTimeAsync(1000);
+  // Often enough for the overlay to know that it is still there.
+  expect(said.length - before).toBeGreaterThanOrEqual(3);
   set({ answer: { wants: false } });
   await vi.advanceTimersByTimeAsync(3000);
   const { length } = vi.mocked(look).mock.calls;
@@ -164,9 +188,46 @@ it("has nothing to show while the user has the window, and ends with the work", 
 it("brings the real one to the front when the user has clicked on the picture", async () => {
   const { start, show, set } = server();
   start();
-  set({ answer: { wants: true, isOpened: true } });
+  set({ answer: { wants: true, opened: "w" } });
   await vi.advanceTimersByTimeAsync(100);
   set({ answer: { wants: true } });
   await vi.advanceTimersByTimeAsync(500);
   expect(show).toHaveBeenCalledWith("w");
+});
+
+it("says nothing for a session without work", async () => {
+  const said = vi.fn(async () => ({ wants: false }));
+  floatFor(new PreviewSession([]), said)();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(said).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["the user has closed the window", { answer: { wants: false, isClosed: true } }],
+  ["there is no daemon", { isBroken: true }],
+] as const)("rests when %s, until the agent starts something else", async (_, state) => {
+  const { start, said, set } = server();
+  start();
+  set(state);
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(said).toHaveLength(1);
+  set({ answer: { wants: false }, isBroken: false });
+  start();
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(said.length).toBeGreaterThan(5);
+});
+
+it("goes on when the agent starts something while it is about to rest", async () => {
+  const { start, said, set, session } = server();
+  start();
+  await vi.advanceTimersByTimeAsync(700);
+  set({ answer: { wants: false, isClosed: true } });
+  const glance = session.glance.bind(session);
+  vi.spyOn(session, "glance").mockImplementationOnce(async () => {
+    start();
+    return glance();
+  });
+  const { length } = said;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(said.length).toBe(length + 2);
 });

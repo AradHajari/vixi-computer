@@ -6,7 +6,7 @@ import type { Desk } from "./desk.ts";
 import type { Handoffs } from "./handoff.ts";
 import { isBlockedApp, isProtectedApp } from "./policy.ts";
 import type { Look, Picture, Seen, View } from "./preview/session.ts";
-import { privateInTitle } from "./private.ts";
+import { privateIn } from "./private.ts";
 import { Refused } from "./protocol.ts";
 import type { Reader } from "./reader.ts";
 import type { AppWindow } from "./windows.ts";
@@ -25,12 +25,17 @@ export interface Shot extends Partial<Seen>, Partial<Picture> {
   /** Behind the lock screen there is nothing to see, and nobody to say that it may be shown. */
   readonly locked?: true;
   readonly title?: string;
+  /** What the window says is open in it. */
+  readonly document?: string;
 }
 
 /** Answers when the window no longer looks as in the request, at the latest after `ms`. */
 export type Camera = (request: CameraRequest, signal?: AbortSignal) => Promise<Shot>;
 
-/** A window that has changed is checked again this long after the last time, and one checked longer ago before it is shown. */
+/**
+ * A window that goes on changing is checked again this long after the last time. When that was over three times as long ago,
+ * because nobody looked, the check comes before the picture.
+ */
 const FRESH_MS = 1000;
 const VALID = 3;
 /** Checking takes up to this part of the time: longer checks, as of an app made of web pages, are made less often. */
@@ -42,7 +47,7 @@ const WATCHED_MS = 2000;
 
 type Verdict = "live" | "private" | "busy";
 
-/** What a check was about: the window under one title, in one turn of Vixi's. */
+/** What a check was about: the window with one title and document, in one turn of Vixi's. */
 interface About {
   readonly words: string;
   readonly turns: number;
@@ -56,7 +61,9 @@ interface Known {
   hash?: string;
   since: number;
   watchedAt: number;
-  check?: About & { readonly at: number; readonly took: number; readonly isPrivate: boolean };
+  check?:
+    | (About & { readonly at: number; readonly took: number; readonly isPrivate: boolean })
+    | undefined;
   checking?: Promise<Verdict> | undefined;
 }
 
@@ -93,7 +100,7 @@ export class Views {
     for (const [id, { windowId }] of this.known)
       if (!this.desk.control.isHeld(windowId)) this.known.delete(id);
     return this.windowsOf(threadId).map(({ window, id, at }): View => {
-      const state = this.standing(window);
+      const state = this.standing(id, window);
       // While the user has the window, what they open in it is theirs.
       if (state === "live") this.name(id, window, window.title);
       return {
@@ -120,7 +127,7 @@ export class Views {
     for (let tries = 0; tries < 2; tries++) {
       const window = this.find(threadId, id);
       if (!window || !this.camera) return { state: "gone" };
-      const before = this.standing(window);
+      const before = this.standing(id, window);
       if (before !== "live") return { state: before };
       const { turns } = this;
       const known = this.knownOf(id, window);
@@ -139,14 +146,16 @@ export class Views {
       );
       // Meanwhile the user may have taken the window or blocked its app.
       if (shot.gone || !this.find(threadId, id)) return { state: "gone" };
-      const after = shot.locked ? "private" : this.standing(window);
+      if (shot.locked) known.check = undefined;
+      const after = shot.locked ? "private" : this.standing(id, window);
       if (after !== "live") return { state: after };
-      const { hash, sharp = false, title = "", mime, data, width, corner } = shot;
+      const { hash, sharp = false, title = "", document = "", mime, data, width, corner } = shot;
       // If they have had it, the picture is of no use, whoever has it now.
       if (hash === undefined || turns !== this.turns) return { state: "busy" };
-      if (privateInTitle(window, title) !== undefined) return { state: "private" };
+      if (privateIn(window, { window_title: title, document }) !== undefined)
+        return { state: "private" };
       if (hash !== known.hash) [known.hash, known.since] = [hash, performance.now()];
-      const about = { words: wordsOf(title), turns };
+      const about = { words: `${wordsOf(title)}\n${document}`, turns };
       const verdict = await this.judge(window, known, about, hash !== seen?.hash);
       if (verdict === "again") continue;
       if (verdict !== "live") return { state: verdict };
@@ -170,7 +179,7 @@ export class Views {
     );
   }
 
-  /** Counts up when the user takes any window. */
+  /** Counts up when any window changes hands. */
   private get turns(): number {
     return this.desk.control.turns + this.handoffs.turns;
   }
@@ -183,8 +192,14 @@ export class Views {
     });
   }
 
-  find(threadId: string, id: string): AppWindow | undefined {
+  private find(threadId: string, id: string): AppWindow | undefined {
     return this.windowsOf(threadId).find((view) => view.id === id)?.window;
+  }
+
+  /** Its window, as long as that may be shown. */
+  shown(threadId: string, id: string): AppWindow | undefined {
+    const window = this.find(threadId, id);
+    return window && this.standing(id, window) === "live" ? window : undefined;
   }
 
   private knownOf(id: string, { windowId }: AppWindow): Known {
@@ -193,7 +208,14 @@ export class Views {
     return known;
   }
 
-  private standing(window: AppWindow): View["state"] {
+  /** Whether it may be shown at all. Once it may not, what a check has found before counts no more. */
+  private standing(id: string, window: AppWindow): View["state"] {
+    const state = this.stateOf(window);
+    if (state !== "live") this.knownOf(id, window).check = undefined;
+    return state;
+  }
+
+  private stateOf(window: AppWindow): View["state"] {
     const { windowId } = window;
     if (this.desk.control.refusal(windowId) || this.handoffs.waitingFor(windowId)) return "held";
     try {
@@ -205,7 +227,7 @@ export class Views {
   }
 
   private name(id: string, window: AppWindow, title: string): void {
-    const isPrivate = privateInTitle(window, title) !== undefined;
+    const isPrivate = privateIn(window, { window_title: title }) !== undefined;
     this.knownOf(id, window).title = (!isPrivate && title.trim().slice(0, 200)) || window.name;
   }
 

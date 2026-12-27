@@ -113,7 +113,7 @@ enum Event {
   case button(window: UInt32, action: String)
   case windowClosed(UInt32)
   case float(id: Int, wants: Bool)
-  case floatButton(chat: String, action: String)
+  case floatButton(chat: String, view: String, action: String)
 
   func send() {
     let fields: [String: Any]
@@ -126,8 +126,8 @@ enum Event {
       fields = ["event": "window_closed", "windowId": window]
     case .float(let id, let wants):
       fields = ["event": "float", "id": id, "wants": wants]
-    case .floatButton(let chat, let action):
-      fields = ["event": "float_button", "chat": chat, "action": action]
+    case .floatButton(let chat, let view, let action):
+      fields = ["event": "float_button", "chat": chat, "view": view, "action": action]
     }
     guard var line = try? JSONSerialization.data(withJSONObject: fields) else { return }
     line.append(0x0A)

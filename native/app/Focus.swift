@@ -299,6 +299,16 @@ struct Focus {
     return entry
   }
 
+  /// What a window says is open in it. Asked for with every picture: an app that is busy is not waited for long, and a window
+  /// that no check has found yet is not searched for.
+  static func document(pid: pid_t, window: CGWindowID) -> String? {
+    let key = cacheKey(pid: pid, window: window)
+    guard let found = axCacheLock.withLock({ axCache[key]?.win }) else { return nil }
+    AXUIElementSetMessagingTimeout(found, 0.05)
+    guard found.windowNumber == window else { return nil }
+    return found.checkedString(kAXDocumentAttribute) ?? nil
+  }
+
   /// A live check of a window's title, document, whether it exposes no non-chrome AX controls,
   /// and (when `inspect` is true) a bounded live walk of privacy-relevant controls for TypeScript's `privateIn()`.
   /// Any AX ambiguity fails closed (`blank: false, complete: false`) so the daemon falls back to a full driver read.

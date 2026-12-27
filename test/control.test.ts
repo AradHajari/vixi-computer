@@ -224,6 +224,22 @@ describe("handoff", () => {
     expect(log.at(-1)).toBe("banner off");
   });
 
+  it("has its banner again when the overlay dies", async () => {
+    const { call, press, log } = world();
+    await call("computer_act", save);
+    const waiting = call("computer_handoff", { message });
+    await settle();
+    log.length = 0;
+    press({ event: "disconnected" });
+    expect(log.map((line) => line.split(" ")[0])).toEqual(["set", "banner"]);
+    expect(log.at(-1)).toBe(`banner ${message}`);
+    press(button("handoff_continue"));
+    await waiting;
+    log.length = 0;
+    press({ event: "disconnected" });
+    expect(log.join()).not.toContain("banner");
+  });
+
   it("gives up after its time, and is refused twice on one window", async () => {
     const { call } = world();
     const waiting = call("computer_handoff", { app: "Notes", message, timeout_ms: 5000 });

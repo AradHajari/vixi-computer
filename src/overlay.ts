@@ -4,7 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 
 import type { ChildLike } from "./driver/mcpStdio.ts";
 import { bundledFile } from "./paths.ts";
-import type { Picture } from "./preview/session.ts";
+import type { Bounds, Picture } from "./preview/session.ts";
 import type { Language } from "./words.ts";
 
 const MAX_LINE = 64 * 1024;
@@ -48,9 +48,10 @@ export interface Arrival {
 
 /** What the floating window shows of one session. The overlay decides whether it does (docs/PROTOCOL.md). */
 export interface FloatMessage {
-  /** A process whose parents have the chat. */
+  /** The MCP server's process: the app with the chat has started it, or a process that did. */
   readonly from: number;
-  /** The chat is open somewhere, with the card in sight. */
+  /** The chat can have a card, and somebody has it before them. */
+  readonly hasCard: boolean;
   readonly isWatched: boolean;
   readonly view: string;
   readonly kind: "tab" | "window";
@@ -59,8 +60,8 @@ export interface FloatMessage {
   readonly at: number;
   readonly place: number;
   readonly count: number;
-  /** The user has the real one before them. The overlay sees that itself of a window, by `windowId`. */
-  readonly isInFront?: boolean | undefined;
+  /** Where the browser window with the tab is, if the tab is the one on top in it. */
+  readonly bounds?: Bounds | undefined;
   readonly pid?: number | undefined;
   readonly windowId?: number | undefined;
   readonly picture?: Picture | undefined;
@@ -70,6 +71,7 @@ export type OverlayEvent =
   | {
       readonly event: "float_button";
       readonly chat: string;
+      readonly view: string;
       readonly action: "open" | "close" | "off";
     }
   | { readonly event: "button"; readonly windowId: number; readonly action: OverlayButton }
@@ -122,6 +124,7 @@ export class NativeOverlay implements Overlay {
   private readonly waiting = new Map<number, (answer: Answer | undefined) => void>();
   private child: ChildLike | undefined;
   private startedAt = -Infinity;
+  private retry: ReturnType<typeof setTimeout> | undefined;
   private nextId = 1;
 
   /** Without a language the overlay speaks English. */
@@ -205,7 +208,15 @@ export class NativeOverlay implements Overlay {
   }
 
   private start(): ChildLike | undefined {
-    if (performance.now() - this.startedAt < RESTART_MS) return undefined;
+    const rest = this.startedAt + RESTART_MS - performance.now();
+    if (rest > 0) {
+      // Once it may, all that there is has to be drawn, not only what happens to come next.
+      this.retry ??= setTimeout(() => {
+        this.retry = undefined;
+        this.emit({ event: "disconnected" });
+      }, rest).unref();
+      return undefined;
+    }
     this.startedAt = performance.now();
     const child = this.spawn();
     if (!child) return undefined;

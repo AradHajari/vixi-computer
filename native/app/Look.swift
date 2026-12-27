@@ -60,6 +60,7 @@ struct Look {
       if !isSame || isSharp || now >= end {
         var answer: [String: Any?] = [
           "title": shot.title, "hash": hash, "width": shot.width, "corner": shot.corner,
+          "document": Focus.document(pid: request.pid, window: request.windowId),
         ]
         if !isSame { Thread.sleep(forTimeInterval: max(0, start + frame - CACurrentMediaTime())) }
         answer["sharp"] = isSame && (isSharp || request.sharp == true)
@@ -69,7 +70,8 @@ struct Look {
         }
         return answer
       }
-      Thread.sleep(forTimeInterval: now - since < still ? moving : resting)
+      // A very large window takes longer to look at than the time between two frames.
+      Thread.sleep(forTimeInterval: now - since < still ? max(moving, CACurrentMediaTime() - now) : resting)
     }
     return [:]
   }
@@ -91,17 +93,23 @@ struct Look {
       let others = CGWindowListCopyWindowInfo(list, isHere ? request.windowId : 0) as? [[String: Any]] ?? []
       let attached = SkyLight.attached(to: request.windowId)
       let menu = Int(CGWindowLevelForKey(.popUpMenuWindow))
+      let layer = info[kCGWindowLayer as String] as? Int
       var own: [CGWindowID] = []
       var panels: [CGWindowID] = []
+      // Nothing says whose window a menu is on. It is the front one's: with another one of the app above, none is shown.
+      var hasMenus = isHere
       // From the window up: its sheets and popovers, the app's menu on it, and what Vixi draws over it, which has its name.
       for part in others.reversed() {
         guard let id = part[kCGWindowNumber as String] as? CGWindowID, let box = Self.frame(part) else { continue }
         let owner = part[kCGWindowOwnerPID as String] as? pid_t
+        let level = part[kCGWindowLayer as String] as? Int
         if let owner, owner == request.overlay {
           if part[kCGWindowName as String] as? String == "vixi:\(request.windowId)" { panels.append(id) }
-        } else if attached.contains(id)
-          || owner == request.pid && part[kCGWindowLayer as String] as? Int == menu && frame.intersects(box)
-        {
+        } else if attached.contains(id) {
+          own.append(id)
+        } else if owner == request.pid, level == layer {
+          hasMenus = false
+        } else if owner == request.pid, level == menu, hasMenus, frame.intersects(box) {
           own.append(id)
         }
       }

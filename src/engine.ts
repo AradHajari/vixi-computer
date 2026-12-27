@@ -535,7 +535,10 @@ export class ComputerEngine {
 
   private onOverlay(event: OverlayEvent): void {
     const { control } = this.desk;
-    if (event.event === "disconnected") return control.redraw();
+    if (event.event === "disconnected") {
+      control.redraw();
+      return this.handoffs.redraw();
+    }
     if (event.event === "float_button") return;
     const { windowId } = event;
     if (event.event === "window_closed") {

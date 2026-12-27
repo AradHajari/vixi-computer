@@ -54,6 +54,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
     case .interactive(let on):
       isInteractive = on
       for session in sessions.values { session.interactive(on) }
+      floating.interactive(on)
     case .remove(let window):
       close(window)
     case .float(let chat, let id, let message, let picture):
