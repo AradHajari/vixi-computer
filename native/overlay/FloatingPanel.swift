@@ -162,7 +162,7 @@ final class FloatingPanel: NSObject {
   /// The header from its start to its end, which is the right one for languages that begin there.
   private func place() {
     let width = bar.bounds.width
-    count.sizeToFit()
+    for label in [title, count] { label.sizeToFit() }
     var end = width - 6 - 24
     let put = { [strings] (view: NSView, x: Double, y: Double, w: Double, h: Double) in
       view.frame = NSRect(x: strings.rtl ? width - x - w : x, y: y, width: w, height: h)
@@ -174,9 +174,9 @@ final class FloatingPanel: NSObject {
     }
     put(icon, 11, 10, 16, 16)
     title.alignment = strings.rtl ? .right : .left
-    let size = title.intrinsicContentSize
-    let wide = min(ceil(size.width), max(0, end - 8 - 6 - 7 - 34))
-    put(title, 34, (Self.header - ceil(size.height)) / 2, wide, ceil(size.height))
+    let size = title.frame.size
+    let wide = min(size.width, max(0, end - 8 - 6 - 7 - 34))
+    put(title, 34, (Self.header - size.height) / 2, wide, size.height)
     put(dot, 34 + wide + 7, (Self.header - 6) / 2, 6, 6)
   }
 
