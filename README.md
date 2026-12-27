@@ -174,9 +174,10 @@ fades. After 90 the overlay disappears. Labels follow your Mac's language.
 In T3 Code and Vixi, the chat shows the window or tab your agent is in: the real picture, with Vixi's
 border, cursor and bar. Several windows make a stack. Take over, and it's gone from the card at once.
 
-On a Mac, when you're in another app and see neither the chat nor that window, a small floating window has
+On macOS and Windows, when you see neither the chat nor that window, a small floating window has
 the same picture. Click it for the real thing. **×** hides it for this reply. Turn it off for good with a
-right-click or `node dist/cli.mjs float off`. It stays away while you share or record your screen.
+right-click or `node dist/cli.mjs float off`. It stays away when it detects screen sharing or recording.
+On Windows it also asks the system to leave it out of captures.
 
 [How it works](docs/ARCHITECTURE.md#9-live-preview).
 

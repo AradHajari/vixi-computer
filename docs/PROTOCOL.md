@@ -104,7 +104,7 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
 
 ### Floating window
 
-For when the user sees neither the chat nor the real window. macOS only so far. While there is work, each
+For when the user sees neither the chat nor the real window on macOS or Windows. While there is work, each
 MCP server sends `float` twice a second, and four times or with every picture while they are wanted:
 `{ threadId, from, card, isOver, hasCard, isWatched, view?, picture? }`. `from` is its own process,
 `hasCard` that the client can show the preview in the chat, and `isWatched` that somebody has it before
@@ -204,6 +204,10 @@ known, `bounds` (a tab), `pid`, `windowId` and `picture`. The overlay shows one 
 - and the screen is not locked, shared or recorded. `VIXI_COMPUTER_SHARED_FLOAT=1` in the daemon's
   environment allows the last two, to record how Vixi works.
 
+On Windows the floating window stays on the current virtual desktop. The overlay checks the lock,
+remote session and presentation state. It also asks Windows to exclude the window from capture
+unless sharing is enabled. Windows cannot report every third-party recording.
+
 It never takes the keyboard. With several chats it stays with one until that has paused for 3 s. A picture
 stays until the next view's first one, for 2 s at most.
 
@@ -273,6 +277,7 @@ becomes `user_active`.
 On Windows the request is `{ id, op: "look", pid, windowId, overlay?, hash?, sharp?, ms }`.
 The helper returns the answer in `value`. A closed window or a different owner gives
 `{ gone: true }`, a locked desktop `{ locked: true }`, and a minimized window or no frame `{}`.
+Windows has no general window property for the open document, so the helper omits `document`.
 
 Waits until the window no longer looks as in `hash`, at the latest `ms`. Coming back within 33 ms of
 the last one, it waits. It ends when the connection does.
@@ -283,7 +288,8 @@ else is in it, not even another window of the same app right over it. A sheet or
 cut off at the window's edge. On macOS it works on another Space and for a minimized window too,
 there without the overlay.
 
-It is JPEG at quality 90 (`sharp: false`). Once the window has looked the same for 0.6 s, one PNG
+It is JPEG at quality 90 (`sharp: false`), falling back to 70 then 40 above 2.2 MB.
+Once the window has looked the same for 0.6 s, one PNG
 with every pixel follows (`sharp: true`), or JPEG at quality 98 if that is over 2.2 MB or 9 megapixels.
 `width` is the window's in points, and `corner` the radius of its corners as a part of that.
 

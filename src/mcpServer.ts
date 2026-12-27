@@ -442,7 +442,7 @@ export async function runMcpServer(options: {
   ): Promise<T> => {
     signal.throwIfAborted();
     const result = preview.work(name, meta, run, signal);
-    if (process.platform === "darwin") float();
+    if (process.platform === "darwin" || process.platform === "win32") float();
     return result;
   };
   const write = (message: JsonRpc | { jsonrpc: "2.0"; id: null; error: unknown }) =>
