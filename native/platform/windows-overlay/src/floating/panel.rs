@@ -3,7 +3,7 @@ use std::mem::size_of;
 use std::time::Instant;
 
 use crate::gfx::{rgba, with_alpha, Gfx};
-use crate::WM_MOUSELEAVE;
+use crate::{query_bounds, WinRect, WM_MOUSELEAVE};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use vixi_protocol::{FloatMessage, FloatPicture, OverlayStrings};
 use windows::core::{w, Result, HSTRING, PCWSTR};
@@ -81,7 +81,18 @@ fn rounded(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
-fn fitted(width: u32, height: u32, points: Option<f32>) -> (f32, f32) {
+fn fitted(width: u32, height: u32, points: Option<f32>, window: Option<WinRect>) -> (f32, f32) {
+    // Motion frames lose a fraction of a pixel in height. Fit the original
+    // aspect ratio so the panel stays put when the sharp frame arrives.
+    // Use the frame itself if the window has since changed shape.
+    let (width, height) = match window {
+        Some(b)
+            if b.w > width as i32 && (b.h as f64 * width as f64 / b.w as f64) as u32 == height =>
+        {
+            (b.w as u32, b.h as u32)
+        }
+        _ => (width, height),
+    };
     let limit = points.unwrap_or(width as f32).min(348.);
     let scale = (limit / width as f32).min(300. / height as f32);
     (
@@ -108,7 +119,12 @@ struct Card {
 }
 
 impl Card {
-    fn decode(wic: &IWICImagingFactory, gfx: &Gfx, picture: FloatPicture) -> Option<Self> {
+    fn decode(
+        wic: &IWICImagingFactory,
+        gfx: &Gfx,
+        picture: FloatPicture,
+        target: Option<HWND>,
+    ) -> Option<Self> {
         let data = STANDARD.decode(picture.data).ok()?;
         let (mut w, mut h) = (0, 0);
         unsafe {
@@ -122,7 +138,7 @@ impl Card {
             if w == 0 || h == 0 {
                 return None;
             }
-            let (width, height) = fitted(w, h, picture.width);
+            let (width, height) = fitted(w, h, picture.width, target.and_then(query_bounds));
             // Decode at up to two pixels per point, independent of the real window's scale.
             let scale = (width * 2. / w as f32).min(1.);
             let scaler = wic.CreateBitmapScaler().ok()?;
@@ -455,8 +471,9 @@ impl Panel {
     ) -> Option<()> {
         self.create().ok()?;
         let first = self.card.is_none();
+        let target = message.window_id.map(|id| HWND(id as *mut _));
         if let Some(picture) = picture {
-            self.card = Some(Card::decode(self.wic.as_ref()?, gfx, picture)?);
+            self.card = Some(Card::decode(self.wic.as_ref()?, gfx, picture, target)?);
             self.dirty = true;
         }
         let card = self.card.as_mut()?;
@@ -472,7 +489,6 @@ impl Panel {
             card.top = message.count.saturating_sub(1).min(2) as f32 * PEEK;
             self.dirty = true;
         }
-        let target = message.window_id.map(|id| HWND(id as *mut _));
         if first {
             self.dark = dark();
             self.screen();
@@ -734,9 +750,23 @@ mod tests {
 
     #[test]
     fn fits_wide_and_tall_pictures_without_stretching() {
-        assert_eq!(fitted(1600, 900, None), (348., 196.));
-        assert_eq!(fitted(600, 1200, None), (150., 300.));
-        assert_eq!(fitted(300, 200, Some(150.)), (150., 100.));
-        assert_eq!(fitted(100, 50, None), (100., 50.));
+        assert_eq!(fitted(1600, 900, None, None), (348., 196.));
+        assert_eq!(fitted(600, 1200, None, None), (150., 300.));
+        assert_eq!(fitted(300, 200, Some(150.), None), (150., 100.));
+        assert_eq!(fitted(100, 50, None, None), (100., 50.));
+    }
+
+    #[test]
+    fn motion_and_sharp_frames_keep_the_same_panel_size() {
+        let source = Some(WinRect {
+            x: 0,
+            y: 0,
+            w: 866,
+            h: 539,
+        });
+        let fit = |w, h| fitted(w, h, Some(866.), source);
+        assert_eq!(fit(700, 435), fit(866, 539));
+        // The source may already have been resized since the picture was taken.
+        assert_eq!(fit(700, 350), (348., 174.));
     }
 }
