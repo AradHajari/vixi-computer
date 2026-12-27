@@ -24,8 +24,9 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUNDSMALL,
     DWM_WINDOW_CORNER_PREFERENCE,
 };
+use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindow, IsIconic, IsWindowVisible, IsZoomed, GW_HWNDPREV, GW_OWNER,
 };
@@ -102,6 +103,13 @@ impl Cameras {
                     break;
                 }
             }
+            pending.retain(|q| {
+                if q.cancel.load(Ordering::Relaxed) {
+                    (q.reply)(json!({}));
+                    return false;
+                }
+                true
+            });
             let Some(last) = pending.last() else {
                 thread::park_timeout(expires.saturating_duration_since(Instant::now()));
                 continue;
@@ -322,10 +330,14 @@ impl Camera {
             return None;
         }
         let base = self.parts[0];
-        let dpi = unsafe { GetDpiForWindow(base.hwnd) }.max(1);
+        // GetDpiForWindow returns 96 for DPI-unaware apps, even on a scaled display.
+        let monitor = unsafe { MonitorFromWindow(base.hwnd, MONITOR_DEFAULTTONEAREST) };
+        let (mut x, mut y) = (96, 96);
+        let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) };
+        let width = base.bounds.width as f64 * 96. / x.max(1) as f64;
         let mut shot = json!({
-            "title": self.title, "hash": self.hash, "corner": corner(base),
-            "width": base.bounds.width as f64 * 96. / dpi as f64,
+            "title": self.title, "hash": self.hash, "corner": corner(base.hwnd) / width,
+            "width": width,
             "sharp": same && (sharpen || q.request.sharp == Some(true))
         });
         if !same || sharpen {
@@ -358,12 +370,12 @@ impl Camera {
     }
 }
 
-fn corner(part: Part) -> f64 {
+fn corner(hwnd: HWND) -> f64 {
     let mut preference = DWM_WINDOW_CORNER_PREFERENCE::default();
     unsafe {
-        if IsZoomed(part.hwnd).as_bool()
+        if IsZoomed(hwnd).as_bool()
             || DwmGetWindowAttribute(
-                part.hwnd,
+                hwnd,
                 DWMWA_WINDOW_CORNER_PREFERENCE,
                 (&mut preference as *mut DWM_WINDOW_CORNER_PREFERENCE).cast(),
                 std::mem::size_of_val(&preference) as u32,
@@ -373,12 +385,11 @@ fn corner(part: Part) -> f64 {
         {
             return 0.;
         }
-        let radius = if preference == DWMWCP_ROUNDSMALL {
+        if preference == DWMWCP_ROUNDSMALL {
             4.
         } else {
             8.
-        };
-        radius * GetDpiForWindow(part.hwnd) as f64 / 96. / part.bounds.width as f64
+        }
     }
 }
 
