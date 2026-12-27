@@ -26,11 +26,16 @@ private var longest = 0.0
 
 /// Watches while something is done to the window, and for a while after. `speed` is the window's own, in points a second.
 /// `late` is how long the border may be missing on the window or not in its place: macOS is busy when it has brought one back,
-/// and the most when that was in full screen or on another Space.
-private func scene(_ name: String, speed: Double = 0, late: Double = 0.1, after seconds: Double = 0.6, _ act: () -> Void) {
+/// and the most when that was in full screen or on another Space. `alone` is how long it may be seen without the window.
+private func scene(
+  _ name: String, speed: Double = 0, late: Double = 0.1, alone limit: Double = most, after seconds: Double = 0.6,
+  _ act: () -> Void
+) {
   let film = run { [window, overlay] in
     try await Film(of: [getpid(), window.pid, overlay.pid], reach: 5 + Int(speed * most))
   }
+  // While a recording begins, the window server is silent for up to half a second, and nobody can hide anything.
+  pause(0.8)
   let watch = Watch(window.id, overlay.panels(on: window))
   pause(0.1)
   act()
@@ -46,7 +51,7 @@ private func scene(_ name: String, speed: Double = 0, late: Double = 0.1, after 
     "\(name): alone \(ms(filmed)) ms on \(film.count) frames of film, \(ms(worst.alone.most)) for the window server,"
       + " \(ms(worst.aloneInList.most)) in its list"
       + " | missing \(ms(worst.bare.most)), behind \(ms(worst.behind)), under it \(ms(worst.under.most))"
-      + " | \(worst.looks) looks, \(ms(worst.gap)) apart at most", alone <= most && amiss <= late)
+      + " | \(worst.looks) looks, \(ms(worst.gap)) apart at most", alone <= limit && amiss <= late)
   let isSeen = Desk.seen(window.id).isVisible && Desk.spaces(of: window.id).contains(Desk.here)
   let hasSeenIt = film.count > 0 && film.hasWindow == isSeen
   check("\(name): the film has seen it", hasSeenIt)
@@ -178,7 +183,8 @@ private func checkMissionControl() {
   }
   let toggle = { _ = unsafeBitCast(send, to: Send.self)("com.apple.expose.awake" as CFString, 0) }
   var isOpen = false
-  scene("Mission Control", after: 0.9) {
+  // Nothing tells when it opens, and the window server is slow to answer just then: some frames pass until a look shows it.
+  scene("Mission Control", alone: 0.06, after: 0.9) {
     toggle()
     isOpen = wait(2) { !Desk.seen(window.id).isThere }
     pause(0.5)
