@@ -3,13 +3,13 @@
 Vixi v2.0.6 uses newline-delimited JSON objects. `?` marks optional fields. Unix sockets use mode
 `0600` under `~/.vixi-computer` (`0700`).
 
-| Connection                               | Transport                     | Limit and overflow behaviour                                                                                                             |
-| ---------------------------------------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| [MCP client → `vixi-computer mcp`](#mcp) | stdio                         | Skip input lines over 4 MiB                                                                                                              |
-| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                      |
-| Daemon → cua-driver                      | MCP over stdio per session    | Disconnect above 32 MiB unread output                                                                                                    |
-| [Daemon → overlay](#overlay)             | stdio                         | End process above 65,536 UTF-16 code units per event                                                                                     |
-| [Daemon → native app](#native-app)       | `app.sock`                    | 4 MiB per request including newline, 65,536 UTF-16 code units per reply line. Hold sockets discard oversized reply lines without closing |
+| Connection                               | Transport                                   | Limit and overflow behaviour                                                                                                                             |
+| ---------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [MCP client → `vixi-computer mcp`](#mcp) | stdio                                       | Skip input lines over 4 MiB                                                                                                                              |
+| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe               | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                                      |
+| Daemon → cua-driver                      | MCP over stdio per session                  | Disconnect above 32 MiB unread output                                                                                                                    |
+| [Daemon → overlay](#overlay)             | stdio                                       | End process above 65,536 UTF-16 code units per event (macOS Swift, Windows Direct2D `vixi-overlay.exe`, Linux GTK3 `vixi_linux_overlay.py`)              |
+| [Daemon → native helper](#native-app)    | `app.sock` (macOS) or stdio (Windows/Linux) | 4 MiB per request including newline, 65,536 UTF-16 code units per reply line (macOS `app.sock`, Windows `vixi-helper.exe`, Linux `vixi_linux_helper.py`) |
 
 ## MCP
 
@@ -26,9 +26,10 @@ JSON-RPC 2.0. `initialize` echoes the requested `protocolVersion`, default `2025
 
 ## Daemon
 
-`~/.vixi-computer/daemon.sock` or `\\.\pipe\vixi-computer-<username>` on Windows (URL-encoded
-username). Send concurrent `{ id, method, params? }` requests with numeric IDs.
-Malformed requests are ignored. Disconnecting stops the connection's sessions and streams.
+`~/.vixi-computer/daemon.sock` on macOS/Linux, or `\\.\pipe\vixi-computer-<username>` on Windows
+(hashed per `VIXI_COMPUTER_HOME` when set, or overridden via `VIXI_COMPUTER_SOCKET`). Send
+concurrent `{ id, method, params? }` requests with numeric IDs. Malformed requests are ignored.
+Disconnecting stops the connection's sessions and streams.
 
 Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, message } }`.
 
@@ -110,18 +111,19 @@ batch fields.
 | `noRetry`        | `consent_required`                  | Earlier steps ran. Never replay the batch after approval                                                  |
 | `unverified`     | `handoff`, `error`, `ok`'s `result` | Sent steps with unconfirmed effects. On success, only if no window changed. Check `note` before repeating |
 
-| Error code          | Meaning                                     |
-| ------------------- | ------------------------------------------- |
-| `invalid`           | Invalid arguments                           |
-| `stale_observation` | Expired ref, pixel or approval. Reread      |
-| `lease_busy`        | Window held by another agent                |
-| `user_active`       | Risk of interrupting typing or moving focus |
-| `user_stopped`      | The user pressed Stop on the window         |
-| `user_took_over`    | The user pressed Take over on the window    |
-| `mac_locked`        | The Mac is locked, or Vixi can't tell       |
-| `no_visible_change` | Stroke left picture unchanged               |
-| `stopped`           | Cancelled call                              |
-| `driver_error`      | Step or window check failed. See `message`  |
+| Error code          | Meaning                                           |
+| ------------------- | ------------------------------------------------- |
+| `invalid`           | Invalid arguments                                 |
+| `stale_observation` | Expired ref, pixel or approval. Reread            |
+| `lease_busy`        | Window held by another agent                      |
+| `user_active`       | Risk of interrupting typing or moving focus       |
+| `user_stopped`      | The user pressed Stop on the window               |
+| `user_took_over`    | The user pressed Take over on the window          |
+| `mac_locked`        | The Mac is locked, or Vixi can't tell             |
+| `desktop_locked`    | The Windows/Linux desktop is locked or unreadable |
+| `no_visible_change` | Stroke left picture unchanged                     |
+| `stopped`           | Cancelled call                                    |
+| `driver_error`      | Step or window check failed. See `message`        |
 
 ## Overlay
 

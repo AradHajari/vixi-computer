@@ -1,6 +1,6 @@
 # Vixi Computer Use
 
-Let a coding agent work in background windows on your Mac while you type.
+Let a coding agent work in background windows on macOS, Windows and Linux while you type.
 
 Vixi Computer Use is a local [MCP](https://modelcontextprotocol.io) server for Claude Code, Codex,
 Cursor, VS Code, Gemini CLI and other MCP clients. It uses [cua-driver](https://github.com/trycua/cua)
@@ -10,24 +10,34 @@ https://github.com/user-attachments/assets/7d2ff36f-e967-49ca-ae2c-0f8dd500d739
 
 _**1× real time** (4 min 13 s). More demos at [tavix.dev/computer](https://tavix.dev/computer#demos)._
 
-- **Keep typing.** Most steps run behind your windows without moving your pointer. Vixi waits for a
-  pause before taking focus and won't click or type in another window of your current app.
+- **Keep typing.** Most steps run behind your windows without moving your pointer or stealing your
+  keyboard. On Windows and Linux, foreground escalation is disabled by default so Vixi never
+  steals your cursor or focus. On macOS, Vixi waits for a pause before borrowing focus and won't
+  click or type in another window of your current app.
   [When focus can move](SECURITY.md#what-it-cant-protect).
-- **See the next click.** The native macOS overlay draws a red outline and glides a labelled cursor
-  into place before clicking. **Take over** and **Stop** sit on the window in 23 languages.
-- **Draw like a hand.** One press, the full curve, one release. Paint continuous strokes in
-  Krita or model in 3D in Blender.
+- **See the next click.** Native overlays on macOS (AppKit), Windows (Direct2D/DirectWrite) and
+  Linux (GTK3/Cairo) draw a red outline and glide a labelled cursor into place before acting.
+  **Take over** and **Stop** sit on the window in 23 languages.
+- **Draw and edit without stealing input.** Paint continuous strokes in Krita, build spreadsheets
+  in LibreOffice Calc, or model in 3D in Blender. Cross-platform zero-interference bridges for
+  Krita (`pykrita`) and LibreOffice Calc (UNO) let Vixi paint and edit live on Windows and Linux
+  without moving your mouse or taking focus.
 - **Batch up to 50 steps** across windows and dialogs. Replies usually show only changes.
   Tools and instructions take about 1,450 tokens in v2.0.6 (`o200k_base`).
-- **Hand off sensitive steps.** Vixi blocks known password managers and typing in recognised
-  password fields. Known terminals, System Settings, Apple Mail and clipboard access always ask.
-  Agents are told to hand logins, 2FA and payments to you with `computer_handoff`.
+- **Hand off sensitive steps.** Vixi blocks known password managers, OS lock/security prompts and
+  typing in recognised password fields across macOS, Windows and Linux. Known terminals, system
+  settings, mail clients and clipboard access always ask. Agents are told to hand logins, 2FA and
+  payments to you with `computer_handoff`.
 - **Stay local.** It controls only the computer it runs on and opens no port to the network.
 
 ## Quick start
 
-Requires macOS 14+, Node.js 22+ and Apple command line tools (`xcode-select --install`).
-[Linux](#linux) is experimental. Windows is untested.
+Works on **macOS 14+**, **Windows 10/11** and **Linux** (X11 and Wayland/XWayland) with Node.js 22+.
+
+- **macOS:** Apple command line tools (`xcode-select --install`).
+- **Windows:** Rust toolchain (`rustup` / `cargo`) to build `vixi-helper.exe` and `vixi-overlay.exe`.
+- **Linux:** System Python 3 with GTK3/Cairo and AT-SPI bindings (`python3-gi`, `python3-gi-cairo`,
+  `gir1.2-gtk-3.0`, `gir1.2-atspi-2.0`, `libxss1` on Ubuntu/Debian).
 
 ```sh
 git clone https://github.com/AradHajari/vixi-computer.git
@@ -37,8 +47,10 @@ npm run build:all
 node dist/cli.mjs setup
 ```
 
-1. **Allow Accessibility and Screen Recording.** `setup` downloads the pinned
-   cua-driver and builds **Vixi Computer Use.app** in `~/.vixi-computer`.
+1. **Finish platform setup.** `setup` downloads the pinned `cua-driver` into `~/.vixi-computer`.
+   On macOS it also builds **Vixi Computer Use.app** and prompts for Accessibility and Screen
+   Recording. On Windows and Linux, `npm run build:all` builds and bundles the native helpers,
+   overlays and app bridges into `dist/`.
 2. **Run `node dist/cli.mjs install`.** It prints MCP JSON and commands with your paths
    without changing settings. Run the Claude Code or Codex command, or paste the JSON into
    another client's MCP settings.
@@ -60,7 +72,7 @@ git pull && npm ci && npm run build:all && node dist/cli.mjs setup
 ```
 
 **To uninstall**, remove the server from your MCP client, run `node dist/cli.mjs stop`, delete
-`~/.vixi-computer` and remove Vixi Computer Use from **System Settings → Privacy & Security**.
+`~/.vixi-computer`, and on macOS remove Vixi Computer Use from **System Settings → Privacy & Security**.
 
 ## See it work
 
@@ -179,12 +191,16 @@ batches over 50 steps before anything runs, and says what to fix.
 
 ## Configuration
 
-| Variable                      | Default            | Use                                         |
-| ----------------------------- | ------------------ | ------------------------------------------- |
-| `VIXI_COMPUTER_APPROVAL_MODE` | `auto`             | `ask` prompts for ordinary apps too         |
-| `VIXI_COMPUTER_HOME`          | `~/.vixi-computer` | Sockets, approvals, log, driver and app     |
-| `VIXI_SIGN_IDENTITY`          | ad-hoc             | Sign the app so permissions survive updates |
-| `VIXI_CUA_DRIVER`             | pinned release     | Override driver binary                      |
+| Variable                      | Default            | Use                                                                    |
+| ----------------------------- | ------------------ | ---------------------------------------------------------------------- |
+| `VIXI_COMPUTER_APPROVAL_MODE` | `auto`             | `ask` prompts for ordinary apps too                                    |
+| `VIXI_COMPUTER_HOME`          | `~/.vixi-computer` | Sockets, approvals, log, driver, bridges and app                       |
+| `VIXI_COMPUTER_SOCKET`        | auto               | Override daemon socket or Windows named pipe (`\\.\pipe\...`)          |
+| `VIXI_ALLOW_FOREGROUND`       | `0` (off)          | Opt in to guarded foreground `SendInput` fallback on Windows (`1`)     |
+| `VIXI_CALC_UNO_PIPE`          | auto               | Connect to a LibreOffice Calc UNO pipe for background spreadsheet work |
+| `VIXI_CALC_SAVE_DIR`          | `~/Desktop`        | Approved destination folder for `.ods` saves via the Calc UNO bridge   |
+| `VIXI_SIGN_IDENTITY`          | ad-hoc             | Sign the macOS app so permissions survive updates                      |
+| `VIXI_CUA_DRIVER`             | pinned release     | Override driver binary                                                 |
 
 [Block apps](SECURITY.md#blocked-apps) in `~/.vixi-computer/blocked.json`.
 
@@ -204,7 +220,7 @@ node dist/cli.mjs revoke <app..>    # Remove approvals
 | Permissions reset after update           | Rerun `setup`. Set `VIXI_SIGN_IDENTITY` before future rebuilds  |
 | "Private window picker" during recording | Choose Allow. macOS remembers this separately                   |
 | `user_active`                            | Switch to another app or pause typing, then resume at that step |
-| `mac_locked`                             | Unlock your Mac                                                 |
+| `mac_locked` / `desktop_locked`          | Unlock your computer                                            |
 | `lease_busy`                             | Wait for the other agent to finish                              |
 | `no_visible_change` while painting       | Leave some canvas visible. Covered windows may skip repaints    |
 
@@ -224,22 +240,38 @@ check.** Hostnames can repeat. Use unique names and update entries after renamin
 After switching, run `computer_session` with `action: "status"` and relist windows.
 Approvals, window IDs and refs don't carry over. Open approval links on the requesting computer.
 
-## Linux
+## Windows & Linux
 
-<details>
-<summary>Experimental setup and limits</summary>
+### Windows
 
-Use an active, unlocked X11 desktop with AT-SPI, `loginctl` and system Python 3 with
-[AT-SPI bindings](native/linux/check-window.py) (`python3-gi` and `gir1.2-atspi-2.0` on Ubuntu).
+- **Native helper & overlay:** `npm run build:all` compiles [vixi-helper.exe](native/platform/windows-helper/src/main.rs)
+  and [vixi-overlay.exe](native/platform/windows-overlay/src/main.rs) as GUI-subsystem Rust binaries
+  (`#![windows_subsystem = "windows"]`, Per-Monitor DPI V2, Direct2D/DirectWrite) so Windows 11
+  never pops console/Terminal windows or steals focus.
+- **Zero cursor/keyboard steal by default:** Vixi uses UIA semantic actions, child-HWND
+  `PostMessageW` strokes, and app bridges, keeping foreground `SendInput` disabled unless you
+  explicitly opt in with `VIXI_ALLOW_FOREGROUND=1`.
+- **Fail-closed safety:** Desktop lock detection (`WTSConnectState` + `WTSSessionInfoEx` +
+  `OpenInputDesktop`), `GetGUIThreadInfo` + UIA password detection, Z-order `coverAt`, and
+  Windows-specific blocked/protected app lists (`LockApp`, `LogonUI`, `Windows Security`,
+  `Windows Terminal`, `regedit`, `Task Manager`, `Outlook`).
+- **Krita & LibreOffice Calc bridges:** Install [native/bridges/krita/](native/bridges/krita/) into
+  `%APPDATA%\krita\pykrita` (and enable `vixi_bridge` in `kritarc`) for live background painting,
+  or launch Calc with `--accept=pipe,name=<pipe>;urp;StarOffice.ComponentContext` and set
+  `VIXI_CALC_UNO_PIPE` for live background spreadsheet editing and charts.
 
-- No overlay or pen. One window per process. Ambiguous windows block reading and typing.
-- **GTK** can misidentify single-line fields as passwords. Fill those yourself.
-- **Qt** requires a text field ref for typing and a focused, accessible, editable field for keys.
-- **Mixed forms** with read-only or inaccessible editing controls may require manual entry.
-- **Wayland** exposes only X11 apps through XWayland. Some keys and app commands are refused.
-  Full-screen captures are disabled because native windows can't be checked.
+### Linux
 
-</details>
+- **Native helper & overlay:** Runs [vixi_linux_helper.py](native/linux/vixi_linux_helper.py)
+  (persistent stdio NDJSON with AT-SPI2 focus/privacy/password probes, `loginctl` fail-closed lock
+  detection, X11 `XScreenSaverQueryInfo` / Mutter idle tracking and `_NET_CLIENT_LIST_STACKING`
+  `coverAt`) alongside the GTK3/Cairo [vixi_linux_overlay.py](native/linux/vixi_linux_overlay.py).
+- **Zero cursor/keyboard steal by default:** Foreground escalation is off; standard UI/text work
+  uses AT-SPI2 and `cua-driver`, and the same Krita and LibreOffice Calc bridges work on both X11
+  and Wayland.
+- **Safety limits:** One window per process for `cua-driver` accessibility isolation; ambiguous
+  windows block reading and typing. On Wayland, `cua-driver` exposes XWayland windows and
+  full-screen captures remain disabled.
 
 <a name="how-it-works"></a>
 

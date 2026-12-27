@@ -62,9 +62,10 @@ A separate Save menu test lost 56/111 keys in 2.0.0. With key forwarding in 2.0.
 
 ## Which one to use
 
-- **Vixi** for sharing a Mac with agents, visible cursors and handoffs.
-- **cua-driver** for custom tools, Windows, Linux, browser attachment, recording or scripts.
-- **Peekaboo** for its CLI, built-in agent and access to the Dock, menu bar and Spaces.
+- **Vixi** for sharing a macOS, Windows or Linux desktop with agents, visible overlays/cursors,
+  strict zero-cursor/zero-keyboard-steal defaults and handoffs.
+- **cua-driver** for custom tools, browser attachment, recording or scripts.
+- **Peekaboo** for its CLI, built-in agent and access to the macOS Dock, menu bar and Spaces.
 
 <a name="reading-a-window"></a>
 
