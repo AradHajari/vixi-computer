@@ -207,8 +207,9 @@ known, `bounds` (a tab), `pid`, `windowId` and `picture`. The overlay shows one 
 It never takes the keyboard. With several chats it stays with one until that has paused for 3 s. A picture
 stays until the next view's first one, for 2 s at most.
 
-The panels on a window are named `vixi:<windowId>`, so that a picture of the window can have them. They
-go with it to another Space, and are never drawn without it.
+The panels on a window are named `vixi:<windowId>`, so that a picture of the window can have them.
+They go with it to another Space on macOS. On Windows they are owned popups and are shown only
+with their owner on the current virtual desktop.
 
 | Event                                           | Meaning                                                         |
 | ----------------------------------------------- | --------------------------------------------------------------- |
@@ -279,8 +280,8 @@ the last one, it waits. It ends when the connection does.
 The picture is one snapshot of what belongs to the window: its sheets, popovers and other attached
 windows, its app's menu on it and, from process `overlay`, the panels named `vixi:<windowId>`. Nothing
 else is in it, not even another window of the same app right over it. A sheet or menu that sticks out is
-cut off at the window's edge. On macOS it works on another Space and for a minimized window too, there without the
-overlay.
+cut off at the window's edge. On macOS it works on another Space and for a minimized window too,
+there without the overlay.
 
 It is JPEG at quality 90 (`sharp: false`). Once the window has looked the same for 0.6 s, one PNG
 with every pixel follows (`sharp: true`), or JPEG at quality 98 if that is over 2.2 MB or 9 megapixels.

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// Builds and runs test/live/overlay.swift, which draws on this Mac's screen for about twenty seconds. With a folder as its
-// argument, it leaves the pictures it took there.
+// The live overlay check draws on the screen for a few seconds. Pass a folder to keep the pictures.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +24,26 @@ const build = (files, out) =>
     ],
     { stdio: ["ignore", "ignore", "inherit"] },
   );
-try {
+function windows() {
+  const check = join(work, "check.exe");
+  const options = { stdio: "inherit", windowsHide: true };
+  execFileSync(process.execPath, [join(root, "scripts/build-native.mjs")], options);
+  execFileSync(
+    join(process.env.WINDIR, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
+    [
+      "/nologo",
+      "/r:System.Drawing.dll",
+      "/r:System.Windows.Forms.dll",
+      "/r:System.Web.Extensions.dll",
+      `/out:${check}`,
+      join(root, "test/live/overlay.cs"),
+    ],
+    options,
+  );
+  execFileSync(check, [join(root, "dist"), ...process.argv.slice(2)], options);
+}
+
+function mac() {
   // Only a file of this name may have statements of its own.
   const main = join(work, "main.swift");
   copyFileSync(join(root, "test/live/overlay.swift"), main);
@@ -34,6 +52,11 @@ try {
   execFileSync(join(work, "check"), [join(work, "overlay"), ...process.argv.slice(2)], {
     stdio: "inherit",
   });
+}
+
+try {
+  if (process.platform === "win32") windows();
+  else mac();
 } catch {
   process.exitCode = 1;
 } finally {

@@ -224,9 +224,14 @@ The chat shows the window an agent works in as it is, in clients with
   once. A window that changes is checked again and again while somebody looks, in up to a quarter of the
   time.
 - Capture starts only when somebody looks.
-- The [floating window](../native/overlay/Floating.swift) shows the same picture when the user sees
-  neither the chat nor the real window, on macOS so far. Only the overlay knows what is on the screens, so
-  it decides, and [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.
+- The floating window on [macOS](../native/overlay/Floating.swift) and
+  [Windows](../native/platform/windows-overlay/src/floating.rs) shows the same picture when the user
+  sees neither the chat nor the real window. The overlay checks what is visible and
+  [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.
+
+Run `npm run test:overlay` to check the overlay with real windows. On Windows the
+[live check](../test/live/overlay.cs) samples the panels every few milliseconds while the target
+is hidden, cloaked, minimized and restored. It also tests a second virtual desktop if one is available.
 
 A separate [stream](../src/stream.ts) lets a viewer follow one window over the daemon socket.
 [Stream rules](PROTOCOL.md#streams) cover pacing, acknowledgements and resubscribing.

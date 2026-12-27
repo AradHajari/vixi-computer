@@ -1,0 +1,283 @@
+// npm run test:overlay [folder]. Only the windows created here are moved, hidden or sent messages.
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Json = System.Collections.Generic.Dictionary<string,object>;
+
+sealed class Check : Form {
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams {
+        get { var p = base.CreateParams; p.ExStyle |= 0x08000000; return p; } // WS_EX_NOACTIVATE
+    }
+
+    [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr dpi);
+    [DllImport("user32")] static extern bool ShowWindow(IntPtr h, int how);
+    [DllImport("user32")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+    [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
+    [DllImport("user32")] static extern bool EnumWindows(Visit visit, IntPtr arg);
+    delegate bool Visit(IntPtr h, IntPtr arg);
+    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int bytes);
+    [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int bytes);
+    [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int state);
+    [DllImport("winmm")] static extern int timeBeginPeriod(int ms);
+    [DllImport("winmm")] static extern int timeEndPeriod(int ms);
+
+    [ComImport, Guid("AA509086-5CA9-4C25-8F95-589D3C07B48A")] class Desktops {}
+    [ComImport, Guid("A5CD92FF-29BE-454C-8D04-D82879FB3F1B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Manager {
+        [PreserveSig] int IsHere(IntPtr h, out bool here);
+        [PreserveSig] int Desktop(IntPtr h, out Guid id);
+        [PreserveSig] int Move(IntPtr h, ref Guid id);
+    }
+
+    static readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8388608 };
+    static readonly Stopwatch clock = Stopwatch.StartNew();
+    static readonly ConcurrentQueue<string> events = new ConcurrentQueue<string>();
+    static Process overlay, helper;
+    static string folder;
+    static IntPtr target;
+    static string name;
+    static int failures;
+    static volatile bool done;
+    static int samples, stray;
+    static bool wants;
+    static string action;
+
+    static Process Start(string path) {
+        return Process.Start(new ProcessStartInfo(path) {
+            CreateNoWindow = true, UseShellExecute = false, RedirectStandardInput = true,
+            RedirectStandardOutput = true, StandardOutputEncoding = Encoding.UTF8
+        });
+    }
+
+    static void End(Process p) {
+        if (p == null || p.HasExited) return;
+        p.StandardInput.Close();
+        if (!p.WaitForExit(1500)) p.Kill();
+    }
+
+    static void Say(object command) { overlay.StandardInput.WriteLine(json.Serialize(command)); }
+    static void Test(string label, bool pass) {
+        Console.WriteLine((pass ? "ok " : "FAIL ") + label);
+        if (!pass) failures++;
+    }
+
+    static void Wait(int ms) {
+        long end = clock.ElapsedMilliseconds + ms;
+        do {
+            Application.DoEvents();
+            string line;
+            while (events.TryDequeue(out line)) {
+                var item = json.Deserialize<Json>(line);
+                if (item.ContainsKey("wants")) wants = (bool)item["wants"];
+                if (item.ContainsKey("action")) action = (string)item["action"];
+            }
+            Thread.Sleep(2);
+        } while (clock.ElapsedMilliseconds < end);
+    }
+
+    static bool OnScreen(IntPtr h) {
+        int cloaked;
+        return IsWindowVisible(h) && !IsIconic(h) &&
+            DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked == 0;
+    }
+
+    static IntPtr Panel(string title) {
+        var h = IntPtr.Zero;
+        int pid;
+        while ((h = FindWindowEx(IntPtr.Zero, h, null, title)) != IntPtr.Zero) {
+            GetWindowThreadProcessId(h, out pid);
+            if (pid == overlay.Id && OnScreen(h)) return h;
+        }
+        return IntPtr.Zero;
+    }
+
+    static void Watch() {
+        while (!done) {
+            // Read the owner on both sides so a transition during sampling cannot count.
+            if (!OnScreen(target) && Panel(name) != IntPtr.Zero && !OnScreen(target)) stray++;
+            samples++;
+            Thread.Sleep(2);
+        }
+    }
+
+    static Json Look(int pid, IntPtr h, string file, bool panels = true) {
+        Json last = new Json();
+        for (int i = 0; i < 6; i++) {
+            var ask = new Json { {"op","look"}, {"id",i+1}, {"pid",pid}, {"windowId",h.ToInt64()},
+                {"ms",1200} };
+            if (panels) ask["overlay"] = overlay.Id;
+            if (last.ContainsKey("hash")) ask["hash"] = last["hash"];
+            helper.StandardInput.WriteLine(json.Serialize(ask));
+            last = (Json)json.Deserialize<Json>(helper.StandardOutput.ReadLine())["value"];
+            if (last.ContainsKey("gone") || last.ContainsKey("locked")) return last;
+            if (!last.ContainsKey("data") || !(bool)last["sharp"]) continue;
+            if (folder != null) File.WriteAllBytes(Path.Combine(folder,file),Convert.FromBase64String((string)last["data"]));
+            break;
+        }
+        return last;
+    }
+
+    static void Use() {
+        Say(new { op="set", windowId=target.ToInt64(), state="active", app="Notebook" });
+        Say(new { op="cursor", windowId=target.ToInt64(), cursor=new { action="move",
+            at=new { x=190,y=98 }, live=true, label="Open" } });
+    }
+
+    static void CheckDesktops() {
+        var desktops = (Manager)new Desktops();
+        Guid here, other = Guid.Empty;
+        desktops.Desktop(target, out here);
+        EnumWindows(delegate(IntPtr h, IntPtr unused) {
+            Guid id;
+            if (desktops.Desktop(h,out id) == 0 && id != here && id != Guid.Empty) other=id;
+            return other == Guid.Empty;
+        }, IntPtr.Zero);
+        if (here == Guid.Empty || other == Guid.Empty || desktops.Move(target,ref other) != 0) {
+            Console.WriteLine("skip no second virtual desktop available");
+            return;
+        }
+        try {
+            Wait(400);
+            Test("no panel on the old desktop", !OnScreen(target) && Panel(name) == IntPtr.Zero);
+            Say(new { op="remove", windowId=target.ToInt64() });
+            Wait(150);
+            Use();
+            Wait(400);
+            Test("started on another desktop", Panel(name) == IntPtr.Zero);
+        } finally {
+            desktops.Move(target,ref here);
+        }
+        Wait(400);
+        Test("back on this desktop", OnScreen(target) && Panel(name) != IntPtr.Zero);
+    }
+
+    static void Float(int ms, Json picture, bool front = false) {
+        long end = clock.ElapsedMilliseconds + ms;
+        while (clock.ElapsedMilliseconds < end) {
+            Say(new { op="float", chat="check", id=1, from=1, isWatched=false, view="a", kind="window",
+                title="Quarterly numbers", at=1000, place=1, count=3, isInFront=front,
+                pid=Process.GetCurrentProcess().Id, windowId=target.ToInt64(), picture=wants ? picture : null });
+            Wait(230);
+        }
+    }
+
+    static void CheckFloat(Json picture) {
+        const string title = "Vixi Preview";
+        Float(1750,picture);
+        Test("no float over a visible window", !wants && Panel(title) == IntPtr.Zero);
+        ShowWindow(target,0);
+        var before = GetForegroundWindow();
+        Float(750,picture);
+        Test("no float at once", !wants);
+        Float(1600,picture);
+        int state;
+        SHQueryUserNotificationState(out state);
+        if (state >= 1 && state <= 4) {
+            Test("no float during presentation (notification state " + state + ")", !wants && Panel(title)==IntPtr.Zero);
+            return;
+        }
+        var panel = Panel(title);
+        Test("float after settling", wants && panel != IntPtr.Zero);
+        if (panel == IntPtr.Zero) return;
+        Test("foreground unchanged", GetForegroundWindow() == before);
+        if (folder != null) Look(overlay.Id,panel,"floating.png");
+        PostMessage(panel,0x202,IntPtr.Zero,new IntPtr((120 << 16) | 64));
+        Wait(120);
+        Test("click on picture requests open", action == "open");
+        Float(300,picture,true);
+        Test("hidden for a tab in front", !wants && Panel(title)==IntPtr.Zero);
+        Float(2400,picture);
+        Test("visible again", Panel(title)!=IntPtr.Zero);
+        Wait(2700);
+        Test("hidden after silence", Panel(title)==IntPtr.Zero);
+    }
+
+    [STAThread] static int Main(string[] args) {
+        SetProcessDpiAwarenessContext(new IntPtr(-4));
+        Application.EnableVisualStyles();
+        if (args.Length > 1) {
+            folder = args[1];
+            Directory.CreateDirectory(folder);
+        }
+        var screen = Array.Find(Screen.AllScreens, s => !s.Primary) ?? Screen.PrimaryScreen;
+        using (var form = new Check { Text="Preview check", StartPosition=FormStartPosition.Manual,
+            Location=new Point(screen.WorkingArea.Left+80,screen.WorkingArea.Top+70),
+            Size=new Size(720,430), BackColor=Color.MidnightBlue }) {
+            form.Controls.Add(new Label { Text="Quarterly numbers", ForeColor=Color.White,
+                Font=new Font("Segoe UI",22), Location=new Point(22,22), AutoSize=true });
+            timeBeginPeriod(1);
+            Thread watch=null;
+            try {
+                overlay=Start(Path.Combine(args[0],"vixi-overlay.exe"));
+                overlay.OutputDataReceived += (s,e) => { if (e.Data!=null) events.Enqueue(e.Data); };
+                overlay.BeginOutputReadLine();
+                helper=Start(Path.Combine(args[0],"vixi-helper.exe"));
+                helper.StandardOutput.ReadLine();
+                form.Show();
+                target=form.Handle;
+                name="vixi:"+target.ToInt64();
+                watch=new Thread(Watch) { IsBackground=true };
+                watch.Start();
+                Use();
+                Wait(600);
+                Test("panels on their window", OnScreen(target) && Panel(name)!=IntPtr.Zero);
+                var picture=Look(Process.GetCurrentProcess().Id,target,"preview.png");
+                Test("sharp picture", picture.ContainsKey("data") && (bool)picture["sharp"] && picture.ContainsKey("width"));
+                // Compare the document alone. The real cursor returns to its resting place during this check.
+                var bare=Look(Process.GetCurrentProcess().Id,target,"uncovered.png",false);
+                using (var document = new Check { Location=form.Location, Size=form.Size, StartPosition=FormStartPosition.Manual, BackColor=Color.Crimson }) {
+                    document.Show();
+                    Wait(350);
+                    var covered=Look(Process.GetCurrentProcess().Id,target,"covered.png",false);
+                    Test("another document of this process is excluded", covered.ContainsKey("hash") && covered["hash"].Equals(bare["hash"]));
+                }
+                CheckDesktops();
+                int cloak=1;
+                if (DwmSetWindowAttribute(target,13,ref cloak,4)==0) {
+                    Wait(350);
+                    Test("cloaked", !OnScreen(target) && Panel(name)==IntPtr.Zero);
+                    cloak=0;
+                    DwmSetWindowAttribute(target,13,ref cloak,4);
+                    Wait(350);
+                } else Console.WriteLine("skip DWM did not allow explicit cloaking");
+                ShowWindow(target,7);
+                Wait(350);
+                Test("minimized", IsIconic(target) && Panel(name)==IntPtr.Zero);
+                ShowWindow(target,4);
+                Wait(350);
+                Test("restored", OnScreen(target) && Panel(name)!=IntPtr.Zero);
+                ShowWindow(target,0);
+                Wait(350);
+                Test("hidden", !OnScreen(target) && Panel(name)==IntPtr.Zero);
+                done=true;
+                watch.Join();
+                Test("no panel without its window ("+stray+" stray samples in "+samples+")",stray==0);
+                Say(new { op="remove", windowId=target.ToInt64() });
+                ShowWindow(target,4);
+                Wait(350);
+                CheckFloat(picture);
+                Test("wrong process is gone", Look(1,target,"wrong.png").ContainsKey("gone"));
+            } finally {
+                done=true;
+                if (watch!=null) watch.Join();
+                End(overlay);
+                End(helper);
+                timeEndPeriod(1);
+            }
+        }
+        return failures==0 ? 0 : 1;
+    }
+}
