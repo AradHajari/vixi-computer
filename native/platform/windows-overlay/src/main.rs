@@ -15,7 +15,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{
@@ -30,7 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, GW_OWNER, EVENT_OBJECT_HIDE, EVENT_OBJECT_CLOAKED,
+    EVENT_SYSTEM_MINIMIZESTART, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
 use crate::gfx::{with_alpha, BrandColors, Gfx};
@@ -340,7 +343,6 @@ fn ease_out_cubic(t: f32) -> f32 {
 }
 
 struct SessionOverlay {
-    target_id: u64,
     target_hwnd: HWND,
     glass_hwnd: HWND,
     bar_hwnd: HWND,
@@ -365,6 +367,7 @@ struct SessionOverlay {
 }
 
 struct AppState {
+    desktops: Option<IVirtualDesktopManager>,
     gfx: Gfx,
     strings: OverlayStrings,
     interactive: bool,
@@ -398,7 +401,7 @@ fn query_bounds(hwnd: HWND) -> Option<WinRect> {
         return None;
     }
     let mut cloaked: u32 = 0;
-    let _ = unsafe {
+    let known = unsafe {
         DwmGetWindowAttribute(
             hwnd,
             DWMWA_CLOAKED,
@@ -406,7 +409,7 @@ fn query_bounds(hwnd: HWND) -> Option<WinRect> {
             size_of::<u32>() as u32,
         )
     };
-    if !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } || cloaked != 0 {
+    if known.is_err() || !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } || cloaked != 0 {
         return Some(WinRect { x: 0, y: 0, w: 0, h: 0 });
     }
     let mut rect = RECT::default();
@@ -521,6 +524,35 @@ fn place_above_target(target: HWND, surfaces: &[HWND]) {
     }
 }
 
+impl SessionOverlay {
+    fn hide(&mut self) {
+        for panel in [self.glass_hwnd, self.bar_hwnd, self.banner_hwnd] {
+            if unsafe { IsWindowVisible(panel).as_bool() } {
+                unsafe { let _ = ShowWindow(panel, SW_HIDE); }
+            }
+        }
+        self.bounds = None;
+    }
+}
+
+// DWM cloaks owned popups with their owner. A plain ShowWindow(SW_HIDE)
+// does not, so also withdraw them on the visibility event, before the next tick.
+unsafe extern "system" fn disappearing(
+    _: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32,
+) {
+    if object == 0 && !hwnd.0.is_null() && !APP_PTR.is_null() {
+        if let Some(session) = (*APP_PTR).sessions.get_mut(&(hwnd.0 as u64)) {
+            session.hide();
+        }
+    }
+}
+
+fn on_desktop(desktops: &Option<IVirtualDesktopManager>, hwnd: HWND) -> bool {
+    desktops.as_ref().and_then(|manager| unsafe {
+        manager.IsWindowOnCurrentVirtualDesktop(hwnd).ok()
+    }).is_some_and(|here| here.as_bool())
+}
+
 impl AppState {
     fn handle_cmd(&mut self, cmd: RawOverlayCommand) {
         match cmd.op.as_str() {
@@ -563,8 +595,7 @@ impl AppState {
                 let Some(cur) = cmd.cursor else { return };
                 let (ms, visible) = if let Some(sess) = self.sessions.get_mut(&wid) {
                     let b = query_bounds(sess.target_hwnd).unwrap_or(WinRect { x: 0, y: 0, w: 0, h: 0 });
-                    sess.bounds = Some(b);
-                    let visible = b.w > 0 && b.h > 0;
+                    let visible = b.w > 0 && b.h > 0 && on_desktop(&self.desktops, sess.target_hwnd);
                     let ms = if visible {
                         sess.cursor.show(cur, b.w as f32, b.h as f32, self.reduced_motion)
                     } else {
@@ -612,7 +643,6 @@ impl AppState {
             self.sessions.insert(
                 wid,
                 SessionOverlay {
-                    target_id: wid,
                     target_hwnd,
                     glass_hwnd,
                     bar_hwnd,
@@ -670,30 +700,20 @@ impl AppState {
                     sess.dirty_bar = true;
                 }
             }
-            if reconcile || sess.bounds.is_none() {
-                match query_bounds(sess.target_hwnd) {
-                    None => {
-                        closed.push(wid);
-                        continue;
-                    }
-                    Some(b) => {
-                        if sess.bounds != Some(b) {
-                            sess.bounds = Some(b);
-                            sess.dirty_glass = true;
-                            sess.dirty_bar = true;
-                            sess.dirty_banner = true;
-                        }
-                    }
-                }
-            }
-            let b = sess.bounds.unwrap_or(WinRect { x: 0, y: 0, w: 0, h: 0 });
-            if b.w <= 0 || b.h <= 0 {
-                unsafe {
-                    let _ = ShowWindow(sess.glass_hwnd, SW_HIDE);
-                    let _ = ShowWindow(sess.bar_hwnd, SW_HIDE);
-                    let _ = ShowWindow(sess.banner_hwnd, SW_HIDE);
-                }
+            let Some(b) = query_bounds(sess.target_hwnd) else {
+                closed.push(wid);
                 continue;
+            };
+            if b.w <= 0 || b.h <= 0 || !on_desktop(&self.desktops, sess.target_hwnd) {
+                sess.hide();
+                continue;
+            }
+            if sess.bounds != Some(b) {
+                sess.hide();
+                sess.bounds = Some(b);
+                sess.dirty_glass = true;
+                sess.dirty_bar = true;
+                sess.dirty_banner = true;
             }
 
             if sess.cursor.tick(now, b.w as f32, b.h as f32, &strings.working, reduced) {
@@ -703,31 +723,36 @@ impl AppState {
             if sess.dirty_glass {
                 sess.dirty_glass = false;
                 render_glass(&self.gfx, sess, b, now, reduced);
-                unsafe {
-                    let _ = ShowWindow(sess.glass_hwnd, SW_SHOWNOACTIVATE);
-                }
             }
             if sess.dirty_bar {
                 sess.dirty_bar = false;
                 render_bar(&self.gfx, sess, b, &strings);
-                unsafe {
-                    let _ = ShowWindow(sess.bar_hwnd, SW_SHOWNOACTIVATE);
-                }
             }
             if sess.dirty_banner {
                 sess.dirty_banner = false;
                 if sess.handoff_msg.is_some() {
                     render_banner(&self.gfx, sess, b, &strings);
-                    unsafe {
-                        let _ = ShowWindow(sess.banner_hwnd, SW_SHOWNOACTIVATE);
-                    }
                 } else {
                     unsafe {
                         let _ = ShowWindow(sess.banner_hwnd, SW_HIDE);
                     }
                 }
             }
-            if reconcile {
+            // Render while hidden. Only reveal a whole, still attached stack.
+            let mut shown = false;
+            for panel in [sess.glass_hwnd, sess.bar_hwnd, sess.banner_hwnd] {
+                if panel == sess.banner_hwnd && sess.handoff_msg.is_none() { continue; }
+                if unsafe { IsWindowVisible(panel).as_bool() } { continue; }
+                if unsafe { GetWindow(panel, GW_OWNER) }.ok() != Some(sess.target_hwnd)
+                    || !on_desktop(&self.desktops, sess.target_hwnd)
+                    || query_bounds(sess.target_hwnd) != Some(b) {
+                    sess.hide();
+                    break;
+                }
+                unsafe { let _ = ShowWindow(panel, SW_SHOWNOACTIVATE); }
+                shown = true;
+            }
+            if reconcile || shown {
                 let mut stack = Vec::with_capacity(3);
                 if sess.handoff_msg.is_some() {
                     stack.push(sess.banner_hwnd);
@@ -1280,6 +1305,7 @@ fn main() {
         .expect("spawn stdin reader");
 
     let mut state = Box::new(AppState {
+        desktops: unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok(),
         gfx,
         strings: OverlayStrings::default(),
         interactive: true,
@@ -1295,6 +1321,10 @@ fn main() {
         SetTimer(host, TIMER_TICK, 16, None);
     }
 
+    let hooks = [EVENT_OBJECT_HIDE, EVENT_OBJECT_CLOAKED, EVENT_SYSTEM_MINIMIZESTART].map(|event| unsafe {
+        SetWinEventHook(event, event, None, Some(disappearing), 0, 0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+    });
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) }.as_bool() {
         unsafe {
@@ -1304,6 +1334,7 @@ fn main() {
     }
 
     unsafe {
+        for hook in hooks { let _ = UnhookWinEvent(hook); }
         let _ = KillTimer(host, TIMER_TICK);
         let ids: Vec<u64> = state.sessions.keys().copied().collect();
         for id in ids {
