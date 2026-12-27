@@ -68,14 +68,14 @@ export class FrontGuard {
   }
 
   private async start(kept: Kept): Promise<void> {
-    const { hold } = kept;
-    // Another call may have replaced it in the meantime.
-    if (hold) {
-      const settled = await hold.catch(() => undefined);
-      if ((!settled || settled.isOver) && kept.hold === hold) kept.hold = undefined;
+    const existing = kept.hold;
+    if (existing) {
+      const settled = await existing;
+      if (!settled.isOver) return;
+      if (kept.hold === existing) kept.hold = undefined;
     }
     if (!kept.hold) {
-      const created = this.holds.keepBack(kept.app, this.events);
+      const created = this.acquireLiveHold(kept.app);
       kept.hold = created;
       try {
         await created;
@@ -85,7 +85,18 @@ export class FrontGuard {
       }
       return;
     }
-    await kept.hold;
+    const settled = await kept.hold;
+    if (settled.isOver) {
+      throw new Error("could not keep background app behind the user's window");
+    }
+  }
+
+  private async acquireLiveHold(app: GuardedApp): Promise<Hold> {
+    const first = await this.holds.keepBack(app, this.events);
+    if (!first.isOver) return first;
+    const retry = await this.holds.keepBack(app, this.events);
+    if (!retry.isOver) return retry;
+    throw new Error("could not keep background app behind the user's window");
   }
 
   private async stop(kept: Kept): Promise<void> {

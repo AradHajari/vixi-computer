@@ -210,7 +210,7 @@ export class Desk {
     this.leases = new LeaseTable({ now: this.now });
     this.control = new WindowControl(this.overlay);
     this.pointer = new Pointer(this.overlay, (windowId) => live.isWatching(windowId), this.words);
-    this.windows = new WindowDirectory((tool) => this.system(tool, {}));
+    this.windows = new WindowDirectory((tool) => this.system(tool, {}), this.platform);
     this.windows.onList = () => this.forgetClosed();
     this.hooks = {
       // Unknown counts as now, so that nothing barges in.
@@ -438,7 +438,12 @@ export class Desk {
   /** From now until a while after the call. */
   private keepBehind(run: Run, { appId, pid }: GuardedApp): void {
     const key = `${appId} ${pid ?? ""}`;
-    if (this.guard && !run.kept.has(key)) run.kept.set(key, this.guard.keep({ appId, pid }));
+    if (this.guard && !run.kept.has(key)) {
+      const held = this.guard.keep({ appId, pid });
+      // Prevent unhandledRejection if keep() fails before Promise.all(run.kept.values()) awaits it.
+      void held.catch(() => undefined);
+      run.kept.set(key, held);
+    }
   }
 
   /** Checks that nobody holds the app's windows (Stop/Takeover/write lease) without starting FrontGuard yet. */

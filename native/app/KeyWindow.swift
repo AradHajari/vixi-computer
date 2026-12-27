@@ -58,8 +58,9 @@ enum KeyWindow {
     guard users?.pid == pid, SkyLight.topWindow(of: pid) == window else { return }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.3)
-    guard let focused = app.element(kAXFocusedWindowAttribute)?.windowNumber, focused != window
-    else { return }
+    guard let rawFocused = app.element(kAXFocusedWindowAttribute)?.windowNumber else { return }
+    let focused = SkyLight.resolveContentWindow(rawFocused, pid: pid)
+    guard focused != window else { return }
     move(in: pid, to: window, again: true)
   }
 
@@ -132,10 +133,20 @@ enum KeyWindow {
   }
 
   /// Puts an app in front, with one window of it and no other, as when the user clicks on that window.
-  static func bringForward(_ pid: pid_t, _ window: CGWindowID?) {
-    // What was on top may have been a bubble with a suggestion, gone since. Verify ownership against `pid`.
-    let wanted = window.flatMap { SkyLight.owner(of: $0) == pid ? $0 : nil }
-    guard let window = wanted ?? SkyLight.topWindow(of: pid) else { return }
+  /// When `window` is nil, prefers the app's focused window, then `fallback` (remembered across Space changes),
+  /// then its on-screen top content window.
+  static func bringForward(_ pid: pid_t, _ window: CGWindowID?, fallback: CGWindowID? = nil) {
+    // What was on top may have been a bubble with a suggestion or a fullscreen toolbar strip. Verify ownership and normalize.
+    let normalize: (CGWindowID) -> CGWindowID? = {
+      SkyLight.owner(of: $0) == pid ? SkyLight.resolveContentWindow($0, pid: pid) : nil
+    }
+    let wanted = window.flatMap(normalize)
+    let remembered = fallback.flatMap(normalize)
+    guard
+      let window = wanted ?? SkyLight.focusedWindow(of: pid) ?? remembered ?? SkyLight.topWindow(of: pid)
+    else {
+      return
+    }
     let wasInFront = users?.pid == pid
     SkyLight.bringForward(window: window)
     // The driver makes an app active without its window noticing, which then goes on looking as if it were not.

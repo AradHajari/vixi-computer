@@ -25,15 +25,80 @@ export interface AppWindow extends Target {
   /** Not so while it is minimized or its app hidden. Apps also keep windows they have closed, such as a sheet. */
   readonly isShown: boolean;
   readonly bounds?: Rect;
+  readonly spaceIds?: ReadonlyArray<number>;
 }
 
 /** Open and Save panels are on macOS's layer for modal panels. */
 const MODAL_LAYER = 8;
 
-/** A window to answer, not a menu, a tooltip or a hint that comes and goes. */
-export const isDialog = ({ layer, title, bounds }: AppWindow) =>
-  (layer === 0 || layer === MODAL_LAYER) &&
-  Boolean(title || !bounds || (bounds.width >= 160 && bounds.height >= 80));
+type ToolbarCandidate = Pick<
+  AppWindow,
+  "windowId" | "pid" | "layer" | "title" | "bounds" | "isShown" | "spaceIds"
+>;
+
+function sharesSpace(
+  a: ReadonlyArray<number> | undefined,
+  b: ReadonlyArray<number> | undefined,
+): boolean {
+  if (!a?.length || !b?.length) return true;
+  return a.some((id) => b.includes(id));
+}
+
+/**
+ * macOS native fullscreen splits a window into a main content window plus untitled layer-0 toolbar/chrome
+ * overlay windows (e.g. NSToolbarFullScreenWindow, Chrome's tab/omnibox strips) that span the same width
+ * along or just above its top edge. Returns the owning main content window when `window` is such a strip.
+ */
+export function fullscreenToolbarOwner<T extends ToolbarCandidate>(
+  window: T,
+  peers: ReadonlyArray<T>,
+  isDarwin = process.platform === "darwin",
+): T | undefined {
+  if (!isDarwin || window.layer !== 0 || window.title.trim() !== "" || !window.bounds) {
+    return undefined;
+  }
+  const { x, y, width, height } = window.bounds;
+  if (height <= 0 || height > 220) return undefined;
+  return peers.find((peer) => {
+    if (
+      peer.windowId === window.windowId ||
+      peer.pid !== window.pid ||
+      peer.layer !== 0 ||
+      !peer.isShown ||
+      !peer.bounds ||
+      peer.title.trim() === ""
+    ) {
+      return false;
+    }
+    if (!sharesSpace(window.spaceIds, peer.spaceIds)) return false;
+    const sameSpan = Math.abs(peer.bounds.x - x) <= 2 && Math.abs(peer.bounds.width - width) <= 2;
+    const isWide = peer.bounds.width >= 600;
+    const muchTaller = peer.bounds.height >= Math.max(240, height * 2);
+    // Covers stacked strips (e.g. Chrome tab strip y=33..74 above content y=121) and revealed menu-bar shifts (y=30 over y=0).
+    const atTopBand = y <= peer.bounds.y + 40 && y + height >= peer.bounds.y - 220;
+    return sameSpan && isWide && muchTaller && atTopBand;
+  });
+}
+
+export function isFullscreenToolbar(
+  window: ToolbarCandidate,
+  peers: ReadonlyArray<ToolbarCandidate>,
+  isDarwin = process.platform === "darwin",
+): boolean {
+  return fullscreenToolbarOwner(window, peers, isDarwin) !== undefined;
+}
+
+/** A window to answer, not a menu, a tooltip, a fullscreen toolbar chrome strip, or a hint that comes and goes. */
+export const isDialog = (
+  window: AppWindow,
+  peers: ReadonlyArray<AppWindow> = [],
+  isDarwin = process.platform === "darwin",
+) =>
+  (window.layer === 0 || window.layer === MODAL_LAYER) &&
+  !isFullscreenToolbar(window, peers, isDarwin) &&
+  Boolean(
+    window.title || !window.bounds || (window.bounds.width >= 160 && window.bounds.height >= 80),
+  );
 
 interface RawApp {
   readonly name?: string;
@@ -85,14 +150,20 @@ export function mainFirst(raw: unknown): RawWindow[] {
 }
 
 export class WindowDirectory {
-  /** Every window of the last listing, blocked apps included: the live view has to know what it must not show. */
+  /** Selectable windows of the last listing, blocked apps included (fullscreen toolbar strips excluded). */
   private targets = new Map<number, AppWindow>();
+  /** Raw shown windows of the last listing (including strips) so full-screen privacy checks stay complete. */
+  private rawShown: AppWindow[] = [];
+  /** Maps macOS fullscreen toolbar strip windowIds to their owning main content windowId. */
+  private stripOwners = new Map<number, number>();
   /** The user's front window at the last listing. */
   front: Front | undefined;
   onList: () => void = () => undefined;
   private readonly read: (tool: string) => Promise<DriverResult>;
+  private readonly isDarwin: boolean;
 
-  constructor(read: (tool: string) => Promise<DriverResult>) {
+  constructor(read: (tool: string) => Promise<DriverResult>, platform = process.platform) {
+    this.isDarwin = platform === "darwin";
     this.read = async (tool) => {
       const result = await read(tool);
       // An empty list would mean that every window is gone.
@@ -103,7 +174,11 @@ export class WindowDirectory {
   }
 
   known(windowId: number | undefined): AppWindow | undefined {
-    return windowId === undefined ? undefined : this.targets.get(windowId);
+    if (windowId === undefined) return undefined;
+    const direct = this.targets.get(windowId);
+    if (direct) return direct;
+    const ownerId = this.stripOwners.get(windowId);
+    return ownerId === undefined ? undefined : this.targets.get(ownerId);
   }
 
   /** All windows currently known from the last listing. */
@@ -120,7 +195,7 @@ export class WindowDirectory {
 
   /** Those on the screen at the last listing, of blocked apps too. */
   shown(): AppWindow[] {
-    return [...this.targets.values()].filter((window) => window.isShown);
+    return this.rawShown;
   }
 
   private listing = 0;
@@ -145,20 +220,17 @@ export class WindowDirectory {
     }
     const windows = mainFirst(windowsResult.data.windows);
     const pid = rawApps.find((app) => app.active)?.pid;
-    const ownWindows = windows.filter((w) => w.pid === pid && (!w.layer || w.layer === 8));
-    const windowId = ownWindows.toSorted(
-      (a, b) => (b.layer ?? 0) - (a.layer ?? 0) || (b.z_index ?? -1) - (a.z_index ?? -1),
-    )[0]?.window_id;
-    const targets = new Map<number, AppWindow>();
+    const allTargets: AppWindow[] = [];
     for (const w of windows) {
       if (w.window_id === undefined || w.pid === undefined) continue;
       const name = w.app_name ?? `pid ${w.pid}`;
       const app = apps.get(w.pid) ?? { appId: name, name, pid: w.pid, windows: [] };
       apps.set(w.pid, app);
       const title = redactSecrets(w.title ?? "");
-      app.windows.push({ windowId: w.window_id, title });
       const bounds = parseRect(w.bounds);
-      targets.set(w.window_id, {
+      const spaceIds =
+        Array.isArray(w.space_ids) && w.space_ids.length > 0 ? w.space_ids : undefined;
+      allTargets.push({
         appId: app.appId,
         name: app.name,
         pid: w.pid,
@@ -167,18 +239,44 @@ export class WindowDirectory {
         layer: w.layer ?? 0,
         isShown: w.is_on_screen !== false,
         ...(bounds ? { bounds } : {}),
+        ...(spaceIds ? { spaceIds } : {}),
       });
     }
+    const stripOwners = new Map<number, number>();
+    if (this.isDarwin) {
+      for (const candidate of allTargets) {
+        const owner = fullscreenToolbarOwner(candidate, allTargets, true);
+        if (owner) stripOwners.set(candidate.windowId, owner.windowId);
+      }
+    }
+    const targets = new Map<number, AppWindow>();
+    for (const target of allTargets) {
+      if (stripOwners.has(target.windowId)) continue;
+      targets.set(target.windowId, target);
+      apps.get(target.pid)?.windows.push({ windowId: target.windowId, title: target.title });
+    }
+    const ownWindows = windows.filter(
+      (w) =>
+        w.pid === pid &&
+        (!w.layer || w.layer === 8) &&
+        (w.window_id === undefined || !stripOwners.has(w.window_id)),
+    );
+    const windowId = ownWindows.toSorted(
+      (a, b) => (b.layer ?? 0) - (a.layer ?? 0) || (b.z_index ?? -1) - (a.z_index ?? -1),
+    )[0]?.window_id;
+    const rawShown = allTargets.filter((window) => window.isShown);
     // Only prevent older completions from overwriting a newer COMMITTED snapshot (a failing newer call never invalidates this one).
     if (seq >= this.committedListing) {
       this.committedListing = seq;
       this.front = pid === undefined ? undefined : { pid, windowId };
       this.targets = targets;
+      this.rawShown = rawShown;
+      this.stripOwners = stripOwners;
       this.onList();
     }
     return {
       apps: [...apps.values()].filter((app) => !isBlockedApp(app)),
-      shown: [...targets.values()].filter((window) => window.isShown),
+      shown: rawShown,
     };
   }
 
@@ -234,7 +332,9 @@ export class WindowDirectory {
   private match(apps: ReadonlyArray<ComputerApp>, args: Args): Target {
     const named = typeof args.app === "string" ? args.app : undefined;
     const app = named && plainName(named).toLowerCase();
-    const windowId = typeof args.window_id === "number" ? args.window_id : undefined;
+    const rawWindowId = typeof args.window_id === "number" ? args.window_id : undefined;
+    const windowId =
+      rawWindowId !== undefined ? (this.stripOwners.get(rawWindowId) ?? rawWindowId) : undefined;
     if (app && isBlockedApp({ appId: app })) throw new Refused(blocked(named!));
     const match = apps.find(
       (a) =>

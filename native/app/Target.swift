@@ -49,6 +49,9 @@ enum SkyLight {
   private static let connectionOfProcess = symbol(
     "SLSGetConnectionIDForPSN",
     as: (@convention(c) (Int32, UnsafeRawPointer, UnsafeMutablePointer<Int32>) -> Int32).self)
+  private static let spacesOfWindows = symbol(
+    "SLSCopySpacesForWindows",
+    as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
 
   private static let associated = symbol(
     "SLSCopyAssociatedWindows", as: (@convention(c) (Int32, UInt32) -> Unmanaged<CFArray>?).self)
@@ -84,12 +87,122 @@ enum SkyLight {
     return Set(all as? [CGWindowID] ?? []).subtracting([window])
   }
 
-  /// The one on top, among those on screen. An app without a window may still have the desktop or a menu.
+  struct WindowDesc {
+    let id: CGWindowID
+    let pid: pid_t
+    let layer: Int
+    let title: String
+    let alpha: Double
+    let onScreen: Bool
+    let frame: CGRect
+    let spaces: Set<UInt64>
+  }
+
+  /// Pure helper: returns the owning main content window when `win` is an untitled macOS fullscreen toolbar strip
+  /// (e.g. NSToolbarFullScreenWindow or Chrome's stacked tab/omnibox/container strips).
+  static func fullscreenToolbarOwner(of win: WindowDesc, in peers: [WindowDesc]) -> WindowDesc? {
+    guard win.layer == 0, win.title.isEmpty, win.frame.height > 0, win.frame.height <= 220 else {
+      return nil
+    }
+    let candidates = peers.filter { peer in
+      guard peer.id != win.id,
+        peer.pid == win.pid,
+        peer.layer == 0,
+        peer.alpha > 0.05,
+        !peer.title.isEmpty
+      else { return false }
+      if win.onScreen && !peer.onScreen { return false }
+      if !win.spaces.isEmpty, !peer.spaces.isEmpty, win.spaces.isDisjoint(with: peer.spaces) {
+        return false
+      }
+      return abs(peer.frame.minX - win.frame.minX) <= 2
+        && abs(peer.frame.width - win.frame.width) <= 2
+        && peer.frame.width >= 600
+        && peer.frame.height >= max(240, win.frame.height * 2)
+        && win.frame.minY <= peer.frame.minY + 40
+        && win.frame.maxY >= peer.frame.minY - 220
+    }
+    return candidates.min { abs($0.frame.minY - win.frame.maxY) < abs($1.frame.minY - win.frame.maxY) }
+  }
+
+  /// Pure helper: picks the top real content window from a PID's on-screen windows (front-to-back order).
+  static func pickTopWindow(from own: [WindowDesc], preferred: CGWindowID? = nil) -> CGWindowID? {
+    let layer0 = own.filter { $0.layer == 0 }
+    let real = layer0.filter {
+      $0.alpha > 0.05
+        && $0.frame.width > 2
+        && $0.frame.height > 2
+        && fullscreenToolbarOwner(of: $0, in: layer0) == nil
+    }
+    if let preferred, real.contains(where: { $0.id == preferred }) {
+      return preferred
+    }
+    if let first = real.first {
+      return first.id
+    }
+    if let nonToolbar = layer0.first(where: { fullscreenToolbarOwner(of: $0, in: layer0) == nil }) {
+      return nonToolbar.id
+    }
+    return own.first?.id
+  }
+
+  private static func spaceSet(of id: CGWindowID) -> Set<UInt64> {
+    guard let mainConnection, let spacesOfWindows,
+      let list = spacesOfWindows(mainConnection(), 7, [id] as CFArray)?.takeRetainedValue()
+        as? [UInt64]
+    else { return [] }
+    return Set(list)
+  }
+
+  private static func describe(_ list: [[String: Any]], includeSpaces: Bool = false) -> [WindowDesc] {
+    list.compactMap {
+      guard let id = $0[kCGWindowNumber as String] as? CGWindowID,
+        let pid = $0[kCGWindowOwnerPID as String] as? pid_t,
+        let box = $0[kCGWindowBounds as String] as? NSDictionary,
+        let frame = CGRect(dictionaryRepresentation: box)
+      else { return nil }
+      let layer = $0[kCGWindowLayer as String] as? Int ?? 0
+      let title = ($0[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let alpha = $0[kCGWindowAlpha as String] as? Double ?? 1.0
+      let onScreen = $0[kCGWindowIsOnscreen as String] as? Bool ?? false
+      let spaces = includeSpaces ? spaceSet(of: id) : []
+      return WindowDesc(
+        id: id, pid: pid, layer: layer, title: title, alpha: alpha, onScreen: onScreen,
+        frame: frame, spaces: spaces)
+    }
+  }
+
+  /// Normalizes a fullscreen toolbar strip window ID to its owning main content window ID on the same Space.
+  static func resolveContentWindow(_ window: CGWindowID, pid: pid_t) -> CGWindowID {
+    let all = CGWindowListCopyWindowInfo([.optionAll], 0) as? [[String: Any]] ?? []
+    let pidLayer0 = all.filter {
+      $0[kCGWindowOwnerPID as String] as? pid_t == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) == 0
+    }
+    let own = describe(pidLayer0, includeSpaces: true)
+    guard let target = own.first(where: { $0.id == window }),
+      let owner = fullscreenToolbarOwner(of: target, in: own)
+    else { return window }
+    return owner.id
+  }
+
+  /// The window that `pid` reports as its focused AX window (normalized off any fullscreen toolbar strip).
+  static func focusedWindow(of pid: pid_t) -> CGWindowID? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.15)
+    guard let id = app.element(kAXFocusedWindowAttribute)?.windowNumber, owner(of: id) == pid else {
+      return nil
+    }
+    return resolveContentWindow(id, pid: pid)
+  }
+
+  /// The one on top, among those on screen (pure CoreGraphics, safe on the main thread). Skips untitled
+  /// macOS fullscreen toolbar strips (e.g. NSToolbarFullScreenWindow and Chrome's tab/omnibox strips)
+  /// and tiny invisible helpers so keyboard restoration always targets the real window.
   static func topWindow(of pid: pid_t) -> CGWindowID? {
     let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
-    let own = all.filter { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
-    let top = own.first { $0[kCGWindowLayer as String] as? Int == 0 } ?? own.first
-    return top?[kCGWindowNumber as String] as? CGWindowID
+    let own = describe(all).filter { $0.pid == pid }
+    guard !own.isEmpty else { return nil }
+    return pickTopWindow(from: own)
   }
 
   static func showsMenu(of pid: pid_t) -> Bool {

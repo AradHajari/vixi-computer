@@ -255,15 +255,25 @@ class Trail {
   private pictured: number;
   /** The windows that were on the screen at the last look. */
   private readonly shown = new Set<number>();
+  /** Windows of the app that already existed when the trail began (never newly opened dialogs after a Space switch). */
+  private readonly initial = new Set<number>();
+  /** Whether the current top window was on screen at the last look (to detect Space switches). */
+  private topShown: boolean;
   private readonly desk: Desk;
 
   constructor(desk: Desk, start: AppWindow) {
     this.desk = desk;
     this.pictured = start.windowId;
-    // Under a dialog is the app's main window.
-    const main = desk.windows.ofApp(start)[0] ?? start;
+    this.topShown = start.isShown;
+    // Only put the app's main window underneath `start` if it shares the same Space (not another Space's window).
+    const peers = desk.windows.ofApp(start);
+    const sameSpace = (w: AppWindow) =>
+      !start.spaceIds?.length ||
+      !w.spaceIds?.length ||
+      w.spaceIds.some((id) => start.spaceIds!.includes(id));
+    const main = peers.find((w) => sameSpace(w)) ?? start;
     this.stack = [...new Set([main.windowId, start.windowId])];
-    this.know(start);
+    this.know(start, true);
   }
 
   /** The windows that have opened and are still there. */
@@ -284,12 +294,16 @@ class Trail {
     const at = this.stack.indexOf(windowId);
     this.stack = at < 0 ? [windowId] : this.stack.slice(0, at + 1);
     const window = this.desk.windows.known(windowId);
-    if (at < 0 && window) this.know(window);
+    if (window) {
+      this.topShown = window.isShown;
+      if (at < 0) this.know(window, true);
+    }
   }
 
   /** An app's windows are not news. */
-  private know(window: AppWindow): void {
+  private know(window: AppWindow, seedInitial = false): void {
     for (const { windowId, isShown } of this.desk.windows.ofApp(window)) {
+      if (seedInitial) this.initial.add(windowId);
       if (isShown) this.shown.add(windowId);
     }
   }
@@ -300,20 +314,47 @@ class Trail {
     const before = this.stack.at(-1);
     const app = this.top();
     await windows.list();
+    const appNow = app ? windows.known(app.windowId) : undefined;
     // An app may keep a dialog it has closed off the screen, to show it again.
     const closed = [...this.shown].filter((id) => !windows.known(id)?.isShown);
     for (const id of closed) this.shown.delete(id);
-    // The user may also hide the window under them all, and the steps go on there.
-    this.stack = this.stack.filter(
-      (id, at) => windows.known(id) && (at === 0 || !closed.includes(id)),
-    );
-    for (const window of app ? windows.ofApp(app) : []) {
-      if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window)) continue;
-      if (!window.title && app && (await this.hasKeyboard(app))) continue;
+    // Drop a hidden window from the stack only when the window beneath it is still on screen (so leaving a Space
+    // does not pop the active window or a dialog back to another window).
+    this.stack = this.stack.filter((id, at) => {
+      if (!windows.known(id)) return false;
+      if (at === 0) return true;
+      if (!closed.includes(id)) return true;
+      const under = this.stack[at - 1];
+      return windows.known(under)?.isShown !== true;
+    });
+    // Keep any on-screen window still in the stack tracked in `shown` (so a dialog surviving a Space round-trip
+    // is properly popped when it later closes, and the active window returning to view is never re-opened).
+    for (const id of this.stack) {
+      if (windows.known(id)?.isShown) this.shown.add(id);
+    }
+    const current = appNow ?? app;
+    const peers = current ? windows.ofApp(current) : [];
+    const isDarwin = this.desk.platform === "darwin";
+    for (const window of peers) {
+      if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window, peers, isDarwin))
+        continue;
+      // Ignore pre-existing windows on other Spaces that appear during a Space switch, while still detecting
+      // genuine newly-opened dialogs even if macOS places them on the user's active Space.
+      if (
+        this.initial.has(window.windowId) &&
+        current?.spaceIds?.length &&
+        window.spaceIds?.length &&
+        !window.spaceIds.some((id) => current.spaceIds!.includes(id))
+      ) {
+        continue;
+      }
+      if (!window.title && current && (await this.hasKeyboard(current))) continue;
       this.shown.add(window.windowId);
       this.stack.push(window.windowId);
       this.opened.add(window.windowId);
     }
+    const nextTop = this.top();
+    if (nextTop) this.topShown = nextTop.isShown;
     return this.stack.at(-1) !== before;
   }
 
