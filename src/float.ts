@@ -26,6 +26,8 @@ export interface FloatState extends Glance {
 export interface FloatAnswer {
   /** The window is this session's: it needs pictures. */
   readonly wants: boolean;
+  /** The picture came too late to be shown: there has to be another one. */
+  readonly isPast?: true;
   /** The tab whose picture the user has clicked on, to have the real one. */
   readonly opened?: string;
   /** The user wants no window for this card. There is nothing to say until the agent starts something else. */
@@ -50,7 +52,7 @@ export function setFloat(on: boolean): void {
 /** The daemon's side: passes on what the sessions say, except for those the user has sent away. */
 export class Floats {
   private readonly overlay: Overlay;
-  private readonly views: Pick<Views, "shown" | "show" | "isPrivate">;
+  private readonly views: Pick<Views, "shown" | "show" | "isPrivate" | "eraOf">;
   /** The card of each session whose window the user has closed: it stays away until the next one. */
   private readonly closed = new Map<string, number>();
   private readonly opened = new Map<string, string>();
@@ -87,12 +89,15 @@ export class Floats {
     // Something private has been found in it. The last picture goes, and only a new look can say that there is none any more.
     const isPrivate = !!window && this.views.isPrivate(id);
     if (isPrivate && this.told.get(threadId)) this.clear(threadId);
+    // Meanwhile the window may have changed hands, or something else be open in it.
+    const isPast = !!window && !!picture && (isPrivate || picture.era !== this.views.eraOf(id));
     const { pid, windowId } = window ?? {};
     const who = { from, card, hasCard, isWatched };
-    const shown = isPrivate ? undefined : picture;
+    const shown = isPast ? undefined : picture;
     const message = { ...who, ...about, view: id, isLost, pid, windowId, picture: shown };
-    this.told.set(threadId, !isPrivate && (!!picture || !!this.told.get(threadId)));
-    return { wants: await this.overlay.float(threadId, message), ...answer };
+    this.told.set(threadId, !isPrivate && (!!shown || !!this.told.get(threadId)));
+    const wants = await this.overlay.float(threadId, message);
+    return { wants, ...answer, ...(isPast ? { isPast } : {}) };
   }
 
   end(threadId: string): void {
@@ -135,8 +140,9 @@ export function floatFor(
       // Unless the agent has started something else just now.
       if ((now.isOver || answer.isClosed) && started === starts) return;
       ({ wants } = answer);
-      has = wants && isSame ? { version: look.version, seen: look.seen } : {};
-      if (!wants) await sleep(REST_MS);
+      const { isPast } = answer;
+      has = wants && isSame && !isPast ? { version: look.version, seen: look.seen } : {};
+      if (!wants || isPast) await sleep(wants ? TICK_MS : REST_MS);
     }
   };
   return () => {

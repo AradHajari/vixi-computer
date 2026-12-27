@@ -50,16 +50,18 @@ function daemon() {
   const windows = new Map([["w", { pid: 7, windowId: 11 } as AppWindow]]);
   const shown: string[] = [];
   const isPrivate = vi.fn(() => false);
+  const eraOf = vi.fn(() => "1");
   const floats = new Floats(overlay, {
     shown: (_, id) => windows.get(id),
     show: (_, id) => windows.has(id) && shown.push(id) > 0,
     isPrivate,
+    eraOf,
   });
   const press = (action: "open" | "close" | "off", view = "w", card = 1) =>
     emit({ event: "float_button", chat: "a", card, view, action });
-  return { floats, heard, press, windows, shown, isPrivate };
+  return { floats, heard, press, windows, shown, isPrivate, eraOf };
 }
-const picture = { mime: "image/jpeg", data: "one" } as const;
+const picture = { mime: "image/jpeg", data: "one", era: "1" } as const;
 
 it("tells the overlay which window it is about, and once that there is nothing any more", async () => {
   const { floats, heard } = daemon();
@@ -96,7 +98,7 @@ it("passes on no picture of a window in which something private has been found s
   const { floats, heard, isPrivate } = daemon();
   await floats.say({ ...state, picture });
   isPrivate.mockReturnValue(true);
-  expect(await floats.say({ ...state, picture })).toEqual({ wants: true });
+  expect(await floats.say({ ...state, picture })).toEqual({ wants: true, isPast: true });
   expect(heard.slice(1)).toMatchObject([
     ["a", undefined],
     ["a", { view: "w" }],
@@ -105,6 +107,17 @@ it("passes on no picture of a window in which something private has been found s
   // It takes a new look to find out whether there still is something, and the overlay is not made to start over until then.
   expect(await floats.say(state)).toEqual({ wants: true });
   expect(heard).toHaveLength(4);
+});
+
+it("asks for another picture when the one it gets is from before the window changed hands", async () => {
+  const { floats, heard, eraOf } = daemon();
+  await floats.say({ ...state, picture });
+  eraOf.mockReturnValue("2");
+  expect(await floats.say({ ...state, picture })).toEqual({ wants: true, isPast: true });
+  expect(heard.at(-1)![1]!.picture).toBeUndefined();
+  const next = { ...picture, era: "2" };
+  expect(await floats.say({ ...state, picture: next })).toEqual({ wants: true });
+  expect(heard.at(-1)![1]!.picture).toEqual(next);
 });
 
 it("stays closed for the rest of the reply, and off until it is turned on again", async () => {
@@ -204,6 +217,19 @@ it("sends pictures only while they are wanted, and each once", async () => {
   await vi.advanceTimersByTimeAsync(1000);
   expect(pictures()).toEqual(["one", "two"]);
   expect(look).toHaveBeenCalledTimes(length);
+});
+
+it("sends a picture again that came too late to be shown", async () => {
+  const { start, pictures, set } = server();
+  set({ answer: { wants: true, isPast: true } });
+  start();
+  await vi.advanceTimersByTimeAsync(700);
+  const { length } = pictures();
+  expect(length).toBeGreaterThan(1);
+  expect(length).toBeLessThan(5);
+  set({ answer: { wants: true } });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(pictures().length).toBeLessThanOrEqual(length + 1);
 });
 
 it("has nothing to show while the user has the window, and ends with the work", async () => {

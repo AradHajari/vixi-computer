@@ -51,7 +51,7 @@ function desktop(options: WorldOptions = {}) {
 
 describe("the windows of an agent's live preview", () => {
   it("are those it works in, the latest known by its time, and nobody else's", async () => {
-    const { call, list, look } = desktop();
+    const { call, list, look, views } = desktop();
     expect(list()).toEqual([]);
     await call("computer_observe", { app: "Notes" });
     await vi.advanceTimersByTimeAsync(10);
@@ -66,7 +66,7 @@ describe("the windows of an agent's live preview", () => {
       state: "live",
       hash: "one",
       sharp: false,
-      picture: { mime: "image/jpeg", data: "one" },
+      picture: { mime: "image/jpeg", data: "one", era: views.eraOf(notes!.id) },
     });
     expect(list("t2")).toEqual([]);
     expect(await look(notes!.id, "t2")).toEqual({ state: "gone" });
@@ -281,6 +281,40 @@ describe("a private file in one", () => {
     expect(await look()).toEqual({ state: "private" });
   });
 
+  it("is looked for each time a window that says what is open in it does not", async () => {
+    const { call, look, set, open } = editor();
+    await call("computer_observe", { app: "Notes" });
+    set({ document: "file:///site/plan.txt" });
+    await look();
+    set({ document: undefined, picture: "two" });
+    expect(await look()).toEqual({ state: "busy" });
+    open("credentials.json");
+    expect(await look()).toEqual({ state: "private" });
+    // One that never does is not looked through for every picture.
+    const other = editor();
+    await other.call("computer_observe", { app: "Notes" });
+    other.set({ document: undefined });
+    expect(await other.look()).toMatchObject({ state: "live" });
+  });
+
+  it("is in no picture that comes after a newer one without it", async () => {
+    const { call, look, list, set, views } = editor();
+    await call("computer_observe", { app: "Notes" });
+    const { id } = list()[0]!;
+    await look();
+    let arrive = () => {};
+    set({ picture: "secret", during: () => new Promise((resolve) => (arrive = resolve)) });
+    const late = look();
+    await settle();
+    set({ document: "file:///site/credentials.json", during: async () => {} });
+    expect(await look()).toEqual({ state: "private" });
+    set({ document: "", picture: "two" });
+    const live = await look();
+    expect(live).toMatchObject({ state: "live", picture: { era: views.eraOf(id) } });
+    arrive();
+    expect(await late).toEqual({ state: "busy" });
+  });
+
   it("is still open in a window that is too busy to say so", async () => {
     const { call, look, set } = editor();
     await call("computer_observe", { app: "Notes" });
@@ -335,7 +369,8 @@ describe("a private file in one", () => {
     waits = false;
     old();
     ready();
-    expect(await first).toEqual({ state: "busy" });
+    // The second has found it by then.
+    expect(await first).toEqual({ state: "private" });
     expect(await second).toEqual({ state: "private" });
     set({ picture: "two" });
     expect(await look()).toEqual({ state: "private" });
