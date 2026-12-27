@@ -26,7 +26,8 @@ function agy({ out, model, prompt, server: [command, args] }) {
   write("plugin.json", { name: "only" });
   write("mcp_config.json", { mcpServers: { computer: { command, args } } });
   write("gate.mjs", gate(join(out, "calls.jsonl")));
-  const quotedExec = process.platform === "win32" ? `"${process.execPath}"` : `'${process.execPath}'`;
+  const quotedExec =
+    process.platform === "win32" ? `"${process.execPath}"` : `'${process.execPath}'`;
   const hook = { type: "command", command: `${quotedExec} ./gate.mjs` };
   write("hooks.json", { gate: { PreToolUse: [{ matcher: "*", hooks: [hook] }] } });
   const settings = { permissions: { allow: ["mcp(only_computer/*)"] } };
@@ -79,8 +80,12 @@ function readClaude({ type, message, result: answer, usage, num_turns }, result)
 
 function codex({ model, prompt, server: [command, args] }) {
   const envToml = Object.entries({
-    ...(process.env.VIXI_COMPUTER_HOME ? { VIXI_COMPUTER_HOME: process.env.VIXI_COMPUTER_HOME } : {}),
-    ...(process.env.VIXI_COMPUTER_SOCKET ? { VIXI_COMPUTER_SOCKET: process.env.VIXI_COMPUTER_SOCKET } : {}),
+    ...(process.env.VIXI_COMPUTER_HOME
+      ? { VIXI_COMPUTER_HOME: process.env.VIXI_COMPUTER_HOME }
+      : {}),
+    ...(process.env.VIXI_COMPUTER_SOCKET
+      ? { VIXI_COMPUTER_SOCKET: process.env.VIXI_COMPUTER_SOCKET }
+      : {}),
   })
     .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
     .join(", ");
@@ -143,7 +148,11 @@ export function runAgent({ out, seconds, ...task }) {
       ? ["codex", codex(task), readCodex]
       : ["agy", agy({ out, ...task }), readAgy];
   const started = Date.now();
-  const child = spawn(cli, args, { cwd: work, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const child = spawn(cli, args, {
+    cwd: work,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
   const events = createWriteStream(join(out, "events.jsonl"));
   child.stderr.pipe(createWriteStream(join(out, "stderr.txt")));
   const result = { calls: 0, errors: 0, turns: 0, tokens: { input: 0, cached: 0, output: 0 } };

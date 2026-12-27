@@ -195,10 +195,7 @@ class CalcSession {
     return this.starting;
   }
 
-  async call<T>(
-    payload: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<T> {
+  async call<T>(payload: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) throw new PenError("stopped", "stopped");
     await this.ensureStarted();
     const id = this.nextId++;

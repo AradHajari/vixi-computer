@@ -6,20 +6,9 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  formatCalcBridgeSection,
-  type CalcInfo,
-} from "../src/bridges/calc.ts";
-import {
-  isBridgeRef,
-  tryBridgeDraw,
-  tryBridgeStep,
-} from "../src/bridges/index.ts";
-import {
-  formatKritaBridgeSection,
-  hasKritaBridge,
-  type KritaInfo,
-} from "../src/bridges/krita.ts";
+import { formatCalcBridgeSection, type CalcInfo } from "../src/bridges/calc.ts";
+import { isBridgeRef, tryBridgeDraw, tryBridgeStep } from "../src/bridges/index.ts";
+import { formatKritaBridgeSection, hasKritaBridge, type KritaInfo } from "../src/bridges/krita.ts";
 import { LinuxHelperClient } from "../src/linuxHelper.ts";
 import { outlineOf } from "../src/outline.ts";
 import { WinHelperClient } from "../src/winHelper.ts";
@@ -123,8 +112,11 @@ describe("Cross-platform zero-interference bridges & helpers", () => {
         }
         if (req.op === "set_color") sock.end(`${JSON.stringify({ ok: true, color: req.color })}\n`);
         else if (req.op === "set_brush")
-          sock.end(`${JSON.stringify({ ok: true, brushSize: req.size ?? 40, opacity: req.opacity ?? 1 })}\n`);
-        else if (req.op === "paint_strokes") sock.end(`${JSON.stringify({ ok: true, painted: 1 })}\n`);
+          sock.end(
+            `${JSON.stringify({ ok: true, brushSize: req.size ?? 40, opacity: req.opacity ?? 1 })}\n`,
+          );
+        else if (req.op === "paint_strokes")
+          sock.end(`${JSON.stringify({ ok: true, painted: 1 })}\n`);
         else if (req.op === "save") sock.end(`${JSON.stringify({ ok: true })}\n`);
       });
     });
@@ -152,7 +144,12 @@ describe("Cross-platform zero-interference bridges & helpers", () => {
     const ac = new AbortController();
 
     expect(
-      await tryBridgeStep(win, "set_value", { ref: "vixi_krita_color", value: "#facc15" }, ac.signal),
+      await tryBridgeStep(
+        win,
+        "set_value",
+        { ref: "vixi_krita_color", value: "#facc15" },
+        ac.signal,
+      ),
     ).toEqual({ handled: true });
     expect(
       await tryBridgeStep(win, "set_value", { ref: "vixi_krita_size", value: "36" }, ac.signal),
@@ -164,7 +161,13 @@ describe("Cross-platform zero-interference bridges & helpers", () => {
     const moved: Array<{ x: number; y: number }> = [];
     const drew = await tryBridgeDraw(
       win,
-      [[{ x: 100, y: 100 }, { x: 200, y: 150 }, { x: 300, y: 120 }]],
+      [
+        [
+          { x: 100, y: 100 },
+          { x: 200, y: 150 },
+          { x: 300, y: 120 },
+        ],
+      ],
       (p) => moved.push(p),
       ac.signal,
     );
@@ -190,7 +193,9 @@ describe("Cross-platform zero-interference bridges & helpers", () => {
         if (req.op === "lock") {
           stdout.write(`${JSON.stringify({ id: req.id, ok: true, value: { locked: false } })}\n`);
         } else if (req.op === "focus") {
-          stdout.write(`${JSON.stringify({ id: req.id, ok: true, value: { password: true, here: true } })}\n`);
+          stdout.write(
+            `${JSON.stringify({ id: req.id, ok: true, value: { password: true, here: true } })}\n`,
+          );
         } else if (req.op === "coverAt") {
           stdout.write(`${JSON.stringify({ id: req.id, ok: true, value: { clear: true } })}\n`);
         }

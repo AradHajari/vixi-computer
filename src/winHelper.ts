@@ -8,7 +8,14 @@ import type { GuardedApp, Hold, Holds, KeepBackEvents } from "./frontGuard.ts";
 import { UserActiveError, type Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
 import type { RawElement } from "./passwords.ts";
-import { PenError, type Click, type Pen, type PenCapabilities, type PenJob, type Presses } from "./pen.ts";
+import {
+  PenError,
+  type Click,
+  type Pen,
+  type PenCapabilities,
+  type PenJob,
+  type Presses,
+} from "./pen.ts";
 import { bundledFile } from "./paths.ts";
 import type { AppIdentity } from "./policy.ts";
 
@@ -150,7 +157,11 @@ export class WinHelperClient implements Pen, Holds, Dock {
 
   private async request(
     payload: Record<string, unknown>,
-    options: { signal?: AbortSignal; timeoutMs?: number; onProgress?: (at: WindowPoint) => void } = {},
+    options: {
+      signal?: AbortSignal;
+      timeoutMs?: number;
+      onProgress?: (at: WindowPoint) => void;
+    } = {},
   ): Promise<Record<string, unknown>> {
     const { signal, timeoutMs = ANSWER_MS, onProgress } = options;
     if (signal?.aborted) throw new PenError("stopped", "stopped");
@@ -241,16 +252,15 @@ export class WinHelperClient implements Pen, Holds, Dock {
   async focus(window: { pid: number; windowId: number }): Promise<Focus> {
     return this.request({ op: "focus", window })
       .then((v) => {
-        const frame = Array.isArray(v.frame) && v.frame.length === 4 ? (v.frame as number[]) : undefined;
+        const frame =
+          Array.isArray(v.frame) && v.frame.length === 4 ? (v.frame as number[]) : undefined;
         return {
           ...(typeof v.password === "boolean" ? { password: v.password } : {}),
           ...(v.here === true ? { here: true } : {}),
           ...(v.nowhere === true ? { nowhere: true } : {}),
           ...(v.cell === true ? { cell: true } : {}),
           ...(v.fileDialog === true ? { fileDialog: true } : {}),
-          ...(frame
-            ? { at: { x: frame[0]! + frame[2]! / 2, y: frame[1]! + frame[3]! / 2 } }
-            : {}),
+          ...(frame ? { at: { x: frame[0]! + frame[2]! / 2, y: frame[1]! + frame[3]! / 2 } } : {}),
         };
       })
       .catch(() => ({}));
@@ -280,7 +290,13 @@ export class WinHelperClient implements Pen, Holds, Dock {
   }
 
   async coverAt(
-    window: { pid: number; windowId: number; at: WindowPoint; ignorePid?: number; anyAbove?: boolean },
+    window: {
+      pid: number;
+      windowId: number;
+      at: WindowPoint;
+      ignorePid?: number;
+      anyAbove?: boolean;
+    },
     signal?: AbortSignal,
   ): Promise<boolean> {
     return this.request(

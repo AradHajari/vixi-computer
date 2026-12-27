@@ -52,7 +52,8 @@ export class Canvas {
     await desk.show(run, window, { ...drawing, at: paths[0]![0]! });
     const moved = (at: WindowPoint) => pointer.follow(windowId, { ...drawing, at, live: true });
     const needsForeground =
-      desk.platform === "win32" && (pen as { backgroundDraw?: boolean } | undefined)?.backgroundDraw !== true;
+      desk.platform === "win32" &&
+      (pen as { backgroundDraw?: boolean } | undefined)?.backgroundDraw !== true;
     const runStrokeBatch = async (batch: ReadonlyArray<ReadonlyArray<WindowPoint>>) => {
       if (await tryBridgeDraw(window, batch, moved, run.signal)) return;
       if (!pen) {
@@ -65,7 +66,10 @@ export class Canvas {
         return;
       }
       if (!desk.canForeground) {
-        throw new PenError("unavailable", "foreground draw is disabled to avoid stealing cursor/keyboard");
+        throw new PenError(
+          "unavailable",
+          "foreground draw is disabled to avoid stealing cursor/keyboard",
+        );
       }
       // Run strokes inside ForegroundGate in short chunks so KeyHold never hits its 5 s expiry mid-stroke.
       for (const stroke of batch) {

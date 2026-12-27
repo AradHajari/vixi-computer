@@ -954,7 +954,10 @@ export class StepRunner {
     if (isBridgeRef(args.ref)) return undefined;
     if (step.tool === "click" && typeof args.ref === "string" && ADDRESS.test(args.ref)) {
       // Allow cell-address clicks to pass through to an active Calc bridge even when UIA omits grid cells.
-      if (/\b(soffice|scalc|libreoffice)\b/i.test(window.name) || /LibreOffice Calc/i.test(window.title)) {
+      if (
+        /\b(soffice|scalc|libreoffice)\b/i.test(window.name) ||
+        /LibreOffice Calc/i.test(window.title)
+      ) {
         return undefined;
       }
     }

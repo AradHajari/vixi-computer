@@ -42,7 +42,9 @@ const model = opt.model ?? MODELS[scene];
 const stageX = Number(opt["stage-x"]);
 const stageY = Number(opt["stage-y"]);
 if (!MODELS[scene]) {
-  console.error("usage: node scripts/demo-windows.mjs sheet|painting [--out demo-out-win] [--model ...]");
+  console.error(
+    "usage: node scripts/demo-windows.mjs sheet|painting [--out demo-out-win] [--model ...]",
+  );
   process.exit(2);
 }
 
@@ -60,8 +62,7 @@ const SOFFICE_EXE =
 const SOFFICE_COM = SOFFICE_EXE.replace(/soffice\.exe$/i, "soffice.com");
 const LO_PYTHON = SOFFICE_EXE.replace(/soffice\.exe$/i, "python.exe");
 const KRITA_EXE =
-  process.env.VIXI_KRITA ??
-  "C:/Users/hajar/dev/demo-apps/Krita/krita-x64-5.3.5/bin/krita.exe";
+  process.env.VIXI_KRITA ?? "C:/Users/hajar/dev/demo-apps/Krita/krita-x64-5.3.5/bin/krita.exe";
 const CSC_EXE = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe";
 const CLI_MJS = join(root, "dist", "cli.mjs");
 
@@ -81,7 +82,7 @@ const viewerExe = join(toolsDir, "demo-viewer.exe");
 const notesExe = join(toolsDir, "demo-notes.exe");
 const placeExe = join(toolsDir, "demo-place.exe");
 
-  const viewerCs = join(toolsDir, "demo-viewer.cs");
+const viewerCs = join(toolsDir, "demo-viewer.cs");
 writeFileSync(
   viewerCs,
   `using System;
@@ -113,7 +114,18 @@ class Viewer : Form {
 }
 `,
 );
-execFileSync(CSC_EXE, ["/nologo", "/target:winexe", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", `/out:${viewerExe}`, viewerCs], { windowsHide: true });
+execFileSync(
+  CSC_EXE,
+  [
+    "/nologo",
+    "/target:winexe",
+    "/r:System.Windows.Forms.dll",
+    "/r:System.Drawing.dll",
+    `/out:${viewerExe}`,
+    viewerCs,
+  ],
+  { windowsHide: true },
+);
 
 const notesCs = join(toolsDir, "demo-notes.cs");
 writeFileSync(
@@ -214,7 +226,18 @@ class NotesForm : Form {
 }
 `,
 );
-execFileSync(CSC_EXE, ["/nologo", "/target:winexe", "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", `/out:${notesExe}`, notesCs], { windowsHide: true });
+execFileSync(
+  CSC_EXE,
+  [
+    "/nologo",
+    "/target:winexe",
+    "/r:System.Windows.Forms.dll",
+    "/r:System.Drawing.dll",
+    `/out:${notesExe}`,
+    notesCs,
+  ],
+  { windowsHide: true },
+);
 
 const placeCs = join(toolsDir, "demo-place.cs");
 writeFileSync(
@@ -254,7 +277,9 @@ static class Placer {
 }
 `,
 );
-execFileSync(CSC_EXE, ["/nologo", "/target:winexe", `/out:${placeExe}`, placeCs], { windowsHide: true });
+execFileSync(CSC_EXE, ["/nologo", "/target:winexe", `/out:${placeExe}`, placeCs], {
+  windowsHide: true,
+});
 
 async function waitAndPlace(needle, x, y, w, h, timeoutMs = 30000) {
   const until = Date.now() + timeoutMs;
@@ -300,9 +325,7 @@ children.push(daemon);
 let consentSock;
 async function connectConsent() {
   const allowedRe =
-    scene === "sheet"
-      ? /(demo-viewer|soffice|libreoffice|scalc)/i
-      : /(demo-viewer|krita)/i;
+    scene === "sheet" ? /(demo-viewer|soffice|libreoffice|scalc)/i : /(demo-viewer|krita)/i;
   for (let i = 0; i < 40; i++) {
     try {
       await new Promise((resolveConn, rejectConn) => {
@@ -329,10 +352,15 @@ async function connectConsent() {
       buf = buf.slice(nl + 1);
       if (!line.trim()) continue;
       let msg;
-      try { msg = JSON.parse(line); } catch { continue; }
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
       if (msg.event === "consent" && msg.request) {
         const req = msg.request;
-        const ok = allowedRe.test(String(req.appName ?? "")) || allowedRe.test(String(req.appId ?? ""));
+        const ok =
+          allowedRe.test(String(req.appName ?? "")) || allowedRe.test(String(req.appId ?? ""));
         consentSock.write(
           `${JSON.stringify({
             id: nextId++,
@@ -360,15 +388,41 @@ try {
   // 3. Stage windows cleanly inside (stageX, stageY, 1600, 960)
   if (scene === "sheet") {
     // Render Q3 sales.pdf -> PNG
-    execFileSync(SOFFICE_COM, ["--headless", "--convert-to", "png", "--outdir", toolsDir, join(demoDir, "Q3 sales.pdf")], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
+    execFileSync(
+      SOFFICE_COM,
+      ["--headless", "--convert-to", "png", "--outdir", toolsDir, join(demoDir, "Q3 sales.pdf")],
+      {
+        stdio: "ignore",
+        windowsHide: true,
+      },
+    );
     const salesPng = join(toolsDir, "Q3 sales.png");
     const wbJpg = join(demoDir, "Whiteboard.jpg");
-    spawnTracked(viewerExe, ["Q3 sales.pdf", salesPng, String(stageX + 16), String(stageY + 20), "480", "390"]);
-    spawnTracked(viewerExe, ["Whiteboard.jpg", wbJpg, String(stageX + 16), String(stageY + 420), "480", "336"]);
-    spawnTracked(notesExe, [join(demoDir, "sheet-notes.txt"), notesOutTxt, notesTelJson, String(stageX + 16), String(stageY + 768), "480", "176"]);
+    spawnTracked(viewerExe, [
+      "Q3 sales.pdf",
+      salesPng,
+      String(stageX + 16),
+      String(stageY + 20),
+      "480",
+      "390",
+    ]);
+    spawnTracked(viewerExe, [
+      "Whiteboard.jpg",
+      wbJpg,
+      String(stageX + 16),
+      String(stageY + 420),
+      "480",
+      "336",
+    ]);
+    spawnTracked(notesExe, [
+      join(demoDir, "sheet-notes.txt"),
+      notesOutTxt,
+      notesTelJson,
+      String(stageX + 16),
+      String(stageY + 768),
+      "480",
+      "176",
+    ]);
     await waitAndPlace("Q3 sales.pdf", stageX + 16, stageY + 20, 480, 390, 15000);
     await waitAndPlace("Whiteboard.jpg", stageX + 16, stageY + 420, 480, 336, 15000);
     await waitAndPlace("Monday notes.txt", stageX + 16, stageY + 768, 480, 176, 15000);
@@ -414,8 +468,23 @@ try {
       join(pykrita, "vixi_bridge", "__init__.py"),
     );
 
-    spawnTracked(viewerExe, ["The Starry Night.jpg", join(demoDir, "The Starry Night.jpg"), String(stageX + 16), String(stageY + 20), "440", "355"]);
-    spawnTracked(notesExe, [join(demoDir, "painting-notes.txt"), notesOutTxt, notesTelJson, String(stageX + 16), String(stageY + 388), "440", "556"]);
+    spawnTracked(viewerExe, [
+      "The Starry Night.jpg",
+      join(demoDir, "The Starry Night.jpg"),
+      String(stageX + 16),
+      String(stageY + 20),
+      "440",
+      "355",
+    ]);
+    spawnTracked(notesExe, [
+      join(demoDir, "painting-notes.txt"),
+      notesOutTxt,
+      notesTelJson,
+      String(stageX + 16),
+      String(stageY + 388),
+      "440",
+      "556",
+    ]);
     await waitAndPlace("The Starry Night.jpg", stageX + 16, stageY + 20, 440, 355, 15000);
     await waitAndPlace("Monday notes.txt", stageX + 16, stageY + 388, 440, 556, 15000);
 
@@ -439,14 +508,29 @@ try {
   ffmpegRec = spawn(
     process.env.FFMPEG ?? "ffmpeg",
     [
-      "-v", "error", "-y",
-      "-f", "gdigrab",
-      "-framerate", "30",
-      "-offset_x", String(stageX), "-offset_y", String(stageY),
-      "-video_size", "1600x960",
-      "-i", "desktop",
-      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18",
-      "-pix_fmt", "yuv420p",
+      "-v",
+      "error",
+      "-y",
+      "-f",
+      "gdigrab",
+      "-framerate",
+      "30",
+      "-offset_x",
+      String(stageX),
+      "-offset_y",
+      String(stageY),
+      "-video_size",
+      "1600x960",
+      "-i",
+      "desktop",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "18",
+      "-pix_fmt",
+      "yuv420p",
       recRaw,
     ],
     { stdio: ["pipe", "ignore", "ignore"], windowsHide: true },
@@ -481,25 +565,52 @@ try {
   if (ffmpegRec && !ffmpegRec.killed) {
     ffmpegRec.stdin.write("q");
     await new Promise((r) => {
-      const t = setTimeout(() => { ffmpegRec.kill(); r(); }, 6000);
-      ffmpegRec.once("close", () => { clearTimeout(t); r(); });
+      const t = setTimeout(() => {
+        ffmpegRec.kill();
+        r();
+      }, 6000);
+      ffmpegRec.once("close", () => {
+        clearTimeout(t);
+        r();
+      });
     });
   }
 
   // 6. Trim & encode demo.mp4, demo.jpg, demo.gif
   const startSec = Math.max(0, ((run.firstCall ?? recStartMs) - recStartMs) / 1000 - 1);
-  const endSec = Math.min((recEndMs - recStartMs) / 1000, ((run.lastCall ?? recEndMs) - recStartMs) / 1000 + 5);
+  const endSec = Math.min(
+    (recEndMs - recStartMs) / 1000,
+    ((run.lastCall ?? recEndMs) - recStartMs) / 1000 + 5,
+  );
   const durSec = Math.max(3, endSec - startSec);
 
   const mp4 = join(out, "demo.mp4");
   const jpg = join(out, "demo.jpg");
   const gif = join(out, "demo.gif");
-  const ff = (...args) => execFileSync(process.env.FFMPEG ?? "ffmpeg", ["-v", "error", "-y", ...args], { windowsHide: true });
+  const ff = (...args) =>
+    execFileSync(process.env.FFMPEG ?? "ffmpeg", ["-v", "error", "-y", ...args], {
+      windowsHide: true,
+    });
 
   ff(
-    "-ss", startSec.toFixed(2), "-t", durSec.toFixed(2), "-i", recRaw,
-    "-vf", "fps=30,scale=1440:-2:flags=lanczos",
-    "-c:v", "libx264", "-preset", "slow", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+    "-ss",
+    startSec.toFixed(2),
+    "-t",
+    durSec.toFixed(2),
+    "-i",
+    recRaw,
+    "-vf",
+    "fps=30,scale=1440:-2:flags=lanczos",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "slow",
+    "-crf",
+    "23",
+    "-pix_fmt",
+    "yuv420p",
+    "-movflags",
+    "+faststart",
     mp4,
   );
   ff("-sseof", "-2", "-i", mp4, "-frames:v", "1", "-q:v", "3", jpg);
@@ -509,17 +620,24 @@ try {
 
   // Print concurrent notes & cursor/focus telemetry
   if (existsSync(notesTelJson)) {
-    console.log(`[demo-windows:${scene}] Concurrent notes telemetry:`, readFileSync(notesTelJson, "utf8"));
+    console.log(
+      `[demo-windows:${scene}] Concurrent notes telemetry:`,
+      readFileSync(notesTelJson, "utf8"),
+    );
   }
   if (scene === "sheet") {
     console.log(`[demo-windows:sheet] Output ODS exists: ${existsSync(destOds)} (${destOds})`);
   } else {
-    console.log(`[demo-windows:painting] Output PNG exists: ${existsSync(destNight)} (${destNight})`);
+    console.log(
+      `[demo-windows:painting] Output PNG exists: ${existsSync(destNight)} (${destNight})`,
+    );
   }
   console.log(`[demo-windows:${scene}] DONE -> ${out}`);
 } finally {
   if (consentSock) consentSock.destroy();
   for (const c of children) {
-    try { c.kill(); } catch {}
+    try {
+      c.kill();
+    } catch {}
   }
 }

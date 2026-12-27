@@ -205,7 +205,13 @@ export class LinuxHelperClient {
   }
 
   async coverAt(
-    window: { pid: number; windowId: number; at: WindowPoint; ignorePid?: number; anyAbove?: boolean },
+    window: {
+      pid: number;
+      windowId: number;
+      at: WindowPoint;
+      ignorePid?: number;
+      anyAbove?: boolean;
+    },
     signal?: AbortSignal,
   ): Promise<boolean> {
     return this.request(

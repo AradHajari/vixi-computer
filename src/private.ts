@@ -112,7 +112,9 @@ const idsOf = ({ appId, name = "" }: AppIdentity): string[] => {
     if (!raw) continue;
     const base = raw.replace(/^.*[\\/]/, "");
     for (const candidate of [raw, base]) {
-      const normalized = plainName(candidate).toLowerCase().replace(/\.exe$/, "");
+      const normalized = plainName(candidate)
+        .toLowerCase()
+        .replace(/\.exe$/, "");
       if (normalized && !out.includes(normalized)) out.push(normalized);
     }
   }
@@ -288,7 +290,8 @@ export function privateInside(
       continue;
     }
     const isFront = TAB.test(role) && (raw.selected === true || value === "1");
-    const isText = /^(?:textarea|edit|document)$/.test(role) && label !== value && label.length < 200;
+    const isText =
+      /^(?:textarea|edit|document)$/.test(role) && label !== value && label.length < 200;
     if (!isFront && !isText && !(PATH_BAR.test(role) && kind === "other")) continue;
     // VS Code: ".env, Editor Group 1", ".env, preview"
     const names = isText || isFront ? [label, label.split(", ")[0]!] : [value || label];

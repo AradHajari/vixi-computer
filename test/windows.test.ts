@@ -27,7 +27,10 @@ describe("Windows compatibility & safety parity", () => {
   });
 
   it("catches private files in Windows browser UIA Edit address bars", () => {
-    const chrome = { appId: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", name: "chrome.exe" };
+    const chrome = {
+      appId: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      name: "chrome.exe",
+    };
     expect(
       privateIn(chrome, {
         window_title: "New Tab - Google Chrome",
@@ -49,7 +52,12 @@ describe("Windows compatibility & safety parity", () => {
       {
         window_title: "Night.png - Krita",
         elements: [
-          { element_index: 0, role: "TitleBar", label: "Night.png - Krita", value: "Night.png - Krita" },
+          {
+            element_index: 0,
+            role: "TitleBar",
+            label: "Night.png - Krita",
+            value: "Night.png - Krita",
+          },
           { element_index: 1, parent_index: 0, role: "MenuItem", label: "System" },
           { element_index: 2, parent_index: 0, role: "Button", label: "Minimize" },
           { element_index: 3, parent_index: 0, role: "Button", label: "Maximize" },
@@ -91,7 +99,9 @@ describe("Windows compatibility & safety parity", () => {
     const { call, of } = world({
       engine: { platform: "win32", isLocked: async () => true },
     });
-    expect(await call("computer_act", { app: "Notes", steps: [{ tool: "click", name: "Save" }] })).toMatchObject({
+    expect(
+      await call("computer_act", { app: "Notes", steps: [{ tool: "click", name: "Save" }] }),
+    ).toMatchObject({
       status: "error",
       code: "desktop_locked",
     });
@@ -122,7 +132,13 @@ describe("Windows compatibility & safety parity", () => {
         list_windows: () =>
           answer({
             windows: [
-              { window_id: 77, pid: 999, app_name: "soffice.bin", title: "Untitled 1", is_on_screen: true },
+              {
+                window_id: 77,
+                pid: 999,
+                app_name: "soffice.bin",
+                title: "Untitled 1",
+                is_on_screen: true,
+              },
             ],
           }),
         get_window_state: () =>

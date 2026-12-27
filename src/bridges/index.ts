@@ -45,9 +45,7 @@ function resolveApprovedCalcSavePath(raw: string): string {
     ? NodePath.resolve(trimmed)
     : NodePath.resolve(allowedRoot, trimmed);
   const parentDir = NodePath.dirname(candidate);
-  const resolvedParent = NodeFS.existsSync(parentDir)
-    ? NodeFS.realpathSync(parentDir)
-    : parentDir;
+  const resolvedParent = NodeFS.existsSync(parentDir) ? NodeFS.realpathSync(parentDir) : parentDir;
   const resolvedDest = NodePath.join(resolvedParent, NodePath.basename(candidate));
   const rel = NodePath.relative(allowedRoot, resolvedDest);
   if (rel.startsWith("..") || NodePath.isAbsolute(rel)) {
@@ -106,7 +104,10 @@ export async function tryBridgeStep(
       if (ref === "vixi_krita_size" && (tool === "set_value" || tool === "type")) {
         const n = Number(String(args.value ?? args.text ?? "").replace(/[^\d.]/g, ""));
         if (!Number.isFinite(n) || n <= 0) {
-          return { handled: true, failure: { code: "invalid", message: "brush size must be a positive number" } };
+          return {
+            handled: true,
+            failure: { code: "invalid", message: "brush size must be a positive number" },
+          };
         }
         await kritaSetBrush(window.pid, { size: n }, window.title, signal);
         return { handled: true };
@@ -115,7 +116,10 @@ export async function tryBridgeStep(
         const raw = Number(String(args.value ?? args.text ?? "").replace(/[^\d.]/g, ""));
         const opac = raw > 1 ? raw / 100 : raw;
         if (!Number.isFinite(opac) || opac <= 0) {
-          return { handled: true, failure: { code: "invalid", message: "opacity must be between 0.01 and 1" } };
+          return {
+            handled: true,
+            failure: { code: "invalid", message: "opacity must be between 0.01 and 1" },
+          };
         }
         await kritaSetBrush(window.pid, { opacity: opac }, window.title, signal);
         return { handled: true };
@@ -123,7 +127,9 @@ export async function tryBridgeStep(
       if (
         (ref === "vixi_krita_save" && tool === "click") ||
         (tool === "press" && /^(ctrl|cmd)\+s$/i.test(String(args.key ?? ""))) ||
-        (tool === "menu" && Array.isArray(args.path) && /^save$/i.test(String(args.path.at(-1) ?? "")))
+        (tool === "menu" &&
+          Array.isArray(args.path) &&
+          /^save$/i.test(String(args.path.at(-1) ?? "")))
       ) {
         await kritaSave(window.pid, window.title, signal);
         return { handled: true };
@@ -143,11 +149,7 @@ export async function tryBridgeStep(
           await calcOp(window.pid, { op: "select", range, windowTitle: window.title }, signal);
           return { handled: true };
         }
-        if (
-          tool === "click" &&
-          ref &&
-          /^[A-Z]{1,3}[1-9]\d*(?::[A-Z]{1,3}[1-9]\d*)?$/.test(ref)
-        ) {
+        if (tool === "click" && ref && /^[A-Z]{1,3}[1-9]\d*(?::[A-Z]{1,3}[1-9]\d*)?$/.test(ref)) {
           await calcOp(window.pid, { op: "select", range: ref, windowTitle: window.title }, signal);
           return { handled: true };
         }
@@ -161,11 +163,19 @@ export async function tryBridgeStep(
           return { handled: true };
         }
         if (ref === "vixi_calc_currency" && tool === "click") {
-          await calcOp(window.pid, { op: "format", kind: "currency", windowTitle: window.title }, signal);
+          await calcOp(
+            window.pid,
+            { op: "format", kind: "currency", windowTitle: window.title },
+            signal,
+          );
           return { handled: true };
         }
         if (ref === "vixi_calc_percent" && tool === "click") {
-          await calcOp(window.pid, { op: "format", kind: "percent", windowTitle: window.title }, signal);
+          await calcOp(
+            window.pid,
+            { op: "format", kind: "percent", windowTitle: window.title },
+            signal,
+          );
           return { handled: true };
         }
         if (ref === "vixi_calc_bold" && tool === "click") {
@@ -214,15 +224,27 @@ export async function tryBridgeStep(
         if (tool === "press") {
           const key = String(args.key ?? "").toLowerCase();
           if (/^(ctrl|cmd)\+shift\+4$/.test(key)) {
-            await calcOp(window.pid, { op: "format", kind: "currency", windowTitle: window.title }, signal);
+            await calcOp(
+              window.pid,
+              { op: "format", kind: "currency", windowTitle: window.title },
+              signal,
+            );
             return { handled: true };
           }
           if (/^(ctrl|cmd)\+shift\+5$/.test(key)) {
-            await calcOp(window.pid, { op: "format", kind: "percent", windowTitle: window.title }, signal);
+            await calcOp(
+              window.pid,
+              { op: "format", kind: "percent", windowTitle: window.title },
+              signal,
+            );
             return { handled: true };
           }
           if (/^(ctrl|cmd)\+b$/.test(key)) {
-            await calcOp(window.pid, { op: "format", bold: true, windowTitle: window.title }, signal);
+            await calcOp(
+              window.pid,
+              { op: "format", bold: true, windowTitle: window.title },
+              signal,
+            );
             return { handled: true };
           }
           if (/^(ctrl|cmd)\+s$/.test(key)) {

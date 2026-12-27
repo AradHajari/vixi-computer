@@ -322,10 +322,14 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
     if (rawRole === "titlebar") {
       return index === undefined ? [] : (inside.get(index) ?? []).flatMap((c) => build(c, true));
     }
-    const children = index === undefined ? [] : (inside.get(index) ?? []).flatMap((c) => build(c, inTitleBar));
+    const children =
+      index === undefined ? [] : (inside.get(index) ?? []).flatMap((c) => build(c, inTitleBar));
     const node = nodeOf(raw, origin, children);
     if (inTitleBar) {
-      if ((node.role === "button" || node.role === "menuitem") && WIN_CHROME_DROP.test(node.label)) {
+      if (
+        (node.role === "button" || node.role === "menuitem") &&
+        WIN_CHROME_DROP.test(node.label)
+      ) {
         return [];
       }
       if (node.role === "button" && /^close$/i.test(node.label)) {
