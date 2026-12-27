@@ -21,6 +21,7 @@ it("multiplexes large pictures, other windows and focus replies on the Windows h
     title: "Notes",
     hash: "after",
     sharp: false,
+    width: 866,
     corner: 0.008,
     mime: "image/jpeg",
     data: "A".repeat(900_000),
@@ -49,6 +50,31 @@ it("multiplexes large pictures, other windows and focus replies on the Windows h
       { id: 1, op: "look", ...request },
       { id: 2, op: "focus", window: { pid: 42, windowId: 77 } },
       { id: 3, op: "look", pid: 42, windowId: 88, ms: 0 },
+    ]);
+  } finally {
+    helper.close();
+  }
+});
+
+it("cancels a pending Windows look when its viewer disconnects", async () => {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), { stdin, stdout, kill: () => true });
+  const helper = new WinHelperClient({ spawn: () => child });
+  const abort = new AbortController();
+  const sent: unknown[] = [];
+  stdin.on("data", (chunk: Buffer) => {
+    sent.push(JSON.parse(chunk.toString()));
+    if (sent.length === 1) queueMicrotask(() => abort.abort());
+  });
+  const request = { pid: 42, windowId: 77, ms: 5000 };
+  const look = helper.look(request, abort.signal);
+  stdout.write('{"event":"ready"}\n');
+  try {
+    await expect(look).rejects.toThrow("stopped");
+    expect(sent).toEqual([
+      { id: 1, op: "look", ...request },
+      { id: 2, op: "cancel", requestId: 1 },
     ]);
   } finally {
     helper.close();

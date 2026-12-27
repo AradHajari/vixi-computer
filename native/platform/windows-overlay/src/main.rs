@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vixi_protocol::{CursorAction, CursorMessage, OverlayEvent, OverlayState, OverlayStrings, RawOverlayCommand};
-use windows::core::w;
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
@@ -444,23 +444,26 @@ fn is_reduced_motion() -> bool {
     ok && anim == 0
 }
 
-fn create_layered_window(class: windows::core::PCWSTR, transparent: bool) -> HWND {
+fn create_layered_window(class: windows::core::PCWSTR, transparent: bool, owner: HWND) -> HWND {
     let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
     let ex = WS_EX_LAYERED
         | WS_EX_NOACTIVATE
         | WS_EX_TOOLWINDOW
         | if transparent { WS_EX_TRANSPARENT } else { Default::default() };
+    let title = if owner.0.is_null() { HSTRING::new() } else {
+        HSTRING::from(format!("vixi:{}", owner.0 as usize))
+    };
     unsafe {
         CreateWindowExW(
             ex,
             class,
-            w!(""),
+            &title,
             WS_POPUP,
             0,
             0,
             1,
             1,
-            HWND::default(),
+            owner,
             None,
             hinst,
             None,
@@ -599,17 +602,10 @@ impl AppState {
     fn ensure_session(&mut self, wid: u64, app: &str) -> &mut SessionOverlay {
         if !self.sessions.contains_key(&wid) {
             let target_hwnd = HWND(wid as usize as *mut _);
-            let glass_hwnd = create_layered_window(w!("VixiOverlayGlass"), true);
-            let bar_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive);
-            let banner_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive);
-            // A preview must never borrow a panel from another overlapping session.
-            for panel in [glass_hwnd, bar_hwnd, banner_hwnd] {
-                unsafe {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
-                        panel, w!("VixiTarget"), windows::Win32::Foundation::HANDLE(target_hwnd.0),
-                    );
-                }
-            }
+            // Owned popups inherit the target's DWM cloaking and minimize with it.
+            let glass_hwnd = create_layered_window(w!("VixiOverlayGlass"), true, target_hwnd);
+            let bar_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive, target_hwnd);
+            let banner_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive, target_hwnd);
             self.hwnd_to_window.insert(bar_hwnd.0 as usize, (wid, SurfaceKind::Bar));
             self.hwnd_to_window.insert(banner_hwnd.0 as usize, (wid, SurfaceKind::Banner));
             let bounds = query_bounds(target_hwnd);
@@ -1247,7 +1243,7 @@ fn main() {
         unsafe { RegisterClassW(&wc) };
     }
 
-    let host = create_layered_window(w!("VixiOverlayHost"), true);
+    let host = create_layered_window(w!("VixiOverlayHost"), true, HWND::default());
     let gfx = match Gfx::new() {
         Ok(g) => g,
         Err(_) => return,

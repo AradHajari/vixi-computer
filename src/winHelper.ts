@@ -178,6 +178,7 @@ export class WinHelperClient implements Pen, Holds, Dock {
     const { signal, timeoutMs = ANSWER_MS, onProgress } = options;
     if (signal?.aborted) throw new PenError("stopped", "stopped");
     const child = await this.ensureStarted();
+    if (signal?.aborted) throw new PenError("stopped", "stopped");
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const cleanup = () => {

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use vixi_protocol::LookArg;
-use windows::core::{w, Result};
+use windows::core::Result;
 use windows::Foundation::{PropertyType, PropertyValue};
 use windows::Graphics::Imaging::{
     BitmapAlphaMode, BitmapEncoder, BitmapPixelFormat, BitmapPropertySet, BitmapTypedValue,
@@ -27,21 +27,20 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetPropW, GetWindow, GetWindowLongPtrW, IsIconic, IsWindowVisible, IsZoomed, GWL_STYLE,
-    GW_HWNDPREV, GW_OWNER, WS_CAPTION, WS_POPUP,
+    GetWindow, IsIconic, IsWindowVisible, IsZoomed, GW_HWNDPREV, GW_OWNER,
 };
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
 use crate::win32::{
-    hwnd_from_u64, is_cloaked, is_desktop_locked, pid_matches_window, window_bounds, window_class,
-    window_pid, window_title, WinRect,
+    hwnd_from_u64, hwnd_to_u64, is_cloaked, is_desktop_locked, pid_matches_window, window_bounds,
+    window_class, window_pid, window_title, WinRect,
 };
 use capture::{Device, Layer};
 
 const FRAME: Duration = Duration::from_millis(33);
 const STILL: Duration = Duration::from_millis(600);
 const LINGER: Duration = Duration::from_secs(2);
-const MAX_SHARP: usize = 2_200_000;
+const MAX_SIZE: usize = 2_200_000;
 
 struct Question {
     request: LookArg,
@@ -116,7 +115,8 @@ impl Cameras {
             }
             let started = now;
             let gone = !pid_matches_window(hwnd, pid);
-            let ready = if gone || !initialized || !visible(hwnd) || is_desktop_locked() {
+            let locked = !gone && is_desktop_locked();
+            let ready = if gone || locked || !initialized || !visible(hwnd) {
                 camera = Camera::default();
                 false
             } else {
@@ -125,6 +125,7 @@ impl Cameras {
                     false
                 })
             };
+            let locked = locked || (ready && is_desktop_locked());
             let now = Instant::now();
             let mut sent = false;
             pending.retain(|q| {
@@ -132,6 +133,8 @@ impl Cameras {
                     json!({})
                 } else if gone {
                     json!({"gone": true})
+                } else if locked {
+                    json!({"locked": true})
                 } else if ready {
                     let Some(shot) = camera.answer(q, now) else {
                         return true;
@@ -139,8 +142,10 @@ impl Cameras {
                     sent |= shot.get("data").is_some();
                     if !pid_matches_window(hwnd, pid) {
                         json!({"gone": true})
-                    } else if !visible(hwnd)
-                        || is_desktop_locked()
+                    } else if is_desktop_locked() {
+                        json!({"locked": true})
+                    } else if q.cancel.load(Ordering::Relaxed)
+                        || !visible(hwnd)
                         || window_title(hwnd) != camera.title
                     {
                         json!({})
@@ -196,7 +201,7 @@ fn belongs(hwnd: HWND, target: HWND, pid: u32, overlay: Option<u32>) -> bool {
         return false;
     };
     if Some(owner) == overlay {
-        return unsafe { GetPropW(hwnd, w!("VixiTarget")).0 == target.0 };
+        return window_title(hwnd) == format!("vixi:{}", hwnd_to_u64(target));
     }
     if owner != pid {
         return false;
@@ -211,11 +216,10 @@ fn belongs(hwnd: HWND, target: HWND, pid: u32, overlay: Option<u32>) -> bool {
         }
         parent = next;
     }
-    // Standard menus and some framework popups have no owner. Never include
-    // another document window just because it has the same process.
-    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-    parent == hwnd
-        && (window_class(hwnd) == "#32768" || style & WS_POPUP.0 != 0 && style & WS_CAPTION.0 == 0)
+    // The system menu class and WinForms ToolStripDropDown have no owner.
+    // A borderless popup style alone can also be another document.
+    let class = window_class(hwnd);
+    class == "#32768" || class.starts_with("WindowsForms10.Window.20808.")
 }
 
 fn stack(hwnd: HWND, pid: u32, overlay: Option<u32>) -> Option<Vec<Part>> {
@@ -318,26 +322,36 @@ impl Camera {
             return None;
         }
         let base = self.parts[0];
+        let dpi = unsafe { GetDpiForWindow(base.hwnd) }.max(1);
         let mut shot = json!({
             "title": self.title, "hash": self.hash, "corner": corner(base),
+            "width": base.bounds.width as f64 * 96. / dpi as f64,
             "sharp": same && (sharpen || q.request.sharp == Some(true))
         });
         if !same || sharpen {
-            let picture = |quality| encode(&self.pixels, base.bounds, quality).ok();
-            let (mime, bytes) = if sharpen {
-                match picture(None).filter(|b| b.len() <= MAX_SHARP) {
-                    Some(png) => ("image/png", Some(png)),
-                    None => (
-                        "image/jpeg",
-                        picture(Some(0.98)).filter(|b| b.len() <= MAX_SHARP),
-                    ),
-                }
+            let qualities: &[Option<f32>] = if !sharpen {
+                &[Some(0.90), Some(0.70), Some(0.40)]
+            } else if self.pixels.len() / 4 >= 9_000_000 {
+                &[Some(0.98)]
             } else {
-                ("image/jpeg", picture(Some(0.90)))
+                &[None, Some(0.98)]
             };
-            if let Some(bytes) = bytes {
-                shot["mime"] = mime.into();
-                shot["data"] = STANDARD.encode(bytes).into();
+            for &quality in qualities {
+                if q.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Ok(bytes) = encode(&self.pixels, base.bounds, quality) {
+                    if bytes.len() <= MAX_SIZE {
+                        shot["mime"] = if quality.is_some() {
+                            "image/jpeg"
+                        } else {
+                            "image/png"
+                        }
+                        .into();
+                        shot["data"] = STANDARD.encode(bytes).into();
+                        break;
+                    }
+                }
             }
         }
         Some(shot)
