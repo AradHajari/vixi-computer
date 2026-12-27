@@ -380,6 +380,20 @@ describe("a private file in one", () => {
     expect(views.isPrivate(id)).toBe(false);
   });
 
+  it("ends every look that is under way as soon as it is found", async () => {
+    const { call, look, list, set, open } = editor();
+    await call("computer_observe", { app: "Notes" });
+    const { id } = list()[0]!;
+    await look();
+    await vi.advanceTimersByTimeAsync(1100);
+    open("credentials.json");
+    set({ picture: "two" });
+    // Its check goes on in the background, and the helper gives no more pictures.
+    expect(await look(id)).toMatchObject({ state: "live" });
+    set({ during: () => new Promise(() => {}) });
+    expect(await look(id, "t1", "two")).toEqual({ state: "private" });
+  });
+
   it("is in no picture that comes after a newer one without it", async () => {
     const { call, look, list, set, views } = editor();
     await call("computer_observe", { app: "Notes" });
@@ -395,7 +409,7 @@ describe("a private file in one", () => {
     const live = await look();
     expect(live).toMatchObject({ state: "live", picture: { era: views.eraOf(id) } });
     arrive();
-    expect(await late).toEqual({ state: "busy" });
+    expect(await late).toEqual({ state: "private" });
   });
 
   it("is still open in a window that is too busy to say so", async () => {

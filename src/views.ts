@@ -59,6 +59,7 @@ interface About {
 const isSame = (a: About, b: About) => a.words === b.words && a.turns === b.turns;
 
 interface Known {
+  readonly id: string;
   readonly windowId: number;
   /** What it was called while Vixi had it. */
   title?: string;
@@ -98,6 +99,8 @@ export class Views {
   /** Window numbers are used again, by this daemon and the next. */
   private readonly run = randomUUID();
   private readonly known = new Map<string, Known>();
+  /** The looks under way, by what ends them, and the view of each. */
+  private readonly waiting = new Map<() => void, string>();
   private eras = 0;
 
   constructor(
@@ -136,15 +139,27 @@ export class Views {
   async look(threadId: string, id: string, wish: Wish, signal?: AbortSignal): Promise<Look> {
     // Whoever still has a picture hears it first: the next one may take long, or not come at all.
     if (wish.seen && this.isPrivate(id)) return { state: "private" };
-    const look = await this.see(threadId, id, wish, signal).catch((error: unknown): Look => {
-      if (this.isPrivate(id)) return { state: "busy" };
+    let stop = () => {};
+    const found = new Promise<Look>((resolve) => (stop = () => resolve({ state: "private" })));
+    this.waiting.set(stop, id);
+    try {
+      const look = await Promise.race([this.see(threadId, id, wish, signal), found]);
+      const known = this.known.get(id);
+      if (look.state === "private" && known) this.hide(known);
+      // Whoever found it, until there is a picture without it, it is still there.
+      return look.state === "busy" && this.isPrivate(id) ? { state: "private" } : look;
+    } catch (error) {
+      if (this.isPrivate(id)) return { state: "private" };
       throw error;
-    });
-    const known = this.known.get(id);
-    if (look.state === "private" && known) known.isPrivate = true;
-    if (look.state === "live" && known) known.isPrivate = false;
-    // Whoever found it, until there is a picture without it, it is still there.
-    return look.state === "busy" && known?.isPrivate ? { state: "private" } : look;
+    } finally {
+      this.waiting.delete(stop);
+    }
+  }
+
+  /** Something private has been found in it: nobody waits for a picture any longer, or keeps one. */
+  private hide(known: Known): void {
+    known.isPrivate = true;
+    for (const [stop, id] of this.waiting) if (id === known.id) stop();
   }
 
   private async see(
@@ -214,6 +229,7 @@ export class Views {
       }
       if (verdict !== "live") return { state: verdict };
       if (era !== this.eraOf(id)) return { state: "busy" };
+      known.isPrivate = false;
       this.name(id, window, title);
       const picture = data !== undefined &&
         mime && { mime, data, era, ...(width ? { width } : {}), ...(corner ? { corner } : {}) };
@@ -272,7 +288,7 @@ export class Views {
   private knownOf(id: string, { windowId }: AppWindow): Known {
     let known = this.known.get(id);
     if (!known) {
-      known = { windowId, since: 0, watchedAt: -Infinity, era: ++this.eras };
+      known = { id, windowId, since: 0, watchedAt: -Infinity, era: ++this.eras };
       this.known.set(id, known);
     }
     return known;
@@ -342,7 +358,10 @@ export class Views {
       known.checking = undefined;
       known.check = { ...about, at, took: performance.now() - at, isPrivate, isSure };
       // Nor may a picture be shown that was taken before this was found.
-      if (isPrivate) [known.isPrivate, known.era] = [true, ++this.eras];
+      if (isPrivate) {
+        known.era = ++this.eras;
+        this.hide(known);
+      }
       return isPrivate ? "private" : "live";
     };
     const verdict = this.reader.checkBeforeStep(window, { structured: true }).then(
