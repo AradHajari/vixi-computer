@@ -271,6 +271,19 @@ describe("a private file in one", () => {
     expect(eras()).toBeGreaterThan(1);
   });
 
+  it("leaves a window that looks the same with a picture of the present era", async () => {
+    const { call, look, list, views, press: event } = editor();
+    await call("computer_observe", { app: "Notes" });
+    const { id } = list()[0]!;
+    await look();
+    expect(await look(id, "t1", "one")).not.toHaveProperty("picture");
+    event(press("takeover"));
+    event(press("handback"));
+    const next = await look(id, "t1", "one");
+    expect(next).toMatchObject({ state: "live", picture: { era: views.eraOf(id) } });
+    expect(await look(id, "t1", "one")).not.toHaveProperty("picture");
+  });
+
   it("is looked for when the window is too busy to say what is open in it", async () => {
     const { call, look, set, open } = editor();
     await call("computer_observe", { app: "Notes" });

@@ -76,6 +76,8 @@ interface Known {
   isPrivate?: boolean;
   /** Another number each time a picture that was taken before may not be shown. */
   era: number;
+  /** When the last picture that could be shown was taken. */
+  shownIn?: string;
 }
 
 /** A title that begins with a sign that spins, or says how far something has come, is still the same one. */
@@ -162,7 +164,8 @@ export class Views {
           pid,
           windowId,
           ...(overlay.pid === undefined ? {} : { overlay: overlay.pid }),
-          ...seen,
+          // Of a new era a picture is needed, though the window may look as before.
+          ...(known.shownIn === era ? seen : {}),
           px,
           era,
           ms: known.checking ? Math.min(left, SOON_MS) : left,
@@ -194,6 +197,7 @@ export class Views {
       }
       if (verdict !== "live") return { state: verdict };
       if (era !== this.eraOf(id)) return { state: "busy" };
+      known.shownIn = era;
       this.name(id, window, title);
       const picture = data !== undefined &&
         mime && { mime, data, era, ...(width ? { width } : {}), ...(corner ? { corner } : {}) };
