@@ -92,6 +92,30 @@ enum SkyLight {
     return isOrderedIn(mainConnection(), window, &isIn) == 0 && isIn != 0
   }
 
+  private static let query = symbol(
+    "SLSWindowQueryWindows", as: (@convention(c) (Int32, CFArray, Int32) -> Unmanaged<CFTypeRef>?).self)
+  private static let found = symbol(
+    "SLSWindowQueryResultCopyWindows", as: (@convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?).self)
+  private static let advance = symbol("SLSWindowIteratorAdvance", as: (@convention(c) (CFTypeRef) -> Bool).self)
+  private static let tags = symbol("SLSWindowIteratorGetTags", as: (@convention(c) (CFTypeRef) -> UInt64).self)
+
+  /// What macOS says about a window, wherever it is. Nil only when there is none.
+  static func info(of window: CGWindowID) -> [String: Any]? {
+    var ids = [UnsafeRawPointer(bitPattern: UInt(window))]
+    return (CGWindowListCreateDescriptionFromArray(CFArrayCreate(nil, &ids, 1, nil)) as? [[String: Any]])?.first
+  }
+
+  /// Open, or only minimized or hidden with its app, where macOS goes on drawing it. Otherwise the app may just have kept it.
+  static func isKept(_ window: CGWindowID, pid: pid_t) -> Bool {
+    if isOpen(window) || NSRunningApplication(processIdentifier: pid)?.isHidden == true { return true }
+    guard let mainConnection, let query, let found, let advance, let tags,
+      let result = query(mainConnection(), [window] as CFArray, 1)?.takeRetainedValue(),
+      let windows = found(result)?.takeRetainedValue(), advance(windows)
+    else { return false }
+    let minimized: UInt64 = 0x1000_0000_0000_0000
+    return tags(windows) & minimized != 0
+  }
+
   /// The windows that belong to one: its sheets, popovers and toolbars.
   static func attached(to window: CGWindowID) -> Set<CGWindowID> {
     guard let mainConnection, let all = associated?(mainConnection(), window)?.takeRetainedValue() else { return [] }

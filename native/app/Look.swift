@@ -34,15 +34,15 @@ struct Look {
     let start = CACurrentMediaTime()
     let end = start + min(request.ms, 5000) / 1000
     while !isGone() {
-      guard
-        let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], request.windowId) as? [[String: Any]])?
-          .first, info[kCGWindowOwnerPID as String] as? pid_t == request.pid
+      guard let info = SkyLight.info(of: request.windowId),
+        info[kCGWindowOwnerPID as String] as? pid_t == request.pid
       else {
         lock.withLock { last[request.windowId] = nil }
         return ["gone": true]
       }
       let now = CACurrentMediaTime()
-      let shot = Shot(info, request)
+      // One that is out may be closed, or on its way to full screen. If it does not come back, the overlay tells the daemon.
+      let shot = SkyLight.isKept(request.windowId, pid: request.pid) ? Shot(info, request) : nil
       // Behind the lock screen there is nothing to see, and nobody to say that it may be shown. It may have come up just now.
       guard isLocked == false else { return ["locked": true] }
       guard let shot else {
