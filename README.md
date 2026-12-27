@@ -312,4 +312,4 @@ Approvals, window IDs and refs don't carry over. Open approval links on the requ
 
 ## License
 
-[MIT + NO CLAUDE (MITNC-1.0)](LICENSE). cua-driver uses MIT. See [NOTICE](NOTICE).
+[MIT](LICENSE). cua-driver uses MIT too. See [NOTICE](NOTICE).

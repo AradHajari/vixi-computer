@@ -2,7 +2,7 @@
   "name": "vixi-computer",
   "version": "2.1.0",
   "description": "Local MCP server that lets coding agents read, click, type and draw in macOS, Windows and Linux apps while you work in another window.",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "MIT",
   "type": "module",
   "homepage": "https://tavix.dev/computer",
   "repository": {
