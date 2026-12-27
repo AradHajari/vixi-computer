@@ -73,7 +73,6 @@ struct HitButton {
     rect: D2D_RECT_F,
     label: String,
     danger: bool,
-    primary: bool,
 }
 
 struct CursorAnim {
@@ -1052,7 +1051,7 @@ fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &Overla
                 right: cur_right,
                 bottom: 36.0,
             };
-            buttons.push(HitButton { action: act, rect, label: lbl, danger, primary: false });
+            buttons.push(HitButton { action: act, rect, label: lbl, danger });
             cur_right -= w + 6.0;
         }
         buttons.reverse();

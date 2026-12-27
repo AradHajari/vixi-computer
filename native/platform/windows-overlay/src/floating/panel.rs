@@ -116,6 +116,7 @@ struct Card {
     title: String,
     lost: bool,
     count: String,
+    is_tab: bool,
 }
 
 impl Card {
@@ -161,6 +162,7 @@ impl Card {
                 title: String::new(),
                 lost: false,
                 count: String::new(),
+                is_tab: false,
             })
         }
     }
@@ -240,8 +242,10 @@ impl Card {
                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
                     None,
                 );
-            } else {
+            } else if self.is_tab {
                 globe(g, cx + 8., bar + 18., muted)?;
+            } else {
+                monitor(g, cx + 8., bar + 18., muted)?;
             }
             let mut end = w - 30.;
             let close = x(end, 24.);
@@ -330,23 +334,46 @@ fn globe(g: &Gfx, x: f32, y: f32, color: D2D1_COLOR_F) -> Result<()> {
     Ok(())
 }
 
+/// The same screen as in the chat's card.
+fn monitor(g: &Gfx, x: f32, y: f32, color: D2D1_COLOR_F) -> Result<()> {
+    let brush = g.brush(color)?;
+    let line = |x1, y1, x2, y2| unsafe {
+        g.rt.DrawLine(
+            D2D_POINT_2F { x: x1, y: y1 },
+            D2D_POINT_2F { x: x2, y: y2 },
+            &brush,
+            1.2,
+            &g.stroke_round,
+        );
+    };
+    let screen = rounded(rect(x - 7., y - 6., 14., 9.5), 1.8);
+    unsafe { g.rt.DrawRoundedRectangle(&screen, &brush, 1.2, None) };
+    line(x, y + 3.5, x, y + 6.);
+    line(x - 3., y + 6., x + 3., y + 6.);
+    Ok(())
+}
+
 fn icon(wic: &IWICImagingFactory, gfx: &Gfx, hwnd: HWND) -> Option<ID2D1Bitmap> {
     unsafe {
-        let mut raw = GetClassLongPtrW(hwnd, GCLP_HICONSM);
-        if raw == 0 {
+        let ask = |size: u32| {
+            let mut raw = 0;
             let _ = SendMessageTimeoutW(
                 hwnd,
                 WM_GETICON,
-                WPARAM(ICON_SMALL2 as usize),
+                WPARAM(size as usize),
                 LPARAM(0),
                 SMTO_ABORTIFHUNG,
                 30,
                 Some(&mut raw),
             );
-        }
-        if raw == 0 {
-            return None;
-        }
+            Some(raw).filter(|raw| *raw != 0)
+        };
+        let class = |size| Some(GetClassLongPtrW(hwnd, size)).filter(|raw| *raw != 0);
+        // A window's own icon comes before the one of its class. Some have only a big one.
+        let raw = ask(ICON_SMALL2)
+            .or_else(|| class(GCLP_HICONSM))
+            .or_else(|| ask(ICON_BIG))
+            .or_else(|| class(GCLP_HICON))?;
         let source = wic.CreateBitmapFromHICON(HICON(raw as *mut _)).ok()?;
         gfx.rt.CreateBitmapFromWicBitmap(&source, None).ok()
     }
@@ -482,10 +509,16 @@ impl Panel {
         } else {
             String::new()
         };
-        if card.title != message.title || card.count != count || card.lost != message.is_lost {
+        let is_tab = message.kind == "tab";
+        if card.title != message.title
+            || card.count != count
+            || card.lost != message.is_lost
+            || card.is_tab != is_tab
+        {
             card.lost = message.is_lost;
             card.title.clone_from(&message.title);
             card.count = count;
+            card.is_tab = is_tab;
             card.top = message.count.saturating_sub(1).min(2) as f32 * PEEK;
             self.dirty = true;
         }

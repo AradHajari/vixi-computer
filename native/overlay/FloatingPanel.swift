@@ -102,7 +102,9 @@ final class FloatingPanel: NSObject {
       shownApp = message.pid
       icon.image =
         message.pid.flatMap { NSRunningApplication(processIdentifier: $0)?.icon }
-        ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        ?? NSImage(
+          systemSymbolName: message.kind == "tab" ? "globe" : "display",
+          accessibilityDescription: nil)
     }
     let number = message.count > 1 ? "\(message.place)/\(message.count)" : ""
     let isRenamed = title.stringValue != message.title || count.stringValue != number
