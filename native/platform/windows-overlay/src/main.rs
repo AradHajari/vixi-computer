@@ -761,13 +761,15 @@ impl AppState {
                 sess.dirty_glass = true;
             }
 
+            if sess.dirty_bar {
+                sess.dirty_bar = false;
+                let old = sess.bar_rect;
+                render_bar(&self.gfx, sess, b, &strings);
+                sess.dirty_glass |= old != sess.bar_rect;
+            }
             if sess.dirty_glass {
                 sess.dirty_glass = false;
                 render_glass(&self.gfx, sess, b, now, reduced);
-            }
-            if sess.dirty_bar {
-                sess.dirty_bar = false;
-                render_bar(&self.gfx, sess, b, &strings);
             }
             if sess.dirty_banner {
                 sess.dirty_banner = false;
@@ -817,6 +819,45 @@ impl AppState {
             emit_event(&self.stdout, &OverlayEvent::WindowClosed { window_id: wid });
         }
     }
+}
+
+// The label is on the glass, underneath the controls. Keep it clear of the
+// actual bar, including when a hover expands it over a stationary cursor.
+fn label_origin(
+    (cx, cy): (f32, f32),
+    (width, height): (f32, f32),
+    window: WinRect,
+    bar: WinRect,
+    resting: bool,
+) -> (f32, f32) {
+    let w = window.w as f32;
+    let h = window.h as f32;
+    let left = resting || (cx + 14.0 + width + 8.0 > w && cx - 10.0 - width >= 4.0);
+    let x = if left { cx - 10.0 - width } else { cx + 14.0 };
+    let x = x.clamp(4.0, (w - width - 4.0).max(4.0));
+    let bx = (bar.x - window.x) as f32;
+    let bottom = if x + width > bx && x < bx + bar.w as f32 {
+        (bar.y - window.y) as f32
+    } else {
+        h
+    };
+    let mut y = if resting { cy - 2.0 } else { cy + 20.0 };
+    if y + height + 8.0 > bottom && cy - 14.0 - height >= 4.0 {
+        y = cy - 14.0 - height;
+    }
+    (x, y.clamp(4.0, (bottom - height - 4.0).max(4.0)))
+}
+
+#[test]
+fn cursor_label_clears_the_bar_when_it_expands() {
+    let window = WinRect { x: -1393, y: 393, w: 866, h: 539 };
+    let bar = WinRect { x: -1136, y: 872, w: 352, h: 44 };
+    let compact = WinRect { x: -982, w: 44, ..bar };
+    let label = |bar| label_origin((159., 451.), (136., 22.), window, bar, false);
+    assert_eq!(label(compact), (173., 471.));
+    assert_eq!(label(bar), (173., 415.));
+    let (_, y) = label_origin((440., 510.), (136., 22.), window, bar, false);
+    assert!(y + 22. < (bar.y - window.y) as f32);
 }
 
 fn render_glass(gfx: &Gfx, sess: &SessionOverlay, b: WinRect, now: Instant, reduced_motion: bool) {
@@ -918,15 +959,7 @@ fn render_glass(gfx: &Gfx, sess: &SessionOverlay, b: WinRect, now: Instant, redu
             let (tw, _) = g.measure_text(&sess.cursor.label, &g.font_tag, max_text, false);
             let pill_w = (2.0 * side + chev_w + tw.min(max_text) + dots_w).max(24.0);
             let pill_h = 22.0f32;
-            let (left_side, py) = if sess.cursor.resting {
-                (true, cy - 2.0)
-            } else {
-                let left = cx + 14.0 + pill_w + 8.0 > w && cx - 10.0 - pill_w >= 4.0;
-                let above = cy + 20.0 + pill_h + 8.0 > h && cy - 14.0 - pill_h >= 4.0;
-                (left, if above { cy - 14.0 - pill_h } else { cy + 20.0 })
-            };
-            let px = (if left_side { cx - 10.0 - pill_w } else { cx + 14.0 }).clamp(4.0, (w - pill_w - 4.0).max(4.0));
-            let py = py.clamp(4.0, (h - pill_h - 4.0).max(4.0));
+            let (px, py) = label_origin((cx, cy), (pill_w, pill_h), b, sess.bar_rect, sess.cursor.resting);
 
             let rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F { left: px, top: py, right: px + pill_w, bottom: py + pill_h },
