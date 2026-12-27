@@ -111,7 +111,7 @@ export function install(
   if (options.chrome !== undefined)
     lines.push(
       "",
-      "Remove vixi-chrome from the same client: its tools are part of this server now.",
+      "Remove vixi-chrome from the same client: its tools are part of this server now. This needs Vixi for Chrome 1.5 or later.",
     );
   return lines.join("\n");
 }

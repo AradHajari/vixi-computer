@@ -82,8 +82,6 @@ interface Known {
   isPrivate?: boolean;
   /** Another number each time a picture that was taken before may not be shown. */
   era: number;
-  /** When the last picture that could be shown was taken. */
-  shownIn?: string;
 }
 
 /** A title that begins with a sign that spins, or says how far something has come, is still the same one. */
@@ -136,7 +134,12 @@ export class Views {
 
   /** What a view looks like once that is no longer as in `seen`. */
   async look(threadId: string, id: string, wish: Wish, signal?: AbortSignal): Promise<Look> {
-    const look = await this.see(threadId, id, wish, signal);
+    // Whoever still has a picture hears it first: the next one may take long, or not come at all.
+    if (wish.seen && this.isPrivate(id)) return { state: "private" };
+    const look = await this.see(threadId, id, wish, signal).catch((error: unknown): Look => {
+      if (this.isPrivate(id)) return { state: "busy" };
+      throw error;
+    });
     const known = this.known.get(id);
     if (look.state === "private" && known) known.isPrivate = true;
     if (look.state === "live" && known) known.isPrivate = false;
@@ -167,13 +170,14 @@ export class Views {
       known.watchedAt = performance.now();
       const left = Math.max(0, end - performance.now());
       const { pid, windowId } = window;
+      // Of a new era everybody needs a picture, though the window may look as before.
+      const had = seen?.hash.startsWith(`${era}.`) ? seen.hash.slice(era.length + 1) : undefined;
       const shot = await this.camera(
         {
           pid,
           windowId,
           ...(overlay.pid === undefined ? {} : { overlay: overlay.pid }),
-          // Of a new era a picture is needed, though the window may look as before.
-          ...(known.shownIn === era ? seen : {}),
+          ...(had === undefined ? {} : { ...seen, hash: had }),
           px,
           era,
           ms: known.checking ? Math.min(left, SOON_MS) : left,
@@ -200,7 +204,7 @@ export class Views {
       // the picture that comes right after a check may be shown.
       const isUnsaid = document === undefined && !!known.tells;
       const isKnown = !isUnsaid || (!!passed && passed === known.check);
-      const verdict = await this.judge(window, known, about, isKnown, hash !== seen?.hash);
+      const verdict = await this.judge(window, known, about, isKnown, hash !== had);
       if (verdict === "again") {
         known.era = ++this.eras;
         passed = known.check;
@@ -210,11 +214,10 @@ export class Views {
       }
       if (verdict !== "live") return { state: verdict };
       if (era !== this.eraOf(id)) return { state: "busy" };
-      known.shownIn = era;
       this.name(id, window, title);
       const picture = data !== undefined &&
         mime && { mime, data, era, ...(width ? { width } : {}), ...(corner ? { corner } : {}) };
-      return { state: "live", hash, sharp, ...(picture ? { picture } : {}) };
+      return { state: "live", hash: `${era}.${hash}`, sharp, ...(picture ? { picture } : {}) };
     }
     return { state: "busy" };
   }

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Floats, floatFor } from "../src/float.ts";
 import { noOverlay } from "../src/overlay.ts";
-import { PreviewSession } from "../src/preview/session.ts";
+import { type Look, PreviewSession } from "../src/preview/session.ts";
 import type { Camera } from "../src/views.ts";
 import { answer, settle, tempDir, world, type WorldOptions } from "./helpers.ts";
 
@@ -39,8 +39,17 @@ function desktop(options: WorldOptions = {}) {
     views,
     camera,
     list,
-    look: (id = list()[0]!.id, threadId = "t1", hash?: string) =>
-      views.look(threadId, id, { ms: 0, px: 800, ...(hash && { seen: { hash, sharp: false } }) }),
+    /** `hash`: of the picture that is known, from `era`. */
+    look: async (
+      id = list()[0]!.id,
+      threadId = "t1",
+      hash?: string,
+      era = views.eraOf(id),
+    ): Promise<Look> => {
+      const seen = hash === undefined ? undefined : { hash: `${era}.${hash}`, sharp: false };
+      const look = await views.look(threadId, id, { ms: 0, px: 800, seen });
+      return look.state === "live" ? { ...look, hash: look.hash.split(".").at(-1)! } : look;
+    },
     set: (next: {
       title?: string;
       document?: string | undefined;
@@ -287,10 +296,14 @@ describe("a private file in one", () => {
     const { id } = list()[0]!;
     await look();
     expect(await look(id, "t1", "one")).not.toHaveProperty("picture");
+    const before = views.eraOf(id);
     event(press("takeover"));
     event(press("handback"));
-    const next = await look(id, "t1", "one");
-    expect(next).toMatchObject({ state: "live", picture: { era: views.eraOf(id) } });
+    // Everybody who has the one from before.
+    for (const _ of ["a card", "the floating window"]) {
+      const next = await look(id, "t1", "one", before);
+      expect(next).toMatchObject({ state: "live", picture: { era: views.eraOf(id) } });
+    }
     expect(await look(id, "t1", "one")).not.toHaveProperty("picture");
   });
 
@@ -354,8 +367,13 @@ describe("a private file in one", () => {
     expect(views.isPrivate(id)).toBe(true);
     expect(views.eraOf(id)).not.toBe(before);
     set({ isBusy: true });
-    expect(await look(id, "t1", "two")).toEqual({ state: "private" });
-    set({ isBusy: false });
+    expect(await look(id)).toEqual({ state: "private" });
+    set({ isBusy: false, during: () => Promise.reject(new Error("no helper")) });
+    expect(await look(id)).toEqual({ state: "private" });
+    // Somebody who still has the picture is not kept waiting for another.
+    set({ during: () => new Promise(() => {}) });
+    expect(await look(id, "t1", "two", before)).toEqual({ state: "private" });
+    set({ during: async () => {} });
     open("plan.txt");
     await vi.advanceTimersByTimeAsync(1100);
     expect(await look(id)).toMatchObject({ state: "live" });

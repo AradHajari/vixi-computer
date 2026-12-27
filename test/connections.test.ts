@@ -141,7 +141,8 @@ describe("connections", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
+  // On Linux no pictures are taken of windows, and the daemon has no socket file on Windows.
+  it.runIf(process.platform === "darwin")(
     "shows Mac windows and browser tabs in one card",
     async () => {
       const { cli, env, home } = await bundle();
