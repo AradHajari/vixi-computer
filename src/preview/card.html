@@ -466,6 +466,8 @@
       /** The answer comes after five seconds at the latest, and a large picture takes a while on a phone. */
       const LATE_MS = 15_000;
       const SLOW_MS = 8000;
+      /** The first answer waits this long for a picture. Then there are at least the names. */
+      const FIRST_MS = 2000;
       /** No answer for this long: say so. And for this long: whatever it was, it is over. */
       const LOST_MS = 3000;
       const OVER_MS = 30_000;
@@ -680,7 +682,10 @@
       const leave = (left) => void (card && !isOver && ask({ left }).catch(() => {}));
 
       function lose() {
+        const { views = [] } = boot;
         if (now.state === "live") now = { ...now, state: "lost", version: "" };
+        else if (!now.state && views.length)
+          now = { ...now, state: "lost", views, view: views.at(-1).id };
         draw();
       }
 
@@ -697,7 +702,7 @@
             answeredAt = Date.now();
             continue;
           }
-          const slow = setTimeout(lose, SLOW_MS);
+          const slow = setTimeout(lose, isKnown ? SLOW_MS : FIRST_MS);
           try {
             let isAnswered = true;
             if (isGrid) isAnswered = await round();

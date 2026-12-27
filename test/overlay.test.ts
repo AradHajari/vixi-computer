@@ -79,7 +79,7 @@ describe("the overlay's client", () => {
     const { client, processes, events } = overlay();
     expect(await client.float("a")).toBe(false);
     expect(processes).toHaveLength(0);
-    const about = { from: 42, view: "t", kind: "tab", title: "Shop" } as const;
+    const about = { from: 42, card: 1, view: "t", kind: "tab", title: "Shop" } as const;
     const chat = { hasCard: true, isWatched: false, isLost: false };
     const asked = client.float("a", { ...about, ...chat, at: 1, place: 1, count: 1 });
     const { sent, says } = processes[0]!;
@@ -88,7 +88,7 @@ describe("the overlay's client", () => {
     says({ event: "float", id: 1, wants: true });
     expect(await asked).toBe(true);
     void client.float("a");
-    const button = { event: "float_button", chat: "a", view: "t", action: "close" };
+    const button = { event: "float_button", chat: "a", card: 1, view: "t", action: "close" };
     says(button);
     await vi.advanceTimersByTimeAsync(0);
     expect(sent.at(-1)).toEqual({ op: "float", chat: "a" });
@@ -106,6 +106,21 @@ describe("the overlay's client", () => {
     processes[0]!.child.emit("exit");
     expect(await dying).toEqual({ ms: 0, visible: false });
     expect(events).toEqual([{ event: "disconnected" }]);
+  });
+
+  it("lets real clicks through again after a crash while they are being sent", async () => {
+    const { client, processes } = overlay();
+    client.set(1, "active", "Notes");
+    client.interactive(false);
+    processes[0]!.child.emit("exit");
+    await vi.advanceTimersByTimeAsync(1000);
+    client.set(1, "active", "Notes");
+    client.interactive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(processes[1]!.sent.filter(({ op }) => op === "interactive")).toEqual([
+      { op: "interactive", on: false },
+      { op: "interactive", on: true },
+    ]);
   });
 
   it("starts a new one after a crash, but not over and over", async () => {

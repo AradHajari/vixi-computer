@@ -96,7 +96,8 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
   away.
 - A window that changes is checked again in the background after a second, or after four times what
   the last check took. A picture whose check is over three such pauses old waits for a new one. One
-  with a new title or document, or after Stop, Take over, a block or the lock screen, always does.
+  with a new title or document, or after something private, Stop, Take over, a block or the lock
+  screen, always does. Only signs of progress, as in `⠋ Build 12%`, make no new title.
   `private` lasts for one pause at least.
 - What is left: an app that opens a private file without a new title or document, such as in a tab of an
   editor. It is in the preview until the next check, a second later as a rule. Pictures go to the
@@ -118,8 +119,8 @@ and, of a tab on top in its window, `bounds`: left, top, width and height on the
 - A click on the picture brings the real thing forward. Of a tab, `opened` tells the server once to do that.
 - `isClosed` says that the user wants no window for this card. The server rests until the next call.
 - After `isOver`, a disconnect or 2 s of silence the window goes. The daemon passes on no picture of a
-  window that the session has no longer.
-- × hides it until the session's next card. `vixi-computer float off` leaves the file
+  window that the session has no longer, or in which something private has been found since.
+- × hides it until the session's next `card`, the one after that of the view shown. `vixi-computer float off` leaves the file
   `no-floating-window` in Vixi's folder, and no window appears until `float on`.
 
 ### Streams
@@ -196,7 +197,7 @@ coordinates use points from the window's top left.
 cursor in the corner. `to` and `ms` set drag destination and duration, `up` sets scroll direction,
 and `live` tracks the pen without gliding.
 
-`float` has `from`, `hasCard`, `isWatched`, `isLost`, `view`, `kind`, `title`, `at`, `place`, `count` and,
+`float` has `from`, `card`, `hasCard`, `isWatched`, `isLost`, `view`, `kind`, `title`, `at`, `place`, `count` and,
 when known, `bounds` (a tab), `pid`, `windowId` and `picture`. The overlay shows one chat's view once, for
 1.5 s,
 
@@ -218,13 +219,13 @@ The panels on a window are named `vixi:<windowId>`, so that a picture of the win
 They go with it to another Space on macOS. On Windows they are owned popups and are shown only
 with their owner on the current virtual desktop.
 
-| Event                                           | Meaning                                                         |
-| ----------------------------------------------- | --------------------------------------------------------------- |
-| `{ event: "cursor", id, ms, visible }`          | Arrival delay and window visibility                             |
-| `{ event: "button", windowId, action }`         | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue` |
-| `{ event: "window_closed", windowId }`          | Window gone                                                     |
-| `{ event: "float", id, wants }`                 | The floating window is this chat's and needs pictures           |
-| `{ event: "float_button", chat, view, action }` | `open`, `close` or `off`, for the view shown                    |
+| Event                                                 | Meaning                                                         |
+| ----------------------------------------------------- | --------------------------------------------------------------- |
+| `{ event: "cursor", id, ms, visible }`                | Arrival delay and window visibility                             |
+| `{ event: "button", windowId, action }`               | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue` |
+| `{ event: "window_closed", windowId }`                | Window gone                                                     |
+| `{ event: "float", id, wants }`                       | The floating window is this chat's and needs pictures           |
+| `{ event: "float_button", chat, card, view, action }` | `open`, `close` or `off`, for the view shown                    |
 
 ## Native app
 

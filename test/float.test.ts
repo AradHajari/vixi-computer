@@ -49,20 +49,30 @@ function daemon() {
   };
   const windows = new Map([["w", { pid: 7, windowId: 11 } as AppWindow]]);
   const shown: string[] = [];
+  const isPrivate = vi.fn(() => false);
   const floats = new Floats(overlay, {
     shown: (_, id) => windows.get(id),
     show: (_, id) => windows.has(id) && shown.push(id) > 0,
+    isPrivate,
   });
-  const press = (action: "open" | "close" | "off", view = "w") =>
-    emit({ event: "float_button", chat: "a", view, action });
-  return { floats, heard, press, windows, shown };
+  const press = (action: "open" | "close" | "off", view = "w", card = 1) =>
+    emit({ event: "float_button", chat: "a", card, view, action });
+  return { floats, heard, press, windows, shown, isPrivate };
 }
 const picture = { mime: "image/jpeg", data: "one" } as const;
 
 it("tells the overlay which window it is about, and once that there is nothing any more", async () => {
   const { floats, heard } = daemon();
   expect(await floats.say(state)).toEqual({ wants: true });
-  const message = { from: 42, isWatched: false, view: "w", title: "Notes", pid: 7, windowId: 11 };
+  const message = {
+    from: 42,
+    card: 1,
+    isWatched: false,
+    view: "w",
+    title: "Notes",
+    pid: 7,
+    windowId: 11,
+  };
   expect(heard).toMatchObject([["a", { ...message, hasCard: true }]]);
   const { view: _, ...nothing } = state;
   expect(await floats.say(nothing)).toEqual({ wants: false });
@@ -82,13 +92,26 @@ it("passes on no picture of a window that is no longer the agent's, and takes th
   expect(heard.at(-1)).toMatchObject(["a", { view: "t", kind: "tab", bounds, picture }]);
 });
 
+it("passes on no picture of a window in which something private has been found since", async () => {
+  const { floats, heard, isPrivate } = daemon();
+  await floats.say({ ...state, picture });
+  isPrivate.mockReturnValue(true);
+  expect(await floats.say({ ...state, picture })).toEqual({ wants: false });
+  expect(heard.at(-1)).toEqual(["a", undefined]);
+  // Whether there is still something is for the next picture to find out.
+  expect(await floats.say(state)).toEqual({ wants: true });
+});
+
 it("stays closed for the rest of the reply, and off until it is turned on again", async () => {
   const { floats, press } = daemon();
   await floats.say(state);
   press("close");
   expect(await floats.say(state)).toEqual({ wants: false, isClosed: true });
   expect(await floats.say({ ...state, card: 2 })).toEqual({ wants: true });
-  press("off");
+  // The user has closed the window of the last reply just as the next one began.
+  press("close");
+  expect(await floats.say({ ...state, card: 2 })).toEqual({ wants: true });
+  press("off", "w", 2);
   expect(isFloatOff()).toBe(true);
   expect(await floats.say({ ...state, card: 3 })).toEqual({ wants: false, isClosed: true });
 });

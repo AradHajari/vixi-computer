@@ -12,6 +12,8 @@ struct FloatMessage: Decodable {
   }
   /// The app with the chat has started this process, or one that did.
   let from: pid_t
+  /// The reply it belongs to.
+  let card: Int
   /// The chat can have a card, and somebody has it before them.
   let hasCard: Bool
   let isWatched: Bool
@@ -89,13 +91,13 @@ final class Floating {
   private var chats: [String: Chat] = [:]
   /// Whose turn it is, and what there is a picture of: for a moment that may still be the one before.
   private var current: String?
-  private var shown: (chat: String, view: String, at: Double)?
+  private var shown: (chat: String, card: Int, view: String, at: Double)?
   private var timer: Timer?
 
   init() {
     panel.onAction = { [weak self] action in
-      guard let self, let (chat, view, _) = self.shown else { return }
-      Event.floatButton(chat: chat, view: view, action: action).send()
+      guard let self, let (chat, card, view, _) = self.shown else { return }
+      Event.floatButton(chat: chat, card: card, view: view, action: action).send()
       if action != "open" { self.hear(chat, nil, nil) }
     }
   }
@@ -115,10 +117,11 @@ final class Floating {
         eligibleSince: last?.eligibleSince)
     }
     let isSame = message.flatMap { new in last.map { new.isAbout($0.message) } } ?? false
-    if !isSame { check() }
+    // A picture never comes up on a screen that has just been locked or shared.
+    if !isSame || picture != nil && Desk.isPrivate { check() }
     guard let message, current == id else { return false }
     if picture != nil || shown?.chat == id && shown?.view == message.view {
-      shown = (id, message.view, CACurrentMediaTime())
+      shown = (id, message.card, message.view, CACurrentMediaTime())
       panel.show(picture, message)
     }
     return true
@@ -158,7 +161,7 @@ final class Floating {
 
   private func isNeeded(_ chat: Chat, _ desk: Desk) -> Bool {
     let message = chat.message
-    if desk.isPrivate || desk.isPresenting { return false }
+    if Desk.isPrivate || desk.isPresenting { return false }
     if message.hasCard {
       if let host = chat.host {
         if host == desk.front || message.isWatched && desk.isSeen({ $0.pid == host }) { return false }
@@ -198,12 +201,12 @@ final class Floating {
       as? [[String: Any]]) ?? []).compactMap(WindowInfo.init).filter { $0.layer == 0 && $0.onScreen }
 
     /// Nobody is there to look at it, or more people than the user are.
-    let isPrivate: Bool = {
+    static var isPrivate: Bool {
       let session = CGSessionCopyCurrentDictionary() as? [String: Any]
       let isThere = session?[kCGSessionOnConsoleKey as String] as? Bool == true
       let isLocked = session?["CGSSessionScreenIsLocked"] as? Bool == true
       return !isThere || isLocked || !Floating.mayBeShared && isWatched?() == true
-    }()
+    }
     /// Whether the screen is shared or recorded. There is no public way to ask.
     private static let isWatched = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSIsScreenWatcherPresent").map {
       unsafeBitCast($0, to: (@convention(c) () -> Bool).self)

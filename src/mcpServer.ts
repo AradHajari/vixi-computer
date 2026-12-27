@@ -630,7 +630,7 @@ export async function runMcpServer(options: {
           arguments?: Record<string, unknown>;
           _meta?: unknown;
         };
-        const shown = await preview.callTool(String(params?.name), params?.arguments);
+        const shown = await preview.callTool(String(params?.name), params?.arguments, signal);
         if (shown) return shown;
         if (chrome && params?.name?.startsWith("chrome_")) {
           const run = () => askChrome<object>(message, signal).then((result) => result ?? {});

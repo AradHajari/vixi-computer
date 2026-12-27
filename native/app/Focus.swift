@@ -299,14 +299,14 @@ struct Focus {
     return entry
   }
 
-  /// What a window says is open in it. Asked for with every picture: an app that is busy is not waited for long, and a window
-  /// that no check has found yet is not searched for.
+  /// What a window says is open in it, empty if nothing, and nil if it can't be asked: with every picture, an app that is busy
+  /// is not waited for long, and a window that no check has found yet is not searched for.
   static func document(pid: pid_t, window: CGWindowID) -> String? {
     let key = cacheKey(pid: pid, window: window)
     guard let found = axCacheLock.withLock({ axCache[key]?.win }) else { return nil }
     AXUIElementSetMessagingTimeout(found, 0.05)
     guard found.windowNumber == window else { return nil }
-    return found.checkedString(kAXDocumentAttribute) ?? nil
+    return found.checkedString(kAXDocumentAttribute).map { $0 ?? "" }
   }
 
   /// A live check of a window's title, document, whether it exposes no non-chrome AX controls,

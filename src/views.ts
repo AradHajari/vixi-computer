@@ -27,7 +27,7 @@ export interface Shot extends Partial<Seen>, Partial<Picture> {
   /** Behind the lock screen there is nothing to see, and nobody to say that it may be shown. */
   readonly locked?: true;
   readonly title?: string;
-  /** What the window says is open in it. */
+  /** What the window says is open in it, empty if nothing. Missing when it could not be asked. */
   readonly document?: string;
 }
 
@@ -59,6 +59,8 @@ interface Known {
   readonly windowId: number;
   /** What it was called while Vixi had it. */
   title?: string;
+  /** What was open in it when it last said so. */
+  document?: string;
   /** What it looked like last, and since when. */
   hash?: string;
   since: number;
@@ -69,8 +71,8 @@ interface Known {
   checking?: Promise<Verdict> | undefined;
 }
 
-/** A title that counts or spins is still the same one. */
-const wordsOf = (title: string) => title.replace(/[^\p{L}]+/gu, " ").trim();
+/** A title that spins or says how far something has come is still the same one. */
+const wordsOf = (title: string) => title.replace(/\p{So}|\d+\s?%/gu, "").trim();
 
 export class Views {
   private readonly desk: Desk;
@@ -148,14 +150,17 @@ export class Views {
       );
       // Meanwhile the user may have taken the window or blocked its app.
       if (shot.gone || !this.find(threadId, id)) return { state: "gone" };
-      if (shot.locked) known.check = undefined;
+      if (shot.locked) forget(known);
       const after = shot.locked ? "private" : this.standing(id, window);
       if (after !== "live") return { state: after };
-      const { hash, sharp = false, title = "", document = "", mime, data, width, corner } = shot;
+      const { hash, sharp = false, title = "", mime, data, width, corner } = shot;
       // If they have had it, the picture is of no use, whoever has it now.
       if (hash === undefined || turns !== this.turns) return { state: "busy" };
-      if (privateIn(window, { window_title: title, document }) !== undefined)
+      const document = (known.document = shot.document ?? known.document ?? "");
+      if (privateIn(window, { window_title: title, document }) !== undefined) {
+        forget(known);
         return { state: "private" };
+      }
       if (hash !== known.hash) [known.hash, known.since] = [hash, performance.now()];
       const about = { words: `${wordsOf(title)}\n${document}`, turns };
       const verdict = await this.judge(window, known, about, hash !== seen?.hash);
@@ -206,6 +211,11 @@ export class Views {
     return window && this.standing(id, window) === "live" ? window : undefined;
   }
 
+  /** Whether the last check has found something private in it. */
+  isPrivate(id: string): boolean {
+    return this.known.get(id)?.check?.isPrivate === true;
+  }
+
   private knownOf(id: string, { windowId }: AppWindow): Known {
     const known = this.known.get(id) ?? { windowId, since: 0, watchedAt: -Infinity };
     this.known.set(id, known);
@@ -215,7 +225,7 @@ export class Views {
   /** Whether it may be shown at all. Once it may not, what a check has found before counts no more. */
   private standing(id: string, window: AppWindow): View["state"] {
     const state = this.stateOf(window);
-    if (state !== "live") this.knownOf(id, window).check = undefined;
+    if (state !== "live") forget(this.knownOf(id, window));
     return state;
   }
 
@@ -262,19 +272,29 @@ export class Views {
 
   /** Whether there is a private file in the window, also where its title does not say so. */
   private check(window: AppWindow, known: Known, about: About): Promise<Verdict> {
+    if (known.checking) return known.checking;
     const at = performance.now();
     const settle = (isPrivate: boolean): Verdict => {
+      // Meanwhile something has happened that this check knows nothing of.
+      if (known.checking !== checking) return "busy";
       known.check = { ...about, at, took: performance.now() - at, isPrivate };
       return isPrivate ? "private" : "live";
     };
-    known.checking ??= this.reader
+    const checking = this.reader
       .checkBeforeStep(window, { structured: true })
       .then(
         () => settle(false),
         (error: unknown) =>
           error instanceof Refused && error.outcome.status === "blocked" ? settle(true) : "busy",
       )
-      .finally(() => (known.checking = undefined));
-    return known.checking;
+      .finally(() => {
+        if (known.checking === checking) known.checking = undefined;
+      });
+    return (known.checking = checking);
   }
+}
+
+/** What has been found out about a window, or is about to be, counts no more. */
+function forget(known: Known): void {
+  known.check = known.checking = undefined;
 }

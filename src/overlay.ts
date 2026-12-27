@@ -50,6 +50,8 @@ export interface Arrival {
 export interface FloatMessage {
   /** The MCP server's process: the app with the chat has started it, or a process that did. */
   readonly from: number;
+  /** The reply it belongs to. */
+  readonly card: number;
   /** The chat can have a card, and somebody has it before them. */
   readonly hasCard: boolean;
   readonly isWatched: boolean;
@@ -72,6 +74,7 @@ export type OverlayEvent =
   | {
       readonly event: "float_button";
       readonly chat: string;
+      readonly card: number;
       readonly view: string;
       readonly action: "open" | "close" | "off";
     }
@@ -127,6 +130,7 @@ export class NativeOverlay implements Overlay {
   private startedAt = -Infinity;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private nextId = 1;
+  private isInteractive = true;
 
   /** Without a language the overlay speaks English. */
   constructor(language?: Language, spawn: () => ChildLike | undefined = spawnOverlay) {
@@ -160,6 +164,7 @@ export class NativeOverlay implements Overlay {
     this.child = this.start();
     const { words, rtl } = this.language ?? {};
     if (words) this.send({ op: "strings", strings: { ...words, rtl } });
+    if (!this.isInteractive) this.interactive(false);
   }
 
   private ask(message: Record<string, unknown>): Promise<Answer | undefined> {
@@ -188,6 +193,7 @@ export class NativeOverlay implements Overlay {
   }
 
   interactive(on: boolean): void {
+    this.isInteractive = on;
     this.send({ op: "interactive", on });
   }
 

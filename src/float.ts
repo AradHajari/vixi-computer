@@ -50,9 +50,8 @@ export function setFloat(on: boolean): void {
 /** The daemon's side: passes on what the sessions say, except for those the user has sent away. */
 export class Floats {
   private readonly overlay: Overlay;
-  private readonly views: Pick<Views, "shown" | "show">;
-  /** The card each session is at, and the one whose window the user has closed: it stays away until the next one. */
-  private readonly cards = new Map<string, number>();
+  private readonly views: Pick<Views, "shown" | "show" | "isPrivate">;
+  /** The card of each session whose window the user has closed: it stays away until the next one. */
   private readonly closed = new Map<string, number>();
   private readonly opened = new Map<string, string>();
   /** The sessions the overlay knows of. */
@@ -63,8 +62,8 @@ export class Floats {
     this.views = views;
     overlay.onEvent((event) => {
       if (event.event !== "float_button") return;
-      const { chat, view, action } = event;
-      if (action !== "open") this.closed.set(chat, this.cards.get(chat) ?? 0);
+      const { chat, card, view, action } = event;
+      if (action !== "open") this.closed.set(chat, card);
       // A tab is for the browser to show.
       else if (!views.show(chat, view)) this.opened.set(chat, view);
       if (action === "off") setFloat(false);
@@ -75,19 +74,20 @@ export class Floats {
     const { threadId, from, card, isOver, isWatched, isLost, hasCard, view, picture } = state;
     const opened = this.opened.get(threadId);
     this.opened.delete(threadId);
-    this.cards.set(threadId, card);
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
     const answer = { ...(opened ? { opened } : {}), ...(isClosed ? { isClosed } : {}) };
     const window = view?.kind === "window" ? this.views.shown(threadId, view.id) : undefined;
-    // Meanwhile the user may have taken the window.
-    const isShown = view && (view.kind === "tab" || window);
+    // Meanwhile the user may have taken the window, or opened something private in it.
+    const isRefused =
+      view?.kind === "window" && (!window || (picture && this.views.isPrivate(view.id)));
+    const isShown = view && !isRefused;
     if (isOver || isClosed || !isShown) {
       this.clear(threadId);
       return { wants: false, ...answer };
     }
     const { id, state: _, ...about } = view;
     const { pid, windowId } = window ?? {};
-    const who = { from, hasCard, isWatched };
+    const who = { from, card, hasCard, isWatched };
     const message = { ...who, ...about, view: id, isLost, pid, windowId, picture };
     this.told.add(threadId);
     return { wants: await this.overlay.float(threadId, message), ...answer };
@@ -95,7 +95,7 @@ export class Floats {
 
   end(threadId: string): void {
     this.clear(threadId);
-    for (const map of [this.cards, this.closed, this.opened]) map.delete(threadId);
+    for (const map of [this.closed, this.opened]) map.delete(threadId);
   }
 
   private clear(threadId: string): void {

@@ -16,6 +16,7 @@ it("multiplexes large pictures, other windows and focus replies on the Windows h
     hash: "before",
     sharp: false,
     ms: 250.5,
+    px: 700,
   };
   const shot = {
     title: "Notes",
@@ -40,7 +41,7 @@ it("multiplexes large pictures, other windows and focus replies on the Windows h
   });
   const picture = helper.look(request);
   const focus = helper.focus({ pid: 42, windowId: 77 });
-  const gone = helper.look({ pid: 42, windowId: 88, ms: 0 });
+  const gone = helper.look({ pid: 42, windowId: 88, ms: 0, px: 700 });
   stdout.write('{"event":"ready"}\n');
   try {
     expect(await focus).toEqual({ here: true });
@@ -49,7 +50,7 @@ it("multiplexes large pictures, other windows and focus replies on the Windows h
     expect(received).toEqual([
       { id: 1, op: "look", ...request },
       { id: 2, op: "focus", window: { pid: 42, windowId: 77 } },
-      { id: 3, op: "look", pid: 42, windowId: 88, ms: 0 },
+      { id: 3, op: "look", pid: 42, windowId: 88, ms: 0, px: 700 },
     ]);
   } finally {
     helper.close();
@@ -67,7 +68,7 @@ it("cancels a pending Windows look when its viewer disconnects", async () => {
     sent.push(JSON.parse(chunk.toString()));
     if (sent.length === 1) queueMicrotask(() => abort.abort());
   });
-  const request = { pid: 42, windowId: 77, ms: 5000 };
+  const request = { pid: 42, windowId: 77, ms: 5000, px: 700 };
   const look = helper.look(request, abort.signal);
   stdout.write('{"event":"ready"}\n');
   try {

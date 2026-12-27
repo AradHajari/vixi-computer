@@ -12,12 +12,13 @@ const press = (action: "takeover" | "handback" | "handoff_continue") =>
 
 function desktop(options: WorldOptions = {}) {
   let title = "Groceries";
-  let document = "";
+  let document: string | undefined = "";
   let picture = "one";
   let during = async () => {};
   let isLocked = false;
   const camera = vi.fn<Camera>(async ({ hash }) => {
-    const shot = { title, document, hash: picture, sharp: false };
+    const about = { title, ...(document === undefined ? {} : { document }) };
+    const shot = { ...about, hash: picture, sharp: false };
     await during();
     if (isLocked) return { locked: true };
     return hash === shot.hash ? shot : { ...shot, mime: "image/jpeg", data: picture };
@@ -33,14 +34,14 @@ function desktop(options: WorldOptions = {}) {
       views.look(threadId, id, { ms: 0, px: 800, ...(hash && { seen: { hash, sharp: false } }) }),
     set: (next: {
       title?: string;
-      document?: string;
+      document?: string | undefined;
       picture?: string;
       during?: () => Promise<void>;
       isLocked?: boolean;
     }) => {
       isLocked = next.isLocked ?? isLocked;
       title = next.title ?? title;
-      document = next.document ?? document;
+      if ("document" in next) ({ document } = next);
       picture = next.picture ?? picture;
       during = next.during ?? during;
     },
@@ -139,7 +140,7 @@ describe("a private file in one", () => {
     const { length } = of("get_window_state");
     set({ picture: "two" });
     expect(await look()).toMatchObject({ state: "live", hash: "two" });
-    // A title that only counts is the same one.
+    // A title that only says how far something has come is the same one.
     set({ title: "⠋ Groceries 12%" });
     expect(await look()).toMatchObject({ state: "live" });
     expect(of("get_window_state")).toHaveLength(length);
@@ -214,6 +215,76 @@ describe("a private file in one", () => {
     set({ document: "file:///site/.env" });
     open("plan.txt");
     await vi.advanceTimersByTimeAsync(5000);
+    expect(await look()).toEqual({ state: "private" });
+  });
+
+  it("is looked for in a file that differs from the last one by its number only", async () => {
+    const { call, look, set, open } = editor();
+    await call("computer_observe", { app: "Notes" });
+    set({ title: "Notes 1" });
+    expect(await look()).toMatchObject({ state: "live" });
+    open("credentials.json");
+    set({ title: "Notes 2", picture: "two" });
+    expect(await look()).toEqual({ state: "private" });
+  });
+
+  it("is still open in a window that is too busy to say so", async () => {
+    const { call, look, set } = editor();
+    await call("computer_observe", { app: "Notes" });
+    set({ document: "file:///site/.env" });
+    expect(await look()).toEqual({ state: "private" });
+    set({ document: undefined, picture: "two" });
+    expect(await look()).toEqual({ state: "private" });
+    set({ document: "" });
+    expect(await look()).toMatchObject({ state: "live" });
+  });
+
+  it("is looked for again once one has been there, whatever was found before", async () => {
+    const { call, look, set, open } = editor();
+    await call("computer_observe", { app: "Notes" });
+    expect(await look()).toMatchObject({ state: "live" });
+    set({ title: ".env" });
+    expect(await look()).toEqual({ state: "private" });
+    open("credentials.json");
+    set({ title: "Groceries", picture: "two" });
+    expect(await look()).toEqual({ state: "private" });
+  });
+
+  it("is looked for again when the user had the window while a check was under way", async () => {
+    let ready = () => {};
+    let waits = false;
+    let file = "plan.txt";
+    const {
+      call,
+      look,
+      set,
+      press: event,
+    } = desktop({
+      tools: {
+        get_window_state: async () => {
+          const elements = [{ role: "AXTab", label: file, selected: true }];
+          if (waits) await new Promise<void>((resolve) => (ready = resolve));
+          return answer({ elements, observations: [{ role: "AXStaticText", value: "text" }] });
+        },
+      },
+    });
+    await call("computer_observe", { app: "Notes" });
+    waits = true;
+    const first = look();
+    await settle();
+    event(press("takeover"));
+    expect(await look()).toEqual({ state: "held" });
+    file = "credentials.json";
+    event(press("handback"));
+    const old = ready;
+    const second = look();
+    await settle();
+    waits = false;
+    old();
+    ready();
+    expect(await first).toEqual({ state: "busy" });
+    expect(await second).toEqual({ state: "private" });
+    set({ picture: "two" });
     expect(await look()).toEqual({ state: "private" });
   });
 
