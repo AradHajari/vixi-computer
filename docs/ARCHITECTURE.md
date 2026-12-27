@@ -173,7 +173,7 @@ focused control's location when available.
 
 The overlay sits directly above its window, so covering the window hides both. Buttons leave
 keyboard focus alone. Minimized windows, fully covered windows and windows on other Spaces skip
-the wait unless someone watches [live](#9-live-view). Work continues after an overlay crash or
+the wait unless someone watches [live](#9-live-preview). Work continues after an overlay crash or
 1.5 seconds without a reply.
 
 ## 7. Drawing, keys and empty-tree apps
@@ -203,11 +203,22 @@ there's nothing to read.
 If an app replaces its process during startup, macOS can retain a dead connection. Vixi
 restarts the driver without losing refs.
 
-## 9. Live view
+## 9. Live preview
 
-A [viewer](../src/stream.ts) can follow one window and its cursor over the daemon socket.
-Capture runs only while watched. Blocked and protected apps never stream. Viewing ends on
-closure, process change, failed checks, private content, Stop, Take over or handoff.
+The chat shows the window an agent works in as it is, in clients with
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps). The
+[preview](../src/preview) is the same as in Vixi for Chrome, which
+[explains it](https://github.com/AradHajari/vixi-chrome/blob/main/docs/PREVIEW.md). With
+`mcp --chrome`, windows and tabs share one card.
+
+- [`Look.swift`](../native/app/Look.swift) takes the pictures inside the app that has Screen
+  Recording. It snapshots the window together with its sheets, its menus and Vixi's overlay, so the
+  border and the cursor in the picture are the real ones.
+- [`Views`](../src/views.ts) decides in the daemon which windows a session may see. Stop, Take over,
+  a handoff, a blocked or protected app and a private file each end the picture at once.
+- Nothing is captured while nobody looks.
+
+A separate [stream](../src/stream.ts) lets a viewer follow one window over the daemon socket.
 [Stream rules](PROTOCOL.md#streams) cover pacing, acknowledgements and resubscribing.
 
 ## 10. macOS permissions

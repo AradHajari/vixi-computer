@@ -7,9 +7,12 @@ import { UserActiveError, type Front } from "./leases.ts";
 import type { WindowPoint } from "./overlay.ts";
 import type { RawElement } from "./passwords.ts";
 import type { AppIdentity } from "./policy.ts";
+import type { CameraRequest, Shot } from "./views.ts";
 import { PenError, type Click, type Pen, type PenJob, type Presses } from "./pen.ts";
 
 const MAX_LINE = 64 * 1024;
+/** One with a picture in it. */
+const MAX_PICTURE = 8 * 1024 * 1024;
 /** Longer than any stroke, or the wait for another agent's: a pen this quiet is not going to answer. */
 const SILENCE_MS = 30_000;
 /** More than one key takes. */
@@ -276,6 +279,11 @@ export class AppClient implements Pen, Holds, Dock {
     );
   }
 
+  look(look: CameraRequest): Promise<Shot> {
+    const options = { silenceMs: look.ms + ANSWER_MS, maxLine: MAX_PICTURE };
+    return this.ask({ look }, options, (answer) => ({ value: answer as Shot }));
+  }
+
   reopen(pid: number): Promise<void> {
     return this.ask({ reopen: pid }, { silenceMs: ANSWER_MS }, isDone);
   }
@@ -386,7 +394,11 @@ export class AppClient implements Pen, Holds, Dock {
   /** Sends one request and hands on each line of the answer until one of them settles it. */
   private ask<T>(
     request: unknown,
-    { signal, silenceMs }: { signal?: AbortSignal; silenceMs: number },
+    {
+      signal,
+      silenceMs,
+      maxLine = MAX_LINE,
+    }: { signal?: AbortSignal; silenceMs: number; maxLine?: number },
     read: (answer: Answer) => { value: T } | void,
   ): Promise<T> {
     if (signal?.aborted) return Promise.reject(new PenError("stopped", "stopped"));
@@ -410,7 +422,7 @@ export class AppClient implements Pen, Holds, Dock {
         const lines = (buffer + chunk).split("\n");
         buffer = lines.pop() ?? "";
         try {
-          if (buffer.length > MAX_LINE || lines.some((l) => l.length > MAX_LINE)) {
+          if (buffer.length > maxLine || lines.some((l) => l.length > maxLine)) {
             throw new PenError("unavailable", "bad answer");
           }
           for (const line of lines) {

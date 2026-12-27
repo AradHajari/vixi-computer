@@ -1,15 +1,15 @@
 # Protocol
 
-Vixi v2.0.6 uses newline-delimited JSON objects. `?` marks optional fields. Unix sockets use mode
+Vixi v2.1.0 uses newline-delimited JSON objects. `?` marks optional fields. Unix sockets use mode
 `0600` under `~/.vixi-computer` (`0700`).
 
-| Connection                               | Transport                                   | Limit and overflow behaviour                                                                                                                             |
-| ---------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [MCP client → `vixi-computer mcp`](#mcp) | stdio                                       | Skip input lines over 4 MiB                                                                                                                              |
-| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe               | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                                      |
-| Daemon → cua-driver                      | MCP over stdio per session                  | Disconnect above 32 MiB unread output                                                                                                                    |
-| [Daemon → overlay](#overlay)             | stdio                                       | End process above 65,536 UTF-16 code units per event (macOS Swift, Windows Direct2D `vixi-overlay.exe`, Linux GTK3 `vixi_linux_overlay.py`)              |
-| [Daemon → native helper](#native-app)    | `app.sock` (macOS) or stdio (Windows/Linux) | 4 MiB per request including newline, 65,536 UTF-16 code units per reply line (macOS `app.sock`, Windows `vixi-helper.exe`, Linux `vixi_linux_helper.py`) |
+| Connection                               | Transport                                   | Limit and overflow behaviour                                                                                                                                              |
+| ---------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [MCP client → `vixi-computer mcp`](#mcp) | stdio                                       | Skip input lines over 4 MiB                                                                                                                                               |
+| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe               | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                                                       |
+| Daemon → cua-driver                      | MCP over stdio per session                  | Disconnect above 32 MiB unread output                                                                                                                                     |
+| [Daemon → overlay](#overlay)             | stdio                                       | End process above 65,536 UTF-16 code units per event (macOS Swift, Windows Direct2D `vixi-overlay.exe`, Linux GTK3 `vixi_linux_overlay.py`)                               |
+| [Daemon → native helper](#native-app)    | `app.sock` (macOS) or stdio (Windows/Linux) | 4 MiB per request including newline, 65,536 UTF-16 code units per reply line, 8 Mi for `look` (macOS `app.sock`, Windows `vixi-helper.exe`, Linux `vixi_linux_helper.py`) |
 
 ## MCP
 
@@ -19,6 +19,9 @@ JSON-RPC 2.0. `initialize` echoes the requested `protocolVersion`, default `2025
 - `mcp --device <hostname>` requires an exact match or exits.
 - Each connection owns a session. `VIXI_THREAD_ID` labels its ID without sharing approvals or leases.
 - `notifications/cancelled` stops only the named call.
+- `mcp --chrome <index.mjs>` adds the tools of Vixi for Chrome and hands `chrome_*` calls on to it.
+- `resources/*` serves the [live preview](ARCHITECTURE.md#9-live-preview) as an MCP App, and works
+  without the daemon.
 - Up to 6 `elicitation/create` approval questions per call. Without form elicitation, use a
   one-use `http://127.0.0.1:<port>/?t=<token>` link.
 - Plain `ok` responses contain screen text and pictures. Extra fields or other statuses prepend
@@ -35,7 +38,7 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 
 ### Versions
 
-- `DAEMON_PROTOCOL` is `3`. Safety changes to the daemon or native app can bump it within a release.
+- `DAEMON_PROTOCOL` is `4`. Safety changes to the daemon or native app can bump it within a release.
 - Require strict SemVer 2.0.0 without surrounding whitespace. `major`, `minor` and `patch` must be
   safe integers. Reject older `major.minor.patch` or, for equal triples, lower protocols regardless
   of prerelease/build suffixes. Missing protocol counts as 0.
@@ -52,6 +55,9 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 | `consent.list`       |                                   | Pending approvals                                                                     |
 | `consent.respond`    | `{ requestId, scope }`            | `{ ok }`, false if expired or answered                                                |
 | `stop`               | `{ threadId? }`                   | `{ cancelled, released }`, all sessions if omitted                                    |
+| `views.list`         | `{ threadId }`                    | The session's windows, as [views](#views)                                             |
+| `views.look`         | `{ threadId, view, seen?, ms }`   | What one looks like, once that is no longer `seen`, at the latest after `ms`          |
+| `views.show`         | `{ threadId, view }`              | Brings the real window to the front                                                   |
 | `stream.subscribe`   | `{ windowId, maxFps? }`           | `{ streamId }`, 0.5–30 fps, default 8                                                 |
 | `stream.ack`         | `{ streamId, seq }`               | `{ ok }`, false for unowned streams                                                   |
 | `stream.unsubscribe` | `{ streamId }`                    | `{ ok }`, same ownership check                                                        |
@@ -70,6 +76,19 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 | `{ event: "consent", request }`       | All connections when approval is needed |
 | `{ event: "frame", frame }`           | Subscriber                              |
 | `{ event: "stream.ended", streamId }` | Subscriber on daemon-initiated end      |
+
+### Views
+
+For the live preview. macOS only so far: elsewhere the list is empty. Types are in
+[session.ts](../src/preview/session.ts).
+
+- A view is `{ id, kind: "window", title, at, state }`. `state` is `live`, `held` (Stop, Take over
+  or a handoff) or `private` (blocked and protected apps). `at` is when a call last used it.
+- A look is `{ state: "live", hash, sharp, picture? }` or `{ state }` with `held`, `private`,
+  `gone` or `busy` (no telling at the moment). Without `picture` it still looks as in `seen`,
+  which is `{ hash, sharp }`.
+- A picture leaves the daemon only while Vixi has the window, and only after a check for private
+  files under the title the window has in it. One made while the user took over is thrown away.
 
 ### Streams
 
@@ -163,6 +182,7 @@ Codes include `invalid`, `not_found`, `not_trusted`, `unsupported`, `user_active
 
 | Request                                                             | Answer                                                                                                          |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `{ look: { pid, windowId, overlay?, hash?, sharp?, ms } }`          | [`{ title, hash, sharp, corner, mime?, data? }`](#look), `{ gone: true }`, or `{}` if it can't look             |
 | `{ user: true }`                                                    | `{ idleMs, pid?, windowId?, locked? }`                                                                          |
 | `{ lock: true }`                                                    | `{ locked? }`. Retry unknown once, then assume locked                                                           |
 | `{ screen: true }`                                                  | `{ apps? }` with `id` and `name` across visible layers, excluding transparent, tiny and status-bar icon windows |
@@ -197,6 +217,16 @@ and `{ left: { pid } }` on departure.
 `letForward` returns `{ ok: true }` once active or `{ ok: false, code: "hold_failed", error }`.
 With `holdsKeys`, only confirmed success permits input. Refusal, disconnect or 1.5 s silence
 becomes `user_active`.
+
+### `look`
+
+Waits until the window no longer looks as in `hash`, at the latest `ms`. The picture is one snapshot of
+the window with its sheets and menus and, from process `overlay`, Vixi's border, cursor and bar.
+Whatever else covers the window is not in it. Coming back within 33 ms of the last one, it waits.
+
+It is JPEG at quality 90 (`sharp: false`). Once the window has looked the same for 0.6 s, one PNG
+with every pixel follows (`sharp: true`), or JPEG at quality 98 if that is over 2.2 MB. `corner` is
+the radius of the window's corners as a part of its width.
 
 ### `focus`
 

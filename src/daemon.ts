@@ -330,6 +330,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
             ...(process.platform === "win32" ? { isLocked: async () => true } : {}),
           }),
     reloadBlocked: () => blockApps(readBlocked(home)),
+    ...(app ? { camera: (request) => app.look(request) } : {}),
   });
 
   let shuttingDown = false;
@@ -434,6 +435,16 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       case "stream.ack":
         if (!streams.has(request.params.streamId)) return { ok: false };
         engine.stream.ack(request.params.streamId, request.params.seq);
+        return { ok: true };
+      case "views.list":
+        return engine.views.list(request.params.threadId);
+      case "views.look": {
+        const { threadId, view, seen, ms } = request.params;
+        blockApps(readBlocked(home));
+        return engine.views.look(threadId, view, seen, Math.min(ms, 5000));
+      }
+      case "views.show":
+        engine.views.show(request.params.threadId, request.params.view);
         return { ok: true };
       case "audit.tail":
         return consent.tailAudit(request.params?.limit);

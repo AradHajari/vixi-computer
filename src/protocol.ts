@@ -1,6 +1,8 @@
 // Wire protocol between the `vixi-computer serve` daemon and its clients (`vixi-computer mcp`, UIs).
 // Transport: newline-delimited JSON over a 0600 Unix socket (or named pipe on Windows).
 
+import type { Seen } from "./preview/session.ts";
+
 export type ApprovalMode = "auto" | "ask";
 export type ConsentScope = "once" | "session" | "always" | "deny";
 export type PermissionName = "driver" | "accessibility" | "screen_recording" | "display";
@@ -228,6 +230,27 @@ export type DaemonRequest =
       readonly id: number;
       readonly method: "stream.ack";
       readonly params: { readonly streamId: string; readonly seq: number };
+    }
+  /** The windows an agent works in, for its live preview. */
+  | {
+      readonly id: number;
+      readonly method: "views.list";
+      readonly params: { readonly threadId: string };
+    }
+  | {
+      readonly id: number;
+      readonly method: "views.look";
+      readonly params: {
+        readonly threadId: string;
+        readonly view: string;
+        readonly seen?: Seen;
+        readonly ms: number;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly method: "views.show";
+      readonly params: { readonly threadId: string; readonly view: string };
     }
   | {
       readonly id: number;

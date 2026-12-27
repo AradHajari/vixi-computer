@@ -10,6 +10,8 @@ type End = "continued" | "window_closed" | "timed_out";
 export class Handoffs {
   private readonly desk: Desk;
   private readonly waiting = new Map<number, (end: End) => void>();
+  /** Counts up when a window becomes the user's to do something in. */
+  turns = 0;
 
   constructor(desk: Desk) {
     this.desk = desk;
@@ -43,6 +45,7 @@ export class Handoffs {
       resolveEnd = resolve;
     });
     this.waiting.set(windowId, (end) => resolveEnd?.(end));
+    this.turns++;
     // Renew the write lease periodically for the duration of the handoff (which can outlast HOLD_MS = 60s).
     const renew = setInterval(() => {
       if (run.signal.aborted) return;

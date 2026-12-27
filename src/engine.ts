@@ -37,6 +37,7 @@ import { Reader, WindowGone, together, type Reading } from "./reader.ts";
 import { PASSWORD_FIELD, StepRunner, type StepsOutcome } from "./steps.ts";
 import { StreamHub, type CapturedFrame } from "./stream.ts";
 import { stepsOf, validateToolArgs } from "./tools.ts";
+import { Views, type Camera } from "./views.ts";
 import { imageSize } from "./windowMemory.ts";
 import { blocked, type AppWindow } from "./windows.ts";
 
@@ -54,10 +55,13 @@ export interface EngineOptions extends DeskOptions {
   readonly streamScheduler?: ConstructorParameters<typeof StreamHub>[0]["scheduler"];
   /** Reload user-blocked apps (blocked.json) before live stream capture. */
   readonly reloadBlocked?: () => void;
+  /** Takes the pictures of the live preview. There is none without it. */
+  readonly camera?: Camera;
 }
 
 export class ComputerEngine {
   readonly stream: StreamHub;
+  readonly views: Views;
   private readonly desk: Desk;
   private readonly reader: Reader;
   private readonly apps: Apps;
@@ -82,6 +86,7 @@ export class ComputerEngine {
     this.apps = new Apps(this.desk, this.reader);
     this.steps = new StepRunner(this.desk, this.reader, new Canvas(this.desk, this.reader));
     this.handoffs = new Handoffs(this.desk);
+    this.views = new Views(this.desk, this.reader, this.handoffs, options.camera);
     this.desk.overlay.onEvent((event) => this.onOverlay(event));
   }
 

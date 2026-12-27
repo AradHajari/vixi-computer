@@ -18,12 +18,14 @@ _**1× real time** (4 min 13 s). More demos at [tavix.dev/computer](https://tavi
 - **See the next click.** Native overlays on macOS (AppKit), Windows (Direct2D/DirectWrite) and
   Linux (GTK3/Cairo) draw a red outline and glide a labelled cursor into place before acting.
   **Take over** and **Stop** sit on the window in 23 languages.
+- **Watch it live in the chat.** In T3 Code, Vixi and other clients with MCP Apps, a card shows the
+  real window as the agent works in it (macOS). [How it works](docs/ARCHITECTURE.md#9-live-preview).
 - **Draw and edit without stealing input.** Paint continuous strokes in Krita, build spreadsheets
   in LibreOffice Calc, or model in 3D in Blender. Cross-platform zero-interference bridges for
   Krita (`pykrita`) and LibreOffice Calc (UNO) let Vixi paint and edit live on Windows and Linux
   without moving your mouse or taking focus.
 - **Batch up to 50 steps** across windows and dialogs. Replies usually show only changes.
-  Tools and instructions take about 1,450 tokens in v2.0.6 (`o200k_base`).
+  Tools and instructions take about 1,450 tokens in v2.1.0 (`o200k_base`).
 - **Hand off sensitive steps.** Vixi blocks known password managers, OS lock/security prompts and
   typing in recognised password fields across macOS, Windows and Linux. Known terminals, system
   settings, mail clients and clipboard access always ask. Agents are told to hand logins, 2FA and
@@ -60,8 +62,12 @@ node dist/cli.mjs setup
    codex mcp add vixi-computer -- /path/to/node /path/to/vixi-computer/dist/cli.mjs mcp
    ```
 
-   In T3 Code or Vixi, use **Settings → Tools** or close the app and run
-   `node dist/cli.mjs install --write` to edit its settings.
+   In T3 Code or Vixi, close the app and run `node dist/cli.mjs install --write`. Or use
+   **Settings → Tools** and add the variable `VIXI_PREVIEW_HOST` with the value `t3`.
+
+   With [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome), add
+   `--chrome /path/to/vixi-chrome/dist-mcp/index.mjs`. One server then has both, and tabs and
+   windows share one live card.
 
 3. **Try it.** _"Open Calculator in the background and work out 128 × 64."_
 
@@ -194,6 +200,7 @@ batches over 50 steps before anything runs, and says what to fix.
 | Variable                      | Default            | Use                                                                    |
 | ----------------------------- | ------------------ | ---------------------------------------------------------------------- |
 | `VIXI_COMPUTER_APPROVAL_MODE` | `auto`             | `ask` prompts for ordinary apps too                                    |
+| `VIXI_PREVIEW_HOST`           | off                | `t3` in T3 Code and Vixi: one live card per reply                      |
 | `VIXI_COMPUTER_HOME`          | `~/.vixi-computer` | Sockets, approvals, log, driver, bridges and app                       |
 | `VIXI_COMPUTER_SOCKET`        | auto               | Override daemon socket or Windows named pipe (`\\.\pipe\...`)          |
 | `VIXI_ALLOW_FOREGROUND`       | `0` (off)          | Opt in to guarded foreground `SendInput` fallback on Windows (`1`)     |

@@ -34,11 +34,15 @@ interface Hold {
   state: OverlayState;
   /** The agents using the window, with their calls running on it: it neither idles nor lets go while there are any. */
   readonly calls: Map<string, Set<Call>>;
+  /** When each of them last used it. */
+  readonly usedAt: Map<string, number>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
 export class WindowControl {
   private readonly holds = new Map<number, Hold>();
+  /** Counts up when the user takes a window. */
+  turns = 0;
   private readonly overlay: Overlay;
 
   constructor(overlay: Overlay) {
@@ -53,7 +57,7 @@ export class WindowControl {
 
   /** A call starts on the window: the outline and bar appear, or wake up. */
   enter(windowId: number, app: string, call: Call): void {
-    const fresh: Hold = { windowId, app, state: "idle", calls: new Map() };
+    const fresh: Hold = { windowId, app, state: "idle", calls: new Map(), usedAt: new Map() };
     const hold = this.holds.get(windowId) ?? fresh;
     // The window used last is the last one.
     this.holds.delete(windowId);
@@ -61,6 +65,7 @@ export class WindowControl {
     hold.app = app;
     const { threadId } = call.caller;
     hold.calls.set(threadId, (hold.calls.get(threadId) ?? new Set()).add(call));
+    hold.usedAt.set(threadId, Date.now());
     clearTimeout(hold.timer);
     if (hold.state !== "active") this.become(hold, "active");
   }
@@ -68,13 +73,16 @@ export class WindowControl {
   leave(windowId: number, call: Call): void {
     const hold = this.holds.get(windowId);
     // The agent may have let go of the window while its call was ending.
-    if (hold?.calls.get(call.caller.threadId)?.delete(call)) this.schedule(hold);
+    if (!hold?.calls.get(call.caller.threadId)?.delete(call)) return;
+    hold.usedAt.set(call.caller.threadId, Date.now());
+    this.schedule(hold);
   }
 
   /** The user pressed Stop or Take over. */
   take(windowId: number, state: "stopped" | "takeover"): void {
     const hold = this.holds.get(windowId);
     if (!hold) return;
+    this.turns++;
     this.become(hold, state);
     this.schedule(hold);
   }
@@ -111,6 +119,14 @@ export class WindowControl {
   /** The windows an agent has used, the latest last. */
   windowsOf(threadId: string): number[] {
     return [...this.holds.values()].filter((h) => h.calls.has(threadId)).map((h) => h.windowId);
+  }
+
+  /** The same, with when it last did. */
+  usedBy(threadId: string): { windowId: number; at: number }[] {
+    return this.windowsOf(threadId).map((windowId) => ({
+      windowId,
+      at: this.holds.get(windowId)!.usedAt.get(threadId)!,
+    }));
   }
 
   /** The overlay process died, and the next one knows nothing. */

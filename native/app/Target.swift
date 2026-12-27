@@ -50,6 +50,9 @@ enum SkyLight {
     "SLSGetConnectionIDForPSN",
     as: (@convention(c) (Int32, UnsafeRawPointer, UnsafeMutablePointer<Int32>) -> Int32).self)
 
+  private static let associated = symbol(
+    "SLSCopyAssociatedWindows", as: (@convention(c) (Int32, UInt32) -> Unmanaged<CFArray>?).self)
+
   private static func connection(of window: UInt32) -> Int32? {
     var owner: Int32 = 0
     guard let mainConnection, let windowOwner, windowOwner(mainConnection(), window, &owner) == 0
@@ -73,6 +76,12 @@ enum SkyLight {
       pid > 0
     else { return nil }
     return pid
+  }
+
+  /// The windows that belong to one: its sheets, popovers and toolbars.
+  static func attached(to window: CGWindowID) -> Set<CGWindowID> {
+    guard let mainConnection, let all = associated?(mainConnection(), window)?.takeRetainedValue() else { return [] }
+    return Set(all as? [CGWindowID] ?? []).subtracting([window])
   }
 
   /// The one on top, among those on screen. An app without a window may still have the desktop or a menu.

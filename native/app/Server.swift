@@ -17,6 +17,7 @@ private struct Request: Decodable {
   let user: Bool?
   let lock: Bool?
   let screen: Bool?
+  let look: Look.Request?
   let focus: Window?
   let windowState: Window?
   let coverAt: Window?
@@ -99,6 +100,9 @@ final class Server {
       peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window, "locked": isLocked])
     } else if request.screen != nil {
       peer.send(["apps": Screen.apps?.map { ["id": $0.id, "name": $0.name] }])
+    } else if let look = request.look {
+      // Behind the lock screen there is nothing to see, and nobody to say that it may be shown.
+      peer.send(isLocked == false ? Look.answer(look) { peer.isGone } : [:])
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
       peer.send([

@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { parseArgs } from "node:util";
+
 import { connectDaemon, type DaemonCall } from "./client.ts";
 import { serve } from "./daemon.ts";
 import { fetchDriver } from "./driver/fetch.ts";
@@ -11,8 +13,12 @@ import { VERSION } from "./version.ts";
 
 const USAGE = `vixi-computer ${VERSION}
   setup           get cua-driver ${CUA_DRIVER_VERSION} ready and answer the macOS permission prompts, once
-  install         show how to add the MCP server to your agent (--write adds it to T3 Code / Vixi)
-  mcp [--device <hostname>]  serve MCP on stdio, optionally only on this computer
+  install         show how to add the MCP server to your agent
+    --write                   add it to T3 Code and Vixi
+    --chrome <index.mjs>      with the tools of Vixi for Chrome (its dist-mcp/index.mjs), in one live preview
+  mcp             serve MCP on stdio
+    --device <hostname>       only on this computer
+    --chrome <index.mjs>      as above
   status          whether the driver and the permissions are ready
   grants          apps that are always allowed
   revoke <app..>  take an always-allow back
@@ -62,17 +68,29 @@ async function ask(call: DaemonCall): Promise<unknown> {
 
 const show = async (call: DaemonCall) => say(JSON.stringify(await ask(call), null, 2));
 
+const OPTIONS = {
+  mcp: { device: { type: "string" }, chrome: { type: "string" } },
+  install: { write: { type: "boolean" }, chrome: { type: "string" } },
+} as const;
+
+function optionsOf<C extends keyof typeof OPTIONS>(command: C, args: ReadonlyArray<string>) {
+  try {
+    const { values } = parseArgs({ args: [...args], options: OPTIONS[command] });
+    if (Object.values(values).every((value) => value !== "")) return values;
+  } catch {
+    // Said below.
+  }
+  throw new Error(`usage:\n${USAGE}`);
+}
+
 async function main(command: string | undefined, args: ReadonlyArray<string>): Promise<void> {
   switch (command) {
     case "setup":
       return setup();
     case "install":
-      return say(install({ write: args.includes("--write") }));
+      return say(install(optionsOf("install", args)));
     case "mcp":
-      if (args.length && (args.length !== 2 || args[0] !== "--device" || !args[1]?.trim())) {
-        throw new Error("usage: vixi-computer mcp [--device <hostname>]");
-      }
-      return runMcpServer(args[1]);
+      return runMcpServer(optionsOf("mcp", args));
     case "serve":
       await serve();
       return;
