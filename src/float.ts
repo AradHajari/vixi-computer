@@ -54,8 +54,8 @@ export class Floats {
   /** The card of each session whose window the user has closed: it stays away until the next one. */
   private readonly closed = new Map<string, number>();
   private readonly opened = new Map<string, string>();
-  /** The sessions the overlay knows of. */
-  private readonly told = new Set<string>();
+  /** The sessions the overlay knows of, and whether it has a picture of theirs. */
+  private readonly told = new Map<string, boolean>();
 
   constructor(overlay: Overlay, views: Floats["views"]) {
     this.overlay = overlay;
@@ -77,19 +77,21 @@ export class Floats {
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
     const answer = { ...(opened ? { opened } : {}), ...(isClosed ? { isClosed } : {}) };
     const window = view?.kind === "window" ? this.views.shown(threadId, view.id) : undefined;
-    // Meanwhile the user may have taken the window, or opened something private in it.
-    const isRefused =
-      view?.kind === "window" && (!window || (picture && this.views.isPrivate(view.id)));
-    const isShown = view && !isRefused;
+    // Meanwhile the user may have taken the window.
+    const isShown = view && (view.kind === "tab" || window);
     if (isOver || isClosed || !isShown) {
       this.clear(threadId);
       return { wants: false, ...answer };
     }
     const { id, state: _, ...about } = view;
+    // Something private has been found in it. The last picture goes, and only a new look can say that there is none any more.
+    const isPrivate = !!window && this.views.isPrivate(id);
+    if (isPrivate && this.told.get(threadId)) this.clear(threadId);
     const { pid, windowId } = window ?? {};
     const who = { from, card, hasCard, isWatched };
-    const message = { ...who, ...about, view: id, isLost, pid, windowId, picture };
-    this.told.add(threadId);
+    const shown = isPrivate ? undefined : picture;
+    const message = { ...who, ...about, view: id, isLost, pid, windowId, picture: shown };
+    this.told.set(threadId, !isPrivate && (!!picture || !!this.told.get(threadId)));
     return { wants: await this.overlay.float(threadId, message), ...answer };
   }
 
@@ -114,6 +116,7 @@ export function floatFor(
   const run = async () => {
     let wants = false;
     let hasSaid = false;
+    let card: number | undefined;
     /** What the window has already. */
     let has: Pick<Ask, "version" | "seen"> = {};
     for (;;) {
@@ -122,7 +125,8 @@ export function floatFor(
       const look = wants ? await session.look({ viewer, ...has, ms: TICK_MS, px: PX }) : undefined;
       const now = await session.glance();
       if (now.isOver && !hasSaid) return;
-      const isSame = look !== undefined && look.view === now.view?.id;
+      const isSame = look !== undefined && look.view === now.view?.id && card === now.card;
+      ({ card } = now);
       const picture = isSame ? look.picture : undefined;
       const isLost = look?.state === "lost";
       const answer = await say({ ...now, isLost, ...(picture ? { picture } : {}) });
@@ -131,8 +135,7 @@ export function floatFor(
       // Unless the agent has started something else just now.
       if ((now.isOver || answer.isClosed) && started === starts) return;
       ({ wants } = answer);
-      if (!wants) has = {};
-      else if (isSame) has = { version: look.version, seen: look.seen };
+      has = wants && isSame ? { version: look.version, seen: look.seen } : {};
       if (!wants) await sleep(REST_MS);
     }
   };

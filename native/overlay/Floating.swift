@@ -119,8 +119,10 @@ final class Floating {
     let isSame = message.flatMap { new in last.map { new.isAbout($0.message) } } ?? false
     // A picture never comes up on a screen that has just been locked or shared.
     if !isSame || picture != nil && Desk.isPrivate { check() }
-    guard let message, current == id else { return false }
-    if picture != nil || shown?.chat == id && shown?.view == message.view {
+    // A picture that cannot be read has to be sent again.
+    guard let message, current == id, message.picture == nil || picture != nil else { return false }
+    // The last one stays as long as it is of the same reply and view.
+    if picture != nil || shown.map({ ($0.chat, $0.card, $0.view) == (id, message.card, message.view) }) == true {
       shown = (id, message.card, message.view, CACurrentMediaTime())
       panel.show(picture, message)
     }

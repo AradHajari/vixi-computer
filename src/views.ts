@@ -19,6 +19,8 @@ export interface CameraRequest extends Partial<Seen> {
   readonly ms: number;
   /** The most pixels across that a picture has while things move. */
   readonly px: number;
+  /** When it differs from the last request's, nothing seen before this one counts. */
+  readonly era: string;
 }
 
 /** What the native helper sees. Without `hash` it could not look. */
@@ -69,10 +71,15 @@ interface Known {
     | (About & { readonly at: number; readonly took: number; readonly isPrivate: boolean })
     | undefined;
   checking?: Promise<Verdict> | undefined;
+  /** The last look found something private. */
+  isPrivate?: boolean;
+  /** Counts up when a picture that was taken before may not be shown. */
+  era: number;
 }
 
-/** A title that spins or says how far something has come is still the same one. */
-const wordsOf = (title: string) => title.replace(/\p{So}|\d+\s?%/gu, "").trim();
+/** A title that begins with a sign that spins, or says how far something has come, is still the same one. */
+const wordsOf = (title: string) =>
+  title.replace(/^[\u2800-\u28ff\u25d0-\u25d3\u2722-\u273d·*]\s+|\d+(?:[.,]\d+)?\s?%/gu, "").trim();
 
 export class Views {
   private readonly desk: Desk;
@@ -118,7 +125,14 @@ export class Views {
   }
 
   /** What a view looks like once that is no longer as in `seen`. */
-  async look(
+  async look(threadId: string, id: string, wish: Wish, signal?: AbortSignal): Promise<Look> {
+    const look = await this.see(threadId, id, wish, signal);
+    const known = this.known.get(id);
+    if (known && look.state !== "busy") known.isPrivate = look.state === "private";
+    return look;
+  }
+
+  private async see(
     threadId: string,
     id: string,
     { seen, ms, px }: Wish,
@@ -127,7 +141,8 @@ export class Views {
     const { overlay } = this.desk;
     const end = performance.now() + ms;
     // Again when the window had to be checked: what was in it then is not what is in the picture, but in the next one.
-    for (let tries = 0; tries < 2; tries++) {
+    // It says what is open in it only once a check has found it.
+    for (let tries = 0; tries < 3; tries++) {
       const window = this.find(threadId, id);
       if (!window || !this.camera) return { state: "gone" };
       const before = this.standing(id, window);
@@ -144,6 +159,7 @@ export class Views {
           ...(overlay.pid === undefined ? {} : { overlay: overlay.pid }),
           ...seen,
           px,
+          era: `${turns}.${known.era}`,
           ms: known.checking ? Math.min(left, SOON_MS) : left,
         },
         signal,
@@ -156,15 +172,20 @@ export class Views {
       const { hash, sharp = false, title = "", mime, data, width, corner } = shot;
       // If they have had it, the picture is of no use, whoever has it now.
       if (hash === undefined || turns !== this.turns) return { state: "busy" };
-      const document = (known.document = shot.document ?? known.document ?? "");
-      if (privateIn(window, { window_title: title, document }) !== undefined) {
+      if (shot.document !== undefined) known.document = shot.document;
+      if (
+        privateIn(window, { window_title: title, document: known.document ?? "" }) !== undefined
+      ) {
         forget(known);
         return { state: "private" };
       }
       if (hash !== known.hash) [known.hash, known.since] = [hash, performance.now()];
-      const about = { words: `${wordsOf(title)}\n${document}`, turns };
+      const about = { words: `${wordsOf(title)}\n${shot.document ?? "?"}`, turns };
       const verdict = await this.judge(window, known, about, hash !== seen?.hash);
-      if (verdict === "again") continue;
+      if (verdict === "again") {
+        known.era++;
+        continue;
+      }
       if (verdict !== "live") return { state: verdict };
       this.name(id, window, title);
       const picture = data !== undefined &&
@@ -211,13 +232,14 @@ export class Views {
     return window && this.standing(id, window) === "live" ? window : undefined;
   }
 
-  /** Whether the last check has found something private in it. */
+  /** Whether the last look or check has found something private in it. */
   isPrivate(id: string): boolean {
-    return this.known.get(id)?.check?.isPrivate === true;
+    const known = this.known.get(id);
+    return known?.isPrivate === true || known?.check?.isPrivate === true;
   }
 
   private knownOf(id: string, { windowId }: AppWindow): Known {
-    const known = this.known.get(id) ?? { windowId, since: 0, watchedAt: -Infinity };
+    const known = this.known.get(id) ?? { windowId, since: 0, watchedAt: -Infinity, era: 0 };
     this.known.set(id, known);
     return known;
   }
@@ -297,4 +319,5 @@ export class Views {
 /** What has been found out about a window, or is about to be, counts no more. */
 function forget(known: Known): void {
   known.check = known.checking = undefined;
+  known.era++;
 }

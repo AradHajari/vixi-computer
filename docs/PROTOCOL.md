@@ -95,9 +95,10 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
   files under the title and document the window has in it. One made while the user took over is thrown
   away.
 - A window that changes is checked again in the background after a second, or after four times what
-  the last check took. A picture whose check is over three such pauses old waits for a new one. One
-  with a new title or document, or after something private, Stop, Take over, a block or the lock
-  screen, always does. Only signs of progress, as in `⠋ Build 12%`, make no new title.
+  the last check took. A picture whose check is over three such pauses old waits for a new one. So does
+  one with a new title or document, one from a window that has stopped saying what is open in it, and
+  the first after something private, Stop, Take over, a block or the lock screen. Signs of progress, as
+  in `⠋ Build 12%`, make no new title.
   `private` lasts for one pause at least.
 - What is left: an app that opens a private file without a new title or document, such as in a tab of an
   editor. It is in the preview until the next check, a second later as a rule. Pictures go to the
@@ -278,10 +279,14 @@ becomes `user_active`.
 
 ### `look`
 
-On Windows the request is `{ id, op: "look", pid, windowId, overlay?, hash?, sharp?, ms, px }`.
+On Windows the request is `{ id, op: "look", pid, windowId, overlay?, hash?, sharp?, ms, px, era }`.
 The helper returns the answer in `value`. A closed window or a different owner gives
 `{ gone: true }`, a locked desktop `{ locked: true }`, and a minimized window or no frame `{}`.
 Windows has no general window property for the open document, so the helper omits `document`.
+
+When `era` is not that of the last request for the window, nothing the helper saw before counts: the
+user may have had the window, or something private was in it. The app on macOS keeps no pixels, and needs
+none.
 
 Waits until the window no longer looks as in `hash`, at the latest `ms`. Coming back within 33 ms of
 the last one, it waits. It ends when the connection does.

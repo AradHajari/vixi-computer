@@ -96,10 +96,15 @@ it("passes on no picture of a window in which something private has been found s
   const { floats, heard, isPrivate } = daemon();
   await floats.say({ ...state, picture });
   isPrivate.mockReturnValue(true);
-  expect(await floats.say({ ...state, picture })).toEqual({ wants: false });
-  expect(heard.at(-1)).toEqual(["a", undefined]);
-  // Whether there is still something is for the next picture to find out.
+  expect(await floats.say({ ...state, picture })).toEqual({ wants: true });
+  expect(heard.slice(1)).toMatchObject([
+    ["a", undefined],
+    ["a", { view: "w" }],
+  ]);
+  expect(heard.at(-1)![1]!.picture).toBeUndefined();
+  // It takes a new look to find out whether there still is something, and the overlay is not made to start over until then.
   expect(await floats.say(state)).toEqual({ wants: true });
+  expect(heard).toHaveLength(4);
 });
 
 it("stays closed for the rest of the reply, and off until it is turned on again", async () => {

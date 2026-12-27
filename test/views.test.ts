@@ -28,6 +28,7 @@ function desktop(options: WorldOptions = {}) {
   const list = (threadId = "t1") => views.list(threadId);
   return {
     ...made,
+    views,
     camera,
     list,
     look: (id = list()[0]!.id, threadId = "t1", hash?: string) =>
@@ -225,6 +226,58 @@ describe("a private file in one", () => {
     expect(await look()).toMatchObject({ state: "live" });
     open("credentials.json");
     set({ title: "Notes 2", picture: "two" });
+    expect(await look()).toEqual({ state: "private" });
+  });
+
+  it("is looked for when a sign is added to the title that does not spin", async () => {
+    const { call, look, set, open } = editor();
+    await call("computer_observe", { app: "Notes" });
+    set({ title: "Project" });
+    expect(await look()).toMatchObject({ state: "live" });
+    open("credentials.json");
+    set({ title: "Project 🔒", picture: "two" });
+    expect(await look()).toEqual({ state: "private" });
+  });
+
+  it("stays known, also to the floating window, until a look finds none", async () => {
+    const { call, look, list, set, views } = editor();
+    await call("computer_observe", { app: "Notes" });
+    const { id } = list()[0]!;
+    await look();
+    expect(views.isPrivate(id)).toBe(false);
+    set({ document: "file:///site/credentials.json" });
+    expect(await look()).toEqual({ state: "private" });
+    expect(views.isPrivate(id)).toBe(true);
+    set({ document: "" });
+    expect(await look()).toMatchObject({ state: "live" });
+    expect(views.isPrivate(id)).toBe(false);
+  });
+
+  it("is in no picture from before the check that allows one", async () => {
+    const { call, look, set, camera, press: event } = editor();
+    await call("computer_observe", { app: "Notes" });
+    const eras = () => new Set(camera.mock.calls.splice(0).map(([request]) => request.era)).size;
+    await look();
+    // The one before the check, and the one that is shown.
+    expect(eras()).toBe(2);
+    set({ picture: "two" });
+    await look();
+    await look();
+    expect(eras()).toBe(1);
+    await look();
+    event(press("takeover"));
+    event(press("handback"));
+    await look();
+    expect(eras()).toBeGreaterThan(1);
+  });
+
+  it("is looked for when the window is too busy to say what is open in it", async () => {
+    const { call, look, set, open } = editor();
+    await call("computer_observe", { app: "Notes" });
+    set({ document: "file:///site/plan.txt" });
+    expect(await look()).toMatchObject({ state: "live" });
+    open("credentials.json");
+    set({ document: undefined, picture: "two" });
     expect(await look()).toEqual({ state: "private" });
   });
 
