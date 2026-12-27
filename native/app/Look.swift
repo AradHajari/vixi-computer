@@ -14,6 +14,8 @@ struct Look {
     let hash: String?
     let sharp: Bool?
     let ms: Double
+    /// The most pixels across that somebody can see. While things move, more would only make it slower.
+    let px: Double?
   }
 
   /// Between two pictures: nobody sees more than this.
@@ -64,7 +66,7 @@ struct Look {
         ]
         if !isSame { Thread.sleep(forTimeInterval: max(0, start + frame - CACurrentMediaTime())) }
         answer["sharp"] = isSame && (isSharp || request.sharp == true)
-        if isSharp || !isSame, let picture = shot.picture(isSharp: isSharp) {
+        if isSharp || !isSame, let picture = shot.picture(isSharp: isSharp, px: request.px) {
           answer["mime"] = picture.mime
           answer["data"] = picture.data.base64EncodedString()
         }
@@ -155,19 +157,35 @@ struct Look {
       return free == 0 ? 0 : Double(free + 1) / 0.293 / Double(image.width)
     }
 
-    func picture(isSharp: Bool) -> (mime: String, data: Data)? {
+    func picture(isSharp: Bool, px: Double?) -> (mime: String, data: Data)? {
+      let image = isSharp ? image : reduced(to: px ?? .infinity)
       // A PNG of a very large window takes a second to make, and is then too large.
-      if isSharp, image.width * image.height < 9_000_000, let png = encode("public.png", 1), png.count <= maxSize {
+      if isSharp, image.width * image.height < 9_000_000, let png = encode(image, "public.png", 1), png.count <= maxSize {
         return ("image/png", png)
       }
       // Too large even so: a sharp one is not sent, and the one that is out has to do.
       for quality in isSharp ? [0.98] : [0.9, 0.7, 0.4] {
-        if let jpeg = encode("public.jpeg", quality), jpeg.count <= maxSize { return ("image/jpeg", jpeg) }
+        if let jpeg = encode(image, "public.jpeg", quality), jpeg.count <= maxSize { return ("image/jpeg", jpeg) }
       }
       return nil
     }
 
-    private func encode(_ type: String, _ quality: Double) -> Data? {
+    /// With at most `px` across.
+    private func reduced(to px: Double) -> CGImage {
+      let scale = px / Double(image.width)
+      guard scale < 1,
+        let space = CGColorSpace(name: CGColorSpace.sRGB),
+        let context = CGContext(
+          data: nil, width: Int(px), height: max(1, Int(Double(image.height) * scale)), bitsPerComponent: 8, bytesPerRow: 0,
+          space: image.colorSpace ?? space,
+          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+      else { return image }
+      context.interpolationQuality = .medium
+      context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+      return context.makeImage() ?? image
+    }
+
+    private func encode(_ image: CGImage, _ type: String, _ quality: Double) -> Data? {
       let data = NSMutableData()
       guard let out = CGImageDestinationCreateWithData(data, type as CFString, 1, nil) else { return nil }
       CGImageDestinationAddImage(

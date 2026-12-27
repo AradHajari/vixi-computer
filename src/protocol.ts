@@ -2,7 +2,7 @@
 // Transport: newline-delimited JSON over a 0600 Unix socket (or named pipe on Windows).
 
 import type { FloatState } from "./float.ts";
-import type { Seen } from "./preview/session.ts";
+import type { Wish } from "./preview/session.ts";
 
 export type ApprovalMode = "auto" | "ask";
 export type ConsentScope = "once" | "session" | "always" | "deny";
@@ -244,8 +244,7 @@ export type DaemonRequest =
       readonly params: {
         readonly threadId: string;
         readonly view: string;
-        readonly seen?: Seen;
-        readonly ms: number;
+        readonly wish: Wish;
       };
     }
   | {

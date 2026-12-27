@@ -30,7 +30,7 @@ function desktop(options: WorldOptions = {}) {
     camera,
     list,
     look: (id = list()[0]!.id, threadId = "t1", hash?: string) =>
-      views.look(threadId, id, hash === undefined ? undefined : { hash, sharp: false }, 0),
+      views.look(threadId, id, { ms: 0, px: 800, ...(hash && { seen: { hash, sharp: false } }) }),
     set: (next: {
       title?: string;
       document?: string;

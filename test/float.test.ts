@@ -31,6 +31,7 @@ const state: FloatState = {
   card: 1,
   isOver: false,
   isWatched: false,
+  isLost: false,
   hasCard: true,
   view,
 };
@@ -47,10 +48,14 @@ function daemon() {
     onEvent: (listener: typeof emit) => void (emit = listener),
   };
   const windows = new Map([["w", { pid: 7, windowId: 11 } as AppWindow]]);
-  const floats = new Floats(overlay, (_, id) => windows.get(id));
-  const press = (action: "open" | "close" | "off") =>
-    emit({ event: "float_button", chat: "a", view: "w", action });
-  return { floats, heard, press, windows };
+  const shown: string[] = [];
+  const floats = new Floats(overlay, {
+    shown: (_, id) => windows.get(id),
+    show: (_, id) => windows.has(id) && shown.push(id) > 0,
+  });
+  const press = (action: "open" | "close" | "off", view = "w") =>
+    emit({ event: "float_button", chat: "a", view, action });
+  return { floats, heard, press, windows, shown };
 }
 const picture = { mime: "image/jpeg", data: "one" } as const;
 
@@ -88,12 +93,15 @@ it("stays closed for the rest of the reply, and off until it is turned on again"
   expect(await floats.say({ ...state, card: 3 })).toEqual({ wants: false, isClosed: true });
 });
 
-it("passes a click on the picture on to its own session, once", async () => {
-  const { floats, press } = daemon();
+it("brings a window to the front when its picture is clicked, and tells the session about a tab, once", async () => {
+  const { floats, press, shown } = daemon();
   await floats.say(state);
   press("open");
+  expect(shown).toEqual(["w"]);
+  expect(await floats.say(state)).toEqual({ wants: true });
+  press("open", "t");
   expect(await floats.say({ ...state, threadId: "b" })).toEqual({ wants: true });
-  expect(await floats.say(state)).toEqual({ wants: true, opened: "w" });
+  expect(await floats.say(state)).toEqual({ wants: true, opened: "t" });
   expect(await floats.say(state)).toEqual({ wants: true });
 });
 
@@ -105,7 +113,7 @@ function server() {
   const show = vi.fn(async () => undefined);
   const source: Source = {
     views: async () => views,
-    look: vi.fn(async (_, seen, ms): Promise<Look> => {
+    look: vi.fn(async (_, { seen, ms }): Promise<Look> => {
       for (const end = Date.now() + ms; seen?.hash === picture && Date.now() < end;)
         await new Promise((resolve) => setTimeout(resolve, 20));
       const isNew = seen?.hash !== picture;

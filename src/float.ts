@@ -8,7 +8,7 @@ import * as NodePath from "node:path";
 import type { Overlay } from "./overlay.ts";
 import { computerHome, ensurePrivateDir } from "./paths.ts";
 import type { Ask, Glance, Picture, PreviewSession } from "./preview/session.ts";
-import type { AppWindow } from "./windows.ts";
+import type { Views } from "./views.ts";
 
 /** What a session has to show at the moment. */
 export interface FloatState extends Glance {
@@ -17,6 +17,8 @@ export interface FloatState extends Glance {
   readonly from: number;
   /** The chat can show the preview itself. */
   readonly hasCard: boolean;
+  /** There has been no new picture for a while, though there should be. */
+  readonly isLost: boolean;
   /** A new picture of the view, once `wants` has been answered. */
   readonly picture?: Picture;
 }
@@ -24,7 +26,7 @@ export interface FloatState extends Glance {
 export interface FloatAnswer {
   /** The window is this session's: it needs pictures. */
   readonly wants: boolean;
-  /** The view whose picture the user has clicked on, to have the real one. */
+  /** The tab whose picture the user has clicked on, to have the real one. */
   readonly opened?: string;
   /** The user wants no window for this card. There is nothing to say until the agent starts something else. */
   readonly isClosed?: true;
@@ -33,6 +35,8 @@ export interface FloatAnswer {
 /** How often a session says what it has: with a new picture sooner, and while nobody wants one less often. */
 const TICK_MS = 250;
 const REST_MS = 500;
+/** It is up to 348 points wide, on displays with two pixels to the point. */
+const PX = 700;
 
 const switchPath = () => NodePath.join(computerHome(), "no-floating-window");
 /** Whether the user has turned it off. */
@@ -46,7 +50,7 @@ export function setFloat(on: boolean): void {
 /** The daemon's side: passes on what the sessions say, except for those the user has sent away. */
 export class Floats {
   private readonly overlay: Overlay;
-  private readonly windowOf: (threadId: string, view: string) => AppWindow | undefined;
+  private readonly views: Pick<Views, "shown" | "show">;
   /** The card each session is at, and the one whose window the user has closed: it stays away until the next one. */
   private readonly cards = new Map<string, number>();
   private readonly closed = new Map<string, number>();
@@ -54,27 +58,27 @@ export class Floats {
   /** The sessions the overlay knows of. */
   private readonly told = new Set<string>();
 
-  /** `windowOf`: the window of a view, as long as it may be shown. */
-  constructor(overlay: Overlay, windowOf: Floats["windowOf"]) {
+  constructor(overlay: Overlay, views: Floats["views"]) {
     this.overlay = overlay;
-    this.windowOf = windowOf;
+    this.views = views;
     overlay.onEvent((event) => {
       if (event.event !== "float_button") return;
       const { chat, view, action } = event;
-      if (action === "open") this.opened.set(chat, view);
-      else this.closed.set(chat, this.cards.get(chat) ?? 0);
+      if (action !== "open") this.closed.set(chat, this.cards.get(chat) ?? 0);
+      // A tab is for the browser to show.
+      else if (!views.show(chat, view)) this.opened.set(chat, view);
       if (action === "off") setFloat(false);
     });
   }
 
   async say(state: FloatState): Promise<FloatAnswer> {
-    const { threadId, from, card, isOver, isWatched, hasCard, view, picture } = state;
+    const { threadId, from, card, isOver, isWatched, isLost, hasCard, view, picture } = state;
     const opened = this.opened.get(threadId);
     this.opened.delete(threadId);
     this.cards.set(threadId, card);
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
     const answer = { ...(opened ? { opened } : {}), ...(isClosed ? { isClosed } : {}) };
-    const window = view?.kind === "window" ? this.windowOf(threadId, view.id) : undefined;
+    const window = view?.kind === "window" ? this.views.shown(threadId, view.id) : undefined;
     // Meanwhile the user may have taken the window.
     const isShown = view && (view.kind === "tab" || window);
     if (isOver || isClosed || !isShown) {
@@ -83,7 +87,8 @@ export class Floats {
     }
     const { id, state: _, ...about } = view;
     const { pid, windowId } = window ?? {};
-    const message = { ...about, view: id, from, hasCard, isWatched, pid, windowId, picture };
+    const who = { from, hasCard, isWatched };
+    const message = { ...who, ...about, view: id, isLost, pid, windowId, picture };
     this.told.add(threadId);
     return { wants: await this.overlay.float(threadId, message), ...answer };
   }
@@ -101,7 +106,7 @@ export class Floats {
 /** The MCP server's side. Call what it returns whenever the agent starts something. */
 export function floatFor(
   session: PreviewSession,
-  say: (state: Glance & { picture?: Picture }) => Promise<FloatAnswer>,
+  say: (state: Omit<FloatState, "threadId" | "from" | "hasCard">) => Promise<FloatAnswer>,
 ): () => void {
   const viewer = randomUUID();
   let isRunning = false;
@@ -114,12 +119,13 @@ export function floatFor(
     for (;;) {
       const started = starts;
       // Of the view the agent is in, whichever that is by then.
-      const look = wants ? await session.look({ viewer, ...has, ms: TICK_MS }) : undefined;
+      const look = wants ? await session.look({ viewer, ...has, ms: TICK_MS, px: PX }) : undefined;
       const now = await session.glance();
       if (now.isOver && !hasSaid) return;
       const isSame = look !== undefined && look.view === now.view?.id;
       const picture = isSame ? look.picture : undefined;
-      const answer = await say({ ...now, ...(picture ? { picture } : {}) });
+      const isLost = look?.state === "lost";
+      const answer = await say({ ...now, isLost, ...(picture ? { picture } : {}) });
       hasSaid = true;
       if (answer.opened) void session.show(answer.opened).catch(() => undefined);
       // Unless the agent has started something else just now.

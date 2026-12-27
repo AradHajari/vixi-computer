@@ -548,7 +548,12 @@
 
       const viewer = crypto.getRandomValues(new Uint32Array(2)).join("");
       async function ask(params) {
-        const query = new URLSearchParams({ card, viewer });
+        const width = params.small ? 200 : document.documentElement.clientWidth;
+        const query = new URLSearchParams({
+          card,
+          viewer,
+          px: Math.ceil(width * devicePixelRatio),
+        });
         for (const [name, value] of Object.entries(params)) if (value) query.set(name, value);
         const uri = boot.base + "?" + query;
         const result = asksWithTool
@@ -715,8 +720,8 @@
             isFailing = false;
             isKnown = true;
           } catch ({ message }) {
-            // After a computer has slept, nothing has been silent for longer than one question.
-            if (!isFailing) answeredAt = Math.max(answeredAt, Date.now() - LATE_MS);
+            // After a computer has slept, nothing has been silent for as long as the clock says.
+            if (!isFailing) answeredAt = Math.max(answeredAt, Date.now() - SLOW_MS);
             isFailing = true;
             const silent = Date.now() - answeredAt;
             const isStopped = /not running|unknown resource/i.test(message);

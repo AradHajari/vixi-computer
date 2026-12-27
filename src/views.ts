@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Desk } from "./desk.ts";
 import type { Handoffs } from "./handoff.ts";
 import { isBlockedApp, isProtectedApp } from "./policy.ts";
-import type { Look, Picture, Seen, View } from "./preview/session.ts";
+import type { Look, Picture, Seen, View, Wish } from "./preview/session.ts";
 import { privateIn } from "./private.ts";
 import { Refused } from "./protocol.ts";
 import type { Reader } from "./reader.ts";
@@ -17,6 +17,8 @@ export interface CameraRequest extends Partial<Seen> {
   /** The process of Vixi's own overlay: its panels belong in the picture. */
   readonly overlay?: number;
   readonly ms: number;
+  /** The most pixels across that a picture has while things move. */
+  readonly px: number;
 }
 
 /** What the native helper sees. Without `hash` it could not look. */
@@ -117,8 +119,7 @@ export class Views {
   async look(
     threadId: string,
     id: string,
-    seen: Seen | undefined,
-    ms: number,
+    { seen, ms, px }: Wish,
     signal?: AbortSignal,
   ): Promise<Look> {
     const { overlay } = this.desk;
@@ -140,6 +141,7 @@ export class Views {
           windowId,
           ...(overlay.pid === undefined ? {} : { overlay: overlay.pid }),
           ...seen,
+          px,
           ms: known.checking ? Math.min(left, SOON_MS) : left,
         },
         signal,
@@ -167,9 +169,11 @@ export class Views {
     return { state: "busy" };
   }
 
-  show(threadId: string, id: string): void {
+  /** Brings its window to the front. Whether there is one. */
+  show(threadId: string, id: string): boolean {
     const window = this.find(threadId, id);
     if (window) this.desk.bringForward(window.windowId);
+    return window !== undefined;
   }
 
   isWatching(windowId: number): boolean {

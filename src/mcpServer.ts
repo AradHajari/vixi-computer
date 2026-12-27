@@ -8,7 +8,7 @@ import * as NodeURL from "node:url";
 import { connectDaemon, defaultSocketPath, type DaemonCall, type DaemonClient } from "./client.ts";
 import { isAlwaysAskReason } from "./consent.ts";
 import { startConsentPage, type ConsentPageHandle } from "./consentPage.ts";
-import { floatFor, type FloatAnswer } from "./float.ts";
+import { floatFor, isFloatOff, type FloatAnswer } from "./float.ts";
 import { createPreviewApp, isPerCall } from "./preview/app.ts";
 import type { Look, Source, View } from "./preview/session.ts";
 import type {
@@ -414,10 +414,10 @@ export async function runMcpServer(options: {
             { timeoutMs: VIEWS_MS },
           )) as View[])
         : [],
-    look: async (view, seen, ms) => {
+    look: async (view, wish) => {
       if (!daemon) return { state: "gone" };
-      const params = { threadId, view, ms, ...(seen ? { seen } : {}) };
-      const options = { timeoutMs: ms + VIEWS_MS };
+      const params = { threadId, view, wish };
+      const options = { timeoutMs: wish.ms + VIEWS_MS };
       return (await daemon.request({ method: "views.look", params }, options)) as Look;
     },
     show: async (view) => {
@@ -442,7 +442,7 @@ export async function runMcpServer(options: {
   ): Promise<T> => {
     signal.throwIfAborted();
     const result = preview.work(name, meta, run, signal);
-    if (process.platform === "darwin" || process.platform === "win32") float();
+    if (process.platform !== "linux" && !isFloatOff()) float();
     return result;
   };
   const write = (message: JsonRpc | { jsonrpc: "2.0"; id: null; error: unknown }) =>

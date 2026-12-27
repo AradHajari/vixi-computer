@@ -21,6 +21,8 @@ struct FloatMessage: Decodable {
   let at: Double
   let place: Int
   let count: Int
+  /// There has been no new picture for a while, though there should be.
+  let isLost: Bool
   /// Where the browser window is, from the top left of the main screen, if the tab is the one on top in it.
   let bounds: [Double]?
   let pid: pid_t?
@@ -80,6 +82,8 @@ final class Floating {
   private static let pause = 3000.0
   /// Most of a window is enough to follow what happens in it.
   private static let enough = 0.5
+  /// For whoever records how Vixi works.
+  static let mayBeShared = ProcessInfo.processInfo.environment["VIXI_COMPUTER_SHARED_FLOAT"] == "1"
 
   private let panel = FloatingPanel()
   private var chats: [String: Chat] = [:]
@@ -169,9 +173,14 @@ final class Floating {
 
   /// The app that has the chat: the nearest parent that is one with windows.
   private static func host(of process: pid_t) -> pid_t? {
+    parents(of: process) { NSRunningApplication(processIdentifier: $0)?.activationPolicy == .regular }
+  }
+
+  /// The first of a process and its parents that is meant.
+  private static func parents(of process: pid_t, first isMeant: (pid_t) -> Bool) -> pid_t? {
     var pid = process
     while pid > 1 {
-      if NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular { return pid }
+      if isMeant(pid) { return pid }
       var info = kinfo_proc()
       var size = MemoryLayout<kinfo_proc>.stride
       var name = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
@@ -193,14 +202,12 @@ final class Floating {
       let session = CGSessionCopyCurrentDictionary() as? [String: Any]
       let isThere = session?[kCGSessionOnConsoleKey as String] as? Bool == true
       let isLocked = session?["CGSSessionScreenIsLocked"] as? Bool == true
-      return !isThere || isLocked || !mayBeShared && isWatched?() == true
+      return !isThere || isLocked || !Floating.mayBeShared && isWatched?() == true
     }()
     /// Whether the screen is shared or recorded. There is no public way to ask.
     private static let isWatched = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSIsScreenWatcherPresent").map {
       unsafeBitCast($0, to: (@convention(c) () -> Bool).self)
     }
-    /// For whoever records how Vixi works.
-    private static let mayBeShared = ProcessInfo.processInfo.environment["VIXI_COMPUTER_SHARED_FLOAT"] == "1"
 
     /// The browser does not say which of the Mac's windows it means, but it is one of an app for web pages, in the same place.
     func isBrowserSeen(at bounds: [Double]) -> Bool {
@@ -210,13 +217,13 @@ final class Floating {
         abs(frame.minX - place.minX) <= 2 && abs(frame.maxX - place.maxX) <= 2
           && abs(frame.minY - place.minY) <= 2 && abs(frame.maxY - place.maxY) <= 2
       }
-      return isSeen { isThere($0.frame) && Self.browsers.contains($0.pid) }
+      return isSeen { window in
+        isThere(window.frame)
+          && NSRunningApplication(processIdentifier: window.pid)?.bundleURL.map { Self.browsers.contains($0.standardized) } == true
+      }
     }
-    private static var browsers: Set<pid_t> {
-      let apps = Set(NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).map(\.standardized))
-      let running = NSWorkspace.shared.runningApplications
-      return Set(running.filter { $0.bundleURL.map { apps.contains($0.standardized) } == true }.map(\.processIdentifier))
-    }
+    private static let browsers = Set(
+      NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!).map(\.standardized))
 
     /// Whether enough of one of these windows is uncovered.
     func isSeen(_ isMeant: (WindowInfo) -> Bool) -> Bool {
@@ -243,9 +250,14 @@ final class Floating {
 
     /// The user watches or shows something on a whole screen: a film, slides, a call.
     var isPresenting: Bool {
-      guard let front,
-        windows.contains(where: { window in window.pid == front && NSScreen.screens.contains { $0.frame == window.frame } })
-      else { return false }
+      // A full-screen window ends below a notch.
+      let isWhole = { (window: WindowInfo) in
+        NSScreen.screens.contains {
+          $0.frame.width == window.frame.width && $0.frame.contains(window.frame)
+            && window.frame.height >= $0.frame.height - $0.safeAreaInsets.top
+        }
+      }
+      guard let front, windows.contains(where: { $0.pid == front && isWhole($0) }) else { return false }
       var list: Unmanaged<CFDictionary>?
       guard IOPMCopyAssertionsByProcess(&list) == kIOReturnSuccess,
         let all = list?.takeRetainedValue() as? [NSNumber: [[String: Any]]]
@@ -253,7 +265,9 @@ final class Floating {
       return all.contains { pid, assertions in
         assertions.contains {
           let isDisplay = ($0[kIOPMAssertionTypeKey] as? String)?.contains("Display") == true
-          return isDisplay && (pid.int32Value == front || $0["AssertionOnBehalfOfPID"] as? Int32 == front)
+          // A browser has a process of its own for this.
+          return isDisplay
+            && ($0["AssertionOnBehalfOfPID"] as? Int32 == front || Floating.parents(of: pid.int32Value) { $0 == front } != nil)
         }
       }
     }

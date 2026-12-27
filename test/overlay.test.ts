@@ -80,7 +80,7 @@ describe("the overlay's client", () => {
     expect(await client.float("a")).toBe(false);
     expect(processes).toHaveLength(0);
     const about = { from: 42, view: "t", kind: "tab", title: "Shop" } as const;
-    const chat = { hasCard: true, isWatched: false };
+    const chat = { hasCard: true, isWatched: false, isLost: false };
     const asked = client.float("a", { ...about, ...chat, at: 1, place: 1, count: 1 });
     const { sent, says } = processes[0]!;
     await vi.advanceTimersByTimeAsync(0);

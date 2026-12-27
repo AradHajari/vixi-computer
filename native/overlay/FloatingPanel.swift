@@ -14,6 +14,9 @@ final class FloatingPanel: NSObject {
   private static let margin = 20.0
   private static let radius = 16.0
   private static let fade = 0.16
+  /// The colours of the chat card's dot.
+  private static let live = CGColor(srgbRed: 0.184, green: 0.749, blue: 0.502, alpha: 1)
+  private static let lost = CGColor(srgbRed: 0.898, green: 0.647, blue: 0.239, alpha: 1)
 
   /// "open", "close" or "off".
   var onAction: (String) -> Void = { _ in }
@@ -27,6 +30,7 @@ final class FloatingPanel: NSObject {
   private let bar = DragView()
   private let icon = NSImageView()
   private let title = NSTextField(labelWithString: "")
+  private let dot = NSView()
   private let count = NSTextField(labelWithString: "")
   private let close = CloseButton()
   private let picture = PictureView()
@@ -49,7 +53,11 @@ final class FloatingPanel: NSObject {
     for view in behind.reversed() { root.addSubview(view) }
     root.addSubview(card)
     for view in [bar, picture] { card.addSubview(view) }
-    for view in [icon, title, count, close] { bar.addSubview(view) }
+    for view in [icon, title, dot, count, close] { bar.addSubview(view) }
+    // Unlike the rest of the screen, it is only for the user: a call or a recording has it at most until it is noticed.
+    panel.sharingType = Floating.mayBeShared ? .readOnly : .none
+    dot.wantsLayer = true
+    dot.layer?.cornerRadius = 3
     title.font = .systemFont(ofSize: 12.5, weight: .medium)
     title.lineBreakMode = .byTruncatingTail
     count.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
@@ -80,6 +88,7 @@ final class FloatingPanel: NSObject {
     close.toolTip = strings.dismiss
     close.setAccessibilityLabel(strings.dismiss)
     label()
+    place()
   }
   private func label() { picture.setAccessibilityLabel("\(strings.show): \(title.stringValue)") }
 
@@ -99,6 +108,7 @@ final class FloatingPanel: NSObject {
     let isRenamed = title.stringValue != message.title || count.stringValue != number
     (title.stringValue, count.stringValue) = (message.title, number)
     if isRenamed { label() }
+    dot.layer?.backgroundColor = message.isLost ? Self.lost : Self.live
     if let picture { self.picture.show(picture) }
     lay(out: self.picture.size, cards: min(max(message.count, 1), 3))
     if isRenamed { place() }
@@ -117,7 +127,7 @@ final class FloatingPanel: NSObject {
     panel.orderOut(nil)
     picture.clear()
     close.leave()
-    grip = nil
+    (grip, laid) = (nil, nil)
   }
 
   // MARK: Layout
@@ -162,8 +172,10 @@ final class FloatingPanel: NSObject {
     }
     put(icon, 11, 10, 16, 16)
     title.alignment = strings.rtl ? .right : .left
-    let height = ceil(title.intrinsicContentSize.height)
-    put(title, 34, (Self.header - height) / 2, end - 8 - 34, height)
+    let size = title.intrinsicContentSize
+    let wide = min(ceil(size.width), max(0, end - 8 - 6 - 7 - 34))
+    put(title, 34, (Self.header - ceil(size.height)) / 2, wide, ceil(size.height))
+    put(dot, 34 + wide + 7, (Self.header - 6) / 2, 6, 6)
   }
 
   // MARK: Place
@@ -292,7 +304,8 @@ final class FloatingPanel: NSObject {
       CATransaction.setDisableActions(true)
       image.contents = picture.image
       image.frame = CGRect(origin: .zero, size: size)
-      image.cornerRadius = picture.radius
+      // A tab has square ones, and gets those of the card around it.
+      image.cornerRadius = picture.radius > 0 ? picture.radius : FloatingPanel.radius - FloatingPanel.inset
       CATransaction.commit()
     }
     func clear() { image.contents = nil }

@@ -95,6 +95,7 @@ export function createPreviewApp(o: {
           view: text("view"),
           version: text("version"),
           seen: text("seen"),
+          px: Math.min(Math.max(Number(ask.get("px")) || 1600, 200), 8000),
           small: ask.has("small"),
           left: left === "hidden" || left === "scrolled" ? left : undefined,
         },

@@ -334,7 +334,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     ...(native ? { camera: (request, signal) => native.look(request, signal) } : {}),
   });
 
-  const floats = new Floats(overlay, (threadId, view) => engine.views.shown(threadId, view));
+  const floats = new Floats(overlay, engine.views);
 
   let shuttingDown = false;
   let server: NodeNet.Server;
@@ -444,8 +444,8 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       case "views.list":
         return engine.views.list(request.params.threadId);
       case "views.look": {
-        const { threadId, view, seen, ms } = request.params;
-        return engine.views.look(threadId, view, seen, Math.min(ms, 5000), left);
+        const { threadId, view, wish } = request.params;
+        return engine.views.look(threadId, view, { ...wish, ms: Math.min(wish.ms, 5000) }, left);
       }
       case "views.show":
         engine.views.show(request.params.threadId, request.params.view);

@@ -56,7 +56,7 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 | `consent.respond`    | `{ requestId, scope }`                   | `{ ok }`, false if expired or answered                                                |
 | `stop`               | `{ threadId? }`                          | `{ cancelled, released }`, all sessions if omitted                                    |
 | `views.list`         | `{ threadId }`                           | The session's windows, as [views](#views)                                             |
-| `views.look`         | `{ threadId, view, seen?, ms }`          | What one looks like, once that is no longer `seen`, at the latest after `ms`          |
+| `views.look`         | `{ threadId, view, wish }`               | What one looks like. `wish` is `{ seen?, ms, px }`                                    |
 | `views.show`         | `{ threadId, view }`                     | Brings the real window to the front                                                   |
 | `float`              | [What a session is in](#floating-window) | `{ wants, opened?, isClosed? }`                                                       |
 | `stream.subscribe`   | `{ windowId, maxFps? }`                  | `{ streamId }`, 0.5–30 fps, default 8                                                 |
@@ -86,7 +86,9 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
 - A view is `{ id, kind: "window", title, at, state }`. `state` is `live`, `held` (Stop, Take over
   or a handoff) or `private` (blocked and protected apps). `at` is when the last call that used it
   started.
-- A look is `{ state: "live", hash, sharp, picture? }` or `{ state }` with `held`, `private`,
+- A look is answered once the window is no longer as in `seen`, at the latest after `ms`. While things
+  move, a picture is at most `px` pixels wide, as many as somebody can see of it.
+- Its answer is `{ state: "live", hash, sharp, picture? }` or `{ state }` with `held`, `private`,
   `gone` or `busy` (no telling at the moment). Without `picture` it still looks as in `seen`,
   which is `{ hash, sharp }`.
 - A picture leaves the daemon only while Vixi has the window, and only after a check for private
@@ -106,13 +108,14 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
 
 For when the user sees neither the chat nor the real window on macOS or Windows. While there is work, each
 MCP server sends `float` twice a second, and four times or with every picture while they are wanted:
-`{ threadId, from, card, isOver, hasCard, isWatched, view?, picture? }`. `from` is its own process,
+`{ threadId, from, card, isOver, hasCard, isWatched, isLost, view?, picture? }`. `from` is its own process,
 `hasCard` that the client can show the preview in the chat, and `isWatched` that somebody has it before
 them. `view` is the newest [view](#views) if it may be shown, with its `place` and `count` in the stack
 and, of a tab on top in its window, `bounds`: left, top, width and height on the screen.
 
 - `wants` asks for pictures of that view, with the next messages. Without it none is sent.
-- `opened` says once which view's picture the user clicked. The server then brings the real thing forward.
+- `isLost` turns the dot next to the title from green to amber: there should be new pictures, and are none.
+- A click on the picture brings the real thing forward. Of a tab, `opened` tells the server once to do that.
 - `isClosed` says that the user wants no window for this card. The server rests until the next call.
 - After `isOver`, a disconnect or 2 s of silence the window goes. The daemon passes on no picture of a
   window that the session has no longer.
@@ -193,8 +196,8 @@ coordinates use points from the window's top left.
 cursor in the corner. `to` and `ms` set drag destination and duration, `up` sets scroll direction,
 and `live` tracks the pen without gliding.
 
-`float` has `from`, `hasCard`, `isWatched`, `view`, `kind`, `title`, `at`, `place`, `count` and, when
-known, `bounds` (a tab), `pid`, `windowId` and `picture`. The overlay shows one chat's view once, for
+`float` has `from`, `hasCard`, `isWatched`, `isLost`, `view`, `kind`, `title`, `at`, `place`, `count` and,
+when known, `bounds` (a tab), `pid`, `windowId` and `picture`. The overlay shows one chat's view once, for
 1.5 s,
 
 - the app with the chat (the nearest parent of `from` with windows) is not in front, and is mostly
@@ -236,7 +239,7 @@ Codes include `invalid`, `not_found`, `not_trusted`, `unsupported`, `user_active
 
 | Request                                                             | Answer                                                                                                                                    |
 | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `{ look: { pid, windowId, overlay?, hash?, sharp?, ms } }`          | [`{ title, document?, hash, sharp, width, corner, mime?, data? }`](#look), `{ gone: true }`, `{ locked: true }`, or `{}` if it can't look |
+| `{ look: { pid, windowId, overlay?, hash?, sharp?, ms, px? } }`     | [`{ title, document?, hash, sharp, width, corner, mime?, data? }`](#look), `{ gone: true }`, `{ locked: true }`, or `{}` if it can't look |
 | `{ user: true }`                                                    | `{ idleMs, pid?, windowId?, locked? }`                                                                                                    |
 | `{ lock: true }`                                                    | `{ locked? }`. Retry unknown once, then assume locked                                                                                     |
 | `{ screen: true }`                                                  | `{ apps? }` with `id` and `name` across visible layers, excluding transparent, tiny and status-bar icon windows                           |
@@ -288,8 +291,8 @@ else is in it, not even another window of the same app right over it. A sheet or
 cut off at the window's edge. On macOS it works on another Space and for a minimized window too,
 there without the overlay.
 
-It is JPEG at quality 90 (`sharp: false`), falling back to 70 then 40 above 2.2 MB.
-Once the window has looked the same for 0.6 s, one PNG
+It is JPEG at quality 90 (`sharp: false`), scaled down to `px` pixels across, or at 70 or 40 if it is
+too large. Once the window has looked the same for 0.6 s, one PNG
 with every pixel follows (`sharp: true`), or JPEG at quality 98 if that is over 2.2 MB or 9 megapixels.
 `width` is the window's in points, and `corner` the radius of its corners as a part of that.
 

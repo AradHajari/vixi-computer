@@ -60,6 +60,7 @@ export interface FloatMessage {
   readonly at: number;
   readonly place: number;
   readonly count: number;
+  readonly isLost: boolean;
   /** Where the browser window with the tab is, if the tab is the one on top in it. */
   readonly bounds?: Bounds | undefined;
   readonly pid?: number | undefined;
