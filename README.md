@@ -19,7 +19,8 @@ _**1× real time** (4 min 13 s). More demos at [tavix.dev/computer](https://tavi
   Linux (GTK3/Cairo) draw a red outline and glide a labelled cursor into place before acting.
   **Take over** and **Stop** sit on the window in 23 languages.
 - **Watch it live in the chat.** In T3 Code, Vixi and other clients with MCP Apps, a card shows the
-  real window as the agent works in it (macOS). [How it works](docs/ARCHITECTURE.md#9-live-preview).
+  real window as the agent works in it on macOS and Windows.
+  [How it works](docs/ARCHITECTURE.md#9-live-preview).
 - **Draw and edit without stealing input.** Paint continuous strokes in Krita, build spreadsheets
   in LibreOffice Calc, or model in 3D in Blender. Cross-platform zero-interference bridges for
   Krita (`pykrita`) and LibreOffice Calc (UNO) let Vixi paint and edit live on Windows and Linux

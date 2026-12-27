@@ -80,7 +80,7 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 
 ### Views
 
-For the live preview. macOS only so far: elsewhere the list is empty. Types are in
+The live preview lists windows on macOS and Windows. On Linux the list is empty. Types are in
 [session.ts](../src/preview/session.ts).
 
 - A view is `{ id, kind: "window", title, at, state }`. `state` is `live`, `held` (Stop, Take over
@@ -269,13 +269,17 @@ becomes `user_active`.
 
 ### `look`
 
+On Windows the request is `{ id, op: "look", pid, windowId, overlay?, hash?, sharp?, ms }`.
+The helper returns the answer in `value`. A closed window or a different owner gives
+`{ gone: true }`, a locked desktop `{ locked: true }`, and a minimized window or no frame `{}`.
+
 Waits until the window no longer looks as in `hash`, at the latest `ms`. Coming back within 33 ms of
 the last one, it waits. It ends when the connection does.
 
 The picture is one snapshot of what belongs to the window: its sheets, popovers and other attached
 windows, its app's menu on it and, from process `overlay`, the panels named `vixi:<windowId>`. Nothing
 else is in it, not even another window of the same app right over it. A sheet or menu that sticks out is
-cut off at the window's edge. It works on another Space and for a minimized window too, there without the
+cut off at the window's edge. On macOS it works on another Space and for a minimized window too, there without the
 overlay.
 
 It is JPEG at quality 90 (`sharp: false`). Once the window has looked the same for 0.6 s, one PNG

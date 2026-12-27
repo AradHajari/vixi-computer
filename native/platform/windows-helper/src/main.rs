@@ -2,6 +2,7 @@
 
 mod guard;
 mod input;
+mod look;
 mod uia;
 mod win32;
 
@@ -50,6 +51,7 @@ fn main() {
         write_json_line(&event_out, &ev);
     })));
     let uia = UiaWorker::spawn();
+    let cameras = look::Cameras::default();
 
     let cancels: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::new(Mutex::new(HashMap::new()));
     let (input_tx, input_rx) = mpsc::channel::<InputTask>();
@@ -114,6 +116,16 @@ fn main() {
         };
         let id = req.id;
         match req.op {
+            HelperOp::Look(request) => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                cancels.lock().unwrap().insert(id, Arc::clone(&cancel));
+                let cancels = Arc::clone(&cancels);
+                let out = Arc::clone(&stdout);
+                cameras.ask(request, cancel, move |shot| {
+                    cancels.lock().unwrap().remove(&id);
+                    write_json_line(&out, &HelperReply::ok(id, shot));
+                });
+            }
             HelperOp::Lock => {
                 write_json_line(&stdout, &HelperReply::ok(id, json!({ "locked": is_desktop_locked() })));
             }

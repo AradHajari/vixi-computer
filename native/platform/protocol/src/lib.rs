@@ -85,8 +85,20 @@ pub struct NativeKeysArg {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookArg {
+    pub pid: u32,
+    pub window_id: u64,
+    pub overlay: Option<u32>,
+    pub hash: Option<String>,
+    pub sharp: Option<bool>,
+    pub ms: f64,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum HelperOp {
+    Look(LookArg),
     User,
     Lock,
     Screen,

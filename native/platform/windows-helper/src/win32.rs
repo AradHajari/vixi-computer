@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WinRect {
     pub x: i32,
     pub y: i32,

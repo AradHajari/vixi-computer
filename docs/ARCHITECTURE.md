@@ -215,11 +215,15 @@ The chat shows the window an agent works in as it is, in clients with
 - [`Look.swift`](../native/app/Look.swift) takes the pictures inside the app that has Screen
   Recording. It snapshots the window with what belongs to it: its sheets, its menus and Vixi's overlay,
   so the border and the cursor in the picture are the real ones. Other windows of the app are not in it.
+- On Windows, [`look.rs`](../native/platform/windows-helper/src/look.rs) uses Windows Graphics
+  Capture for the window, its dialogs and menus and that window's overlay panels. It combines
+  their pixels in stacking order, even when another app covers the window. Each watched window
+  has its own worker. Its capture sessions close two seconds after the last request.
 - [`Views`](../src/views.ts) decides in the daemon which windows a session may see. Stop, Take over,
   a handoff, a blocked or protected app, a private file and the lock screen each end the picture at
   once. A window that changes is checked again and again while somebody looks, in up to a quarter of the
   time.
-- Nothing is captured while nobody looks.
+- Capture starts only when somebody looks.
 - The [floating window](../native/overlay/Floating.swift) shows the same picture when the user sees
   neither the chat nor the real window, on macOS so far. Only the overlay knows what is on the screens, so
   it decides, and [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.

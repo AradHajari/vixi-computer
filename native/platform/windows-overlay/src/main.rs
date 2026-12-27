@@ -602,6 +602,14 @@ impl AppState {
             let glass_hwnd = create_layered_window(w!("VixiOverlayGlass"), true);
             let bar_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive);
             let banner_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive);
+            // A preview must never borrow a panel from another overlapping session.
+            for panel in [glass_hwnd, bar_hwnd, banner_hwnd] {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
+                        panel, w!("VixiTarget"), windows::Win32::Foundation::HANDLE(target_hwnd.0),
+                    );
+                }
+            }
             self.hwnd_to_window.insert(bar_hwnd.0 as usize, (wid, SurfaceKind::Bar));
             self.hwnd_to_window.insert(banner_hwnd.0 as usize, (wid, SurfaceKind::Banner));
             let bounds = query_bounds(target_hwnd);

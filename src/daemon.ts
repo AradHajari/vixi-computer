@@ -331,7 +331,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
             ...(process.platform === "win32" ? { isLocked: async () => true } : {}),
           }),
     reloadBlocked: () => blockApps(readBlocked(home)),
-    ...(app ? { camera: (request, signal) => app.look(request, signal) } : {}),
+    ...(native ? { camera: (request, signal) => native.look(request, signal) } : {}),
   });
 
   const floats = new Floats(overlay, (threadId, view) => engine.views.shown(threadId, view));
