@@ -32,14 +32,24 @@ async function session() {
       else calls.push(request);
     }
   });
-  const driver = await McpStdioDriver.start({ command: "cua-driver", spawn: () => child });
+  const spawn = vi.fn(() => child);
+  const driver = await McpStdioDriver.start({ command: "cua-driver", spawn });
   const tools = () => calls.filter((c) => c.method === "tools/call").map((c) => c.params.name);
-  return { driver, child, calls, tools, reply };
+  return { driver, child, calls, tools, reply, spawn };
 }
 
 const later = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("a driver session", () => {
+  it("draws no cursor of its own next to Vixi's", async () => {
+    const { spawn } = await session();
+    expect(spawn).toHaveBeenCalledWith(
+      "cua-driver",
+      expect.arrayContaining(["--no-overlay"]),
+      expect.anything(),
+    );
+  });
+
   it("sends one call at a time, in order", async () => {
     const { driver, calls, tools, reply } = await session();
     const both = [driver.call("click", {}), driver.call("scroll", {})];
