@@ -74,7 +74,7 @@ enum WindowServer {
 
   private static let connection = symbol("SLSMainConnectionID", as: (@convention(c) () -> Int32).self)?() ?? 0
   /// For questions from another thread. AppKit has the first one: a question on it while AppKit moves a panel makes the window
-  /// server wait for half a second.
+  /// server wait for half a second. The same one where macOS gives no other.
   private static let second = {
     var second = connection
     _ = symbol("SLSNewConnection", as: (@convention(c) (Int32, UnsafeMutablePointer<Int32>) -> Int32).self)?(0, &second)
@@ -123,8 +123,20 @@ enum WindowServer {
   static func glance(_ window: UInt32) -> Glance? { glances([window])[window] }
 
   /// All of it with one question. The window server lets each wait, the longest just when it begins to move a window, and
-  /// between two answers everything may be different. `isAside`: from another thread than the main one.
-  static func glances(_ windows: [UInt32], isAside: Bool = false) -> [UInt32: Glance] {
+  /// between two answers everything may be different.
+  static func glances(_ windows: [UInt32]) -> [UInt32: Glance] { glances(windows, on: connection) }
+
+  /// The main thread does not wait, where macOS allows that, and is told.
+  static func glances(_ windows: [UInt32], _ tell: @escaping ([UInt32: Glance]) -> Void) {
+    guard isKnown, second != connection else { return tell(glances(windows)) }
+    questions.async {
+      let now = glances(windows, on: second)
+      DispatchQueue.main.async { tell(now) }
+    }
+  }
+  private static let questions = DispatchQueue(label: "questions", qos: .userInteractive, attributes: .concurrent)
+
+  private static func glances(_ windows: [UInt32], on connection: Int32) -> [UInt32: Glance] {
     var all: [UInt32: Glance] = [:]
     guard isKnown else {
       for info in windows.compactMap(WindowInfo.init) {
@@ -132,8 +144,7 @@ enum WindowServer {
       }
       return all
     }
-    guard
-      let result = query!(isAside ? second : connection, windows as CFArray, Int32(windows.count))?.takeRetainedValue(),
+    guard let result = query!(connection, windows as CFArray, Int32(windows.count))?.takeRetainedValue(),
       let window = answer!(result)?.takeRetainedValue()
     else { return all }
     while next!(window) {

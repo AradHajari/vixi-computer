@@ -20,7 +20,6 @@ final class Session {
   /// All is as it should be until something changes.
   private var isSettled = false
   private var last: Glance?
-  private static let questions = DispatchQueue(label: "questions", qos: .userInteractive, attributes: .concurrent)
   /// One question at a time, and what was told in the meantime.
   private var isAsking = false
   private var waiting: WindowServer.Change?
@@ -111,8 +110,8 @@ final class Session {
   var needsEveryFrame: Bool { isHere || !isSettled || CACurrentMediaTime() - goneAt < Self.away }
   func look() { if !isAsking { follow(.frame) } }
 
-  /// Follows the window. It asks away from the main thread: while macOS takes a window to full screen an answer can take half
-  /// a second, and the event that says so has to be heard.
+  /// Follows the window. It does not wait for the answer: while macOS takes a window to full screen that can take half a
+  /// second, and the event that says so has to be heard.
   func follow(_ change: WindowServer.Change) {
     // The border is still on the Space that the window has left, and goes without a question.
     if change == .left { hide() }
@@ -121,18 +120,15 @@ final class Session {
       return
     }
     isAsking = true
-    Self.questions.async { [self, windows] in
-      let now = WindowServer.glances(windows, isAside: true)
-      DispatchQueue.main.async { [self] in
-        isAsking = false
-        guard !isClosed else { return }
-        if change != .frame || !isSettled || now[id] != last { follow(change, now) }
-        if let next = waiting {
-          waiting = nil
-          follow(next)
-        }
-        onFollowed()
+    WindowServer.glances(windows) { [self] now in
+      isAsking = false
+      guard !isClosed else { return }
+      if change != .frame || !isSettled || now[id] != last { follow(change, now) }
+      if let next = waiting {
+        waiting = nil
+        follow(next)
       }
+      onFollowed()
     }
   }
 
