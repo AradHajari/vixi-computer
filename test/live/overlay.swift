@@ -128,18 +128,19 @@ private func look(_ hash: String? = nil, ms: Double = 0) -> [String: Any?] {
 }
 /// How many pixels of a picture are quite red, quite green, and of the colour of the border on its left edge.
 private func colors(_ answer: [String: Any?]) -> (red: Int, green: Int, border: Bool) {
-  guard let text = answer["data"] as? String, let bitmap = NSBitmapImageRep(data: Data(base64Encoded: text)!) else {
-    return (0, 0, false)
-  }
+  // A picture has the colours of its display, and `colorAt` gives their bare numbers.
+  guard let text = answer["data"] as? String,
+    let bitmap = NSBitmapImageRep(data: Data(base64Encoded: text)!)?.converting(to: .sRGB, renderingIntent: .default)
+  else { return (0, 0, false) }
   var (red, green) = (0, 0)
   for x in stride(from: 0, to: bitmap.pixelsWide, by: 8) {
     for y in stride(from: 0, to: bitmap.pixelsHigh, by: 8) {
-      let color = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
+      let color = bitmap.colorAt(x: x, y: y)!
       if color.redComponent > 0.85, color.greenComponent < 0.2, color.blueComponent < 0.15 { red += 1 }
       if color.greenComponent > 0.85, color.redComponent < 0.5, color.blueComponent < 0.5 { green += 1 }
     }
   }
-  let edge = bitmap.colorAt(x: 2, y: bitmap.pixelsHigh / 2)!.usingColorSpace(.sRGB)!
+  let edge = bitmap.colorAt(x: 2, y: bitmap.pixelsHigh / 2)!
   return (red, green, edge.redComponent > 0.7 && edge.greenComponent < 0.6)
 }
 private func checkPicture(_ place: String) {
@@ -206,8 +207,7 @@ private func press(_ label: String) -> Bool {
   return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
 }
 
-private func checkFloating(_ heard: Heard) {
-  let picture = look()
+private func checkFloating(_ heard: Heard, _ picture: [String: Any?]) {
   let front = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
   let name = "Vixi Preview"
   DispatchQueue.main.sync { window.orderFrontRegardless() }
@@ -277,14 +277,16 @@ Thread.detachNewThread {
   DispatchQueue.main.sync { window.setFrameOrigin(NSPoint(x: 300, y: 200)) }
   pause(0.4)
   checkPicture("moved")
+  check("another process's window is gone", Look.answer(
+    Look.Request(pid: 1, windowId: id, overlay: nil, hash: nil, sharp: false, ms: 0)) { false }["gone"] != nil)
+  // For the floating window: there is none of a window that is out.
+  let picture = look()
   DispatchQueue.main.sync { window.orderOut(nil) }
   pause(0.6)
   let worst = watch.end()
   check("never a border without its window (\(Int(worst * 1000)) ms)", worst < tick)
   say(["op": "remove", "windowId": id])
-  checkFloating(heard)
-  check("another process's window is gone", Look.answer(
-    Look.Request(pid: 1, windowId: id, overlay: nil, hash: nil, sharp: false, ms: 0)) { false }["gone"] != nil)
+  checkFloating(heard, picture)
   overlay.terminate()
   exit(failures == 0 ? 0 : 1)
 }
