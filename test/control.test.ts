@@ -5,6 +5,7 @@ import { noOverlay } from "../src/overlay.ts";
 import { answer, result, settle, world } from "./helpers.ts";
 
 type Call = Parameters<WindowControl["leave"]>[1];
+const notes = { windowId: 11, pid: 1, name: "Notes" };
 const save = { app: "Notes", steps: [{ tool: "click", name: "Save" }] };
 const two = { app: "Notes", steps: [...save.steps, ...save.steps] };
 const button = (action: "stop" | "takeover" | "handback" | "dismiss" | "handoff_continue") =>
@@ -124,11 +125,11 @@ describe("the outline", () => {
   it("stays for a call that began after the agent let go during another one", async () => {
     const control = new WindowControl({ ...noOverlay, remove: () => log.push("remove") });
     const log: string[] = [];
-    const call = (): Call => ({ caller: { threadId: "a" } });
+    const call = (): Call => ({ caller: { threadId: "a" }, startedAt: 0 });
     const [one, two] = [call(), call()];
-    control.enter(11, "Notes", one);
+    control.enter(notes, one);
     control.releaseThread("a");
-    control.enter(11, "Notes", two);
+    control.enter(notes, two);
     control.leave(11, one);
     await vi.advanceTimersByTimeAsync(RELEASE_MS);
     expect(log).toEqual(["remove"]);
@@ -137,13 +138,43 @@ describe("the outline", () => {
     expect(log).toEqual(["remove", "remove"]);
   });
 
+  it("is another one when macOS gives its number to another app", () => {
+    const log: string[] = [];
+    const control = new WindowControl({ ...noOverlay, remove: () => log.push("remove") });
+    const call: Call = { caller: { threadId: "a" }, startedAt: 0 };
+    control.enter(notes, call);
+    control.take(11, "takeover");
+    control.enter({ ...notes, pid: 7 }, call);
+    expect(log).toEqual(["remove"]);
+    expect(control.refusal(11)).toBeUndefined();
+    expect(control.usedBy("a")).toMatchObject([{ windowId: 11, pid: 7 }]);
+  });
+
+  it("is no longer that of an agent that has long left it to another", async () => {
+    const control = new WindowControl(noOverlay);
+    const [a, b] = ["a", "b"].map((threadId): Call => ({ caller: { threadId }, startedAt: 5 })) as [
+      Call,
+      Call,
+    ];
+    control.enter(notes, a);
+    control.enter(notes, b);
+    control.leave(11, a);
+    expect(control.usedBy("a")).toEqual([{ windowId: 11, pid: 1, at: 5 }]);
+    await vi.advanceTimersByTimeAsync(RELEASE_MS + 1);
+    expect(control.usedBy("a")).toEqual([]);
+    expect(control.usedBy("b")).toHaveLength(1);
+  });
+
   it("goes to rest when the agent at work lets go and another one was there before", async () => {
     const states: string[] = [];
     const control = new WindowControl({ ...noOverlay, set: (_, state) => states.push(state) });
-    const [a, b] = ["a", "b"].map((threadId): Call => ({ caller: { threadId } })) as [Call, Call];
-    control.enter(11, "Notes", b);
+    const [a, b] = ["a", "b"].map((threadId): Call => ({ caller: { threadId }, startedAt: 0 })) as [
+      Call,
+      Call,
+    ];
+    control.enter(notes, b);
     control.leave(11, b);
-    control.enter(11, "Notes", a);
+    control.enter(notes, a);
     control.releaseThread("a");
     control.leave(11, a);
     await vi.advanceTimersByTimeAsync(IDLE_MS);

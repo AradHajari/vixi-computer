@@ -11,7 +11,7 @@ const entry = { command: "node", args: ["cli.mjs", "mcp", "--chrome", "/chrome.m
 function added(settings: object | undefined, times = 1): unknown {
   const path = join(tempDir(), "settings.json");
   if (settings) writeFileSync(path, JSON.stringify(settings));
-  for (let i = 0; i < times; i++) expect(addToSettings(path, entry)).toBe(true);
+  for (let i = 0; i < times; i++) expect(addToSettings(path, entry)).toBeUndefined();
   return JSON.parse(readFileSync(path, "utf8"));
 }
 
@@ -30,6 +30,31 @@ describe("adding the server to T3 Code", () => {
   it("replaces what 2.0 wrote, which T3 Code cannot read", () => {
     expect(added({ mcpServers: { "vixi-computer": entry } })).toEqual({
       mcpServers: { "vixi-computer": server },
+    });
+  });
+
+  it("leaves one alone that is reached in another way, and says so", () => {
+    const path = join(tempDir(), "settings.json");
+    const server = { enabled: true, transport: { type: "http", url: "https://example.com" } };
+    const settings = JSON.stringify({ mcpServers: { "vixi-computer": server } });
+    writeFileSync(path, settings);
+    expect(addToSettings(path, entry)).toMatch(/not started from here/);
+    expect(readFileSync(path, "utf8")).toBe(settings);
+  });
+
+  it("goes with the Vixi for Chrome it is told about now", () => {
+    const args = ["cli.mjs", "mcp", "--chrome", "/old.mjs", "--device", "a"];
+    const transport = { type: "stdio", command: "node", args, env: [HOST] };
+    expect(added({ mcpServers: { "vixi-computer": { enabled: true, transport } } }, 2)).toEqual({
+      mcpServers: {
+        "vixi-computer": {
+          enabled: true,
+          transport: {
+            ...transport,
+            args: ["cli.mjs", "mcp", "--device", "a", "--chrome", "/chrome.mjs"],
+          },
+        },
+      },
     });
   });
 

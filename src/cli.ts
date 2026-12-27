@@ -6,6 +6,7 @@ import { serve } from "./daemon.ts";
 import { fetchDriver } from "./driver/fetch.ts";
 import { askForPermissions, installMacApp } from "./driver/macApp.ts";
 import { CUA_DRIVER_VERSION } from "./driver/pin.ts";
+import { setFloat } from "./float.ts";
 import { install } from "./install.ts";
 import { connectOrStartDaemon, runMcpServer } from "./mcpServer.ts";
 import type { HealthReport } from "./protocol.ts";
@@ -19,6 +20,7 @@ const USAGE = `vixi-computer ${VERSION}
   mcp             serve MCP on stdio
     --device <hostname>       only on this computer
     --chrome <index.mjs>      as above
+  float on|off    the floating window with the live preview
   status          whether the driver and the permissions are ready
   grants          apps that are always allowed
   revoke <app..>  take an always-allow back
@@ -94,6 +96,10 @@ async function main(command: string | undefined, args: ReadonlyArray<string>): P
     case "serve":
       await serve();
       return;
+    case "float":
+      if (args.length !== 1 || !["on", "off"].includes(args[0]!)) break;
+      setFloat(args[0] === "on");
+      return say(`The floating window is ${args[0]}.`);
     case "status":
       return show({ method: "health" });
     case "grants":
@@ -104,9 +110,8 @@ async function main(command: string | undefined, args: ReadonlyArray<string>): P
     case "stop":
       await stop();
       return say("Stopped.");
-    default:
-      return say(USAGE);
   }
+  say(USAGE);
 }
 
 main(process.argv[2], process.argv.slice(3)).catch((error: unknown) => {

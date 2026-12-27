@@ -279,8 +279,12 @@ export class AppClient implements Pen, Holds, Dock {
     );
   }
 
-  look(look: CameraRequest): Promise<Shot> {
-    const options = { silenceMs: look.ms + ANSWER_MS, maxLine: MAX_PICTURE };
+  look(look: CameraRequest, signal?: AbortSignal): Promise<Shot> {
+    const options = {
+      silenceMs: look.ms + ANSWER_MS,
+      maxLine: MAX_PICTURE,
+      ...(signal ? { signal } : {}),
+    };
     return this.ask({ look }, options, (answer) => ({ value: answer as Shot }));
   }
 

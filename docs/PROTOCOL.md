@@ -3,13 +3,13 @@
 Vixi v2.1.0 uses newline-delimited JSON objects. `?` marks optional fields. Unix sockets use mode
 `0600` under `~/.vixi-computer` (`0700`).
 
-| Connection                               | Transport                                   | Limit and overflow behaviour                                                                                                                                              |
-| ---------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [MCP client → `vixi-computer mcp`](#mcp) | stdio                                       | Skip input lines over 4 MiB                                                                                                                                               |
-| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe               | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                                                       |
-| Daemon → cua-driver                      | MCP over stdio per session                  | Disconnect above 32 MiB unread output                                                                                                                                     |
-| [Daemon → overlay](#overlay)             | stdio                                       | End process above 65,536 UTF-16 code units per event (macOS Swift, Windows Direct2D `vixi-overlay.exe`, Linux GTK3 `vixi_linux_overlay.py`)                               |
-| [Daemon → native helper](#native-app)    | `app.sock` (macOS) or stdio (Windows/Linux) | 4 MiB per request including newline, 65,536 UTF-16 code units per reply line, 8 Mi for `look` (macOS `app.sock`, Windows `vixi-helper.exe`, Linux `vixi_linux_helper.py`) |
+| Connection                               | Transport                                   | Limit and overflow behaviour                                                                                                                                               |
+| ---------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [MCP client → `vixi-computer mcp`](#mcp) | stdio                                       | Skip input lines over 4 MiB                                                                                                                                                |
+| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe               | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                                                        |
+| Daemon → cua-driver                      | MCP over stdio per session                  | Disconnect above 32 MiB unread output                                                                                                                                      |
+| [Daemon → overlay](#overlay)             | stdio                                       | End process above 65,536 UTF-16 code units per event (macOS Swift, Windows Direct2D `vixi-overlay.exe`, Linux GTK3 `vixi_linux_overlay.py`)                                |
+| [Daemon → native helper](#native-app)    | `app.sock` (macOS) or stdio (Windows/Linux) | 4 MiB per request including newline, 65,536 UTF-16 code units per reply line, 8 MiB for `look` (macOS `app.sock`, Windows `vixi-helper.exe`, Linux `vixi_linux_helper.py`) |
 
 ## MCP
 
@@ -46,25 +46,26 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 
 ### Methods
 
-| Method               | Params                            | Result                                                                                |
-| -------------------- | --------------------------------- | ------------------------------------------------------------------------------------- |
-| `version`            |                                   | `{ version, protocol }`                                                               |
-| `health`             |                                   | `{ computer, version, platform, ok, missing, actions?, driverVersion?, limitation? }` |
-| `tool.call`          | `{ name, args, caller, callId? }` | [Outcome](#tool-outcomes). `caller` is `{ threadId, autoApprove? }`                   |
-| `tool.cancel`        | `{ threadId, callId }`            | `{ ok: true }`                                                                        |
-| `consent.list`       |                                   | Pending approvals                                                                     |
-| `consent.respond`    | `{ requestId, scope }`            | `{ ok }`, false if expired or answered                                                |
-| `stop`               | `{ threadId? }`                   | `{ cancelled, released }`, all sessions if omitted                                    |
-| `views.list`         | `{ threadId }`                    | The session's windows, as [views](#views)                                             |
-| `views.look`         | `{ threadId, view, seen?, ms }`   | What one looks like, once that is no longer `seen`, at the latest after `ms`          |
-| `views.show`         | `{ threadId, view }`              | Brings the real window to the front                                                   |
-| `stream.subscribe`   | `{ windowId, maxFps? }`           | `{ streamId }`, 0.5–30 fps, default 8                                                 |
-| `stream.ack`         | `{ streamId, seq }`               | `{ ok }`, false for unowned streams                                                   |
-| `stream.unsubscribe` | `{ streamId }`                    | `{ ok }`, same ownership check                                                        |
-| `audit.tail`         | `{ limit? }`                      | Latest `audit.jsonl` entries, default 50, maximum 500                                 |
-| `grants.list`        |                                   | Permanently approved app IDs                                                          |
-| `grants.revoke`      | `{ appIds }`                      | `{ revoked }`                                                                         |
-| `shutdown`           |                                   | `{ ok: true }` then stop work and close connections                                   |
+| Method               | Params                                   | Result                                                                                |
+| -------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------- |
+| `version`            |                                          | `{ version, protocol }`                                                               |
+| `health`             |                                          | `{ computer, version, platform, ok, missing, actions?, driverVersion?, limitation? }` |
+| `tool.call`          | `{ name, args, caller, callId? }`        | [Outcome](#tool-outcomes). `caller` is `{ threadId, autoApprove? }`                   |
+| `tool.cancel`        | `{ threadId, callId }`                   | `{ ok: true }`                                                                        |
+| `consent.list`       |                                          | Pending approvals                                                                     |
+| `consent.respond`    | `{ requestId, scope }`                   | `{ ok }`, false if expired or answered                                                |
+| `stop`               | `{ threadId? }`                          | `{ cancelled, released }`, all sessions if omitted                                    |
+| `views.list`         | `{ threadId }`                           | The session's windows, as [views](#views)                                             |
+| `views.look`         | `{ threadId, view, seen?, ms }`          | What one looks like, once that is no longer `seen`, at the latest after `ms`          |
+| `views.show`         | `{ threadId, view }`                     | Brings the real window to the front                                                   |
+| `float`              | [What a session is in](#floating-window) | `{ wants, isOpened? }`                                                                |
+| `stream.subscribe`   | `{ windowId, maxFps? }`                  | `{ streamId }`, 0.5–30 fps, default 8                                                 |
+| `stream.ack`         | `{ streamId, seq }`                      | `{ ok }`, false for unowned streams                                                   |
+| `stream.unsubscribe` | `{ streamId }`                           | `{ ok }`, same ownership check                                                        |
+| `audit.tail`         | `{ limit? }`                             | Latest `audit.jsonl` entries, default 50, maximum 500                                 |
+| `grants.list`        |                                          | Permanently approved app IDs                                                          |
+| `grants.revoke`      | `{ appIds }`                             | `{ revoked }`                                                                         |
+| `shutdown`           |                                          | `{ ok: true }` then stop work and close connections                                   |
 
 `scope` accepts `once`, `session`, `always` or `deny`. Protected approvals reduce `session` and
 `always` to `once`.
@@ -83,12 +84,32 @@ For the live preview. macOS only so far: elsewhere the list is empty. Types are 
 [session.ts](../src/preview/session.ts).
 
 - A view is `{ id, kind: "window", title, at, state }`. `state` is `live`, `held` (Stop, Take over
-  or a handoff) or `private` (blocked and protected apps). `at` is when a call last used it.
+  or a handoff) or `private` (blocked and protected apps). `at` is when the last call that used it
+  started.
 - A look is `{ state: "live", hash, sharp, picture? }` or `{ state }` with `held`, `private`,
   `gone` or `busy` (no telling at the moment). Without `picture` it still looks as in `seen`,
   which is `{ hash, sharp }`.
 - A picture leaves the daemon only while Vixi has the window, and only after a check for private
   files under the title the window has in it. One made while the user took over is thrown away.
+- A window that changes is checked again in the background after a second, or after four times what
+  the last check took. A picture whose check is over three such pauses old waits for a new one, and
+  one with a new title always does. `private` lasts for one pause at least.
+- An unreadable `blocked.json` or a locked screen means `private`.
+- `views.look` ends when its client disconnects.
+
+### Floating window
+
+For when the user sees neither the chat nor the real window. While there is work, each MCP server sends
+`float` four times a second:
+`{ threadId, from, card, isOver, isWatched, place, count, view?, picture? }`. `from` is its own process,
+`isWatched` that a card is in sight somewhere, `view` the newest view, `place` and `count` where it is in
+the stack.
+
+- `wants` asks for pictures of that view, with the next messages. Without it none is sent.
+- `isOpened` says once that the user clicked the picture. The server then brings the real thing forward.
+- After `isOver`, a disconnect or 2 s of silence the window goes.
+- × hides it until the session's next card. `vixi-computer float off` leaves the file
+  `no-floating-window` in Vixi's folder, and no window appears until `float on`.
 
 ### Streams
 
@@ -149,25 +170,41 @@ batch fields.
 `vixi-overlay` reads stdin, emits stdout events and exits at EOF. Overlay and native
 coordinates use points from the window's top left.
 
-| Command                                       | Effect                                                                  |
-| --------------------------------------------- | ----------------------------------------------------------------------- |
-| `{ op: "strings", strings }`                  | Localise bar and banner. `strings.rtl` mirrors both                     |
-| `{ op: "set", windowId, state, app }`         | Show outline and bar in `active`, `idle`, `takeover` or `stopped` state |
-| `{ op: "cursor", windowId, id?, cursor }`     | Show step. `id` requests a reply                                        |
-| `{ op: "handoff", windowId, open, message? }` | Toggle "Your turn" banner                                               |
-| `{ op: "interactive", on }`                   | Enable bar clicks. Disabled during foreground input                     |
-| `{ op: "remove", windowId }`                  | Clear window overlay                                                    |
+| Command                                       | Effect                                                                              |
+| --------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `{ op: "strings", strings }`                  | Localise bar and banner. `strings.rtl` mirrors both                                 |
+| `{ op: "set", windowId, state, app }`         | Show outline and bar in `active`, `idle`, `takeover` or `stopped` state             |
+| `{ op: "cursor", windowId, id?, cursor }`     | Show step. `id` requests a reply                                                    |
+| `{ op: "handoff", windowId, open, message? }` | Toggle "Your turn" banner                                                           |
+| `{ op: "interactive", on }`                   | Enable bar clicks. Disabled during foreground input                                 |
+| `{ op: "remove", windowId }`                  | Clear window overlay                                                                |
+| `{ op: "float", chat, id?, … }`               | What `chat` has for the [floating window](#floating-window). Nothing without `view` |
 
 `cursor` is `{ action, label, at?, to?, ms?, up?, live? }`. Actions are `move`, `click`,
 `dblclick`, `rightclick`, `type`, `scroll`, `hover` and `drag`. Omit `at` to park the labelled
 cursor in the corner. `to` and `ms` set drag destination and duration, `up` sets scroll direction,
 and `live` tracks the pen without gliding.
 
-| Event                                   | Meaning                                                         |
-| --------------------------------------- | --------------------------------------------------------------- |
-| `{ event: "cursor", id, ms, visible }`  | Arrival delay and window visibility                             |
-| `{ event: "button", windowId, action }` | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue` |
-| `{ event: "window_closed", windowId }`  | Window gone                                                     |
+`float` has `from`, `isWatched`, `view`, `kind`, `title`, `at`, `place`, `count` and, when known,
+`isInFront` (a tab), `pid`, `windowId` and `picture`. The overlay shows one chat's view once, for 1.5 s,
+
+- the app with the chat (the nearest parent of `from` with windows) is not in front, and is mostly
+  covered if `isWatched`,
+- the real window is mostly covered, or the tab is not in front,
+- and no app is presenting on a whole screen.
+
+It never takes the keyboard. With several chats it stays with one until that has paused for 3 s.
+
+The panels on a window are named `vixi:<windowId>`, so that a picture of the window can have them. They
+go with it to another Space, and are never drawn without it.
+
+| Event                                     | Meaning                                                         |
+| ----------------------------------------- | --------------------------------------------------------------- |
+| `{ event: "cursor", id, ms, visible }`    | Arrival delay and window visibility                             |
+| `{ event: "button", windowId, action }`   | `takeover`, `stop`, `handback`, `dismiss` or `handoff_continue` |
+| `{ event: "window_closed", windowId }`    | Window gone                                                     |
+| `{ event: "float", id, wants }`           | The floating window is this chat's and needs pictures           |
+| `{ event: "float_button", chat, action }` | `open`, `close` or `off`                                        |
 
 ## Native app
 
@@ -180,16 +217,16 @@ Codes include `invalid`, `not_found`, `not_trusted`, `unsupported`, `user_active
 
 ### Questions
 
-| Request                                                             | Answer                                                                                                          |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `{ look: { pid, windowId, overlay?, hash?, sharp?, ms } }`          | [`{ title, hash, sharp, corner, mime?, data? }`](#look), `{ gone: true }`, or `{}` if it can't look             |
-| `{ user: true }`                                                    | `{ idleMs, pid?, windowId?, locked? }`                                                                          |
-| `{ lock: true }`                                                    | `{ locked? }`. Retry unknown once, then assume locked                                                           |
-| `{ screen: true }`                                                  | `{ apps? }` with `id` and `name` across visible layers, excluding transparent, tiny and status-bar icon windows |
-| `{ focus: { pid, windowId } }`                                      | [Keyboard target](#focus)                                                                                       |
-| `{ windowState: { pid, windowId, inspect?, skipTableCells? } }`     | [Live window check](#windowstate)                                                                               |
-| `{ coverAt: { pid, windowId, at: [x, y], ignorePid?, anyAbove? } }` | [`{ clear }`](#coverat)                                                                                         |
-| `{ cell: { pid, windowId, at: [x, y] } }`                           | `{ cell? }` spreadsheet address                                                                                 |
+| Request                                                             | Answer                                                                                                                         |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `{ look: { pid, windowId, overlay?, hash?, sharp?, ms } }`          | [`{ title, hash, sharp, width, corner, mime?, data? }`](#look), `{ gone: true }`, `{ locked: true }`, or `{}` if it can't look |
+| `{ user: true }`                                                    | `{ idleMs, pid?, windowId?, locked? }`                                                                                         |
+| `{ lock: true }`                                                    | `{ locked? }`. Retry unknown once, then assume locked                                                                          |
+| `{ screen: true }`                                                  | `{ apps? }` with `id` and `name` across visible layers, excluding transparent, tiny and status-bar icon windows                |
+| `{ focus: { pid, windowId } }`                                      | [Keyboard target](#focus)                                                                                                      |
+| `{ windowState: { pid, windowId, inspect?, skipTableCells? } }`     | [Live window check](#windowstate)                                                                                              |
+| `{ coverAt: { pid, windowId, at: [x, y], ignorePid?, anyAbove? } }` | [`{ clear }`](#coverat)                                                                                                        |
+| `{ cell: { pid, windowId, at: [x, y] } }`                           | `{ cell? }` spreadsheet address                                                                                                |
 
 ### Actions
 
@@ -220,13 +257,18 @@ becomes `user_active`.
 
 ### `look`
 
-Waits until the window no longer looks as in `hash`, at the latest `ms`. The picture is one snapshot of
-the window with its sheets and menus and, from process `overlay`, Vixi's border, cursor and bar.
-Whatever else covers the window is not in it. Coming back within 33 ms of the last one, it waits.
+Waits until the window no longer looks as in `hash`, at the latest `ms`. Coming back within 33 ms of
+the last one, it waits. It ends when the connection does.
+
+The picture is one snapshot of what belongs to the window: its sheets, popovers and other attached
+windows, its app's menu on it and, from process `overlay`, the panels named `vixi:<windowId>`. Nothing
+else is in it, not even another window of the same app right over it. A sheet or menu that sticks out is
+cut off at the window's edge. It works on another Space and for a minimized window too, there without the
+overlay.
 
 It is JPEG at quality 90 (`sharp: false`). Once the window has looked the same for 0.6 s, one PNG
-with every pixel follows (`sharp: true`), or JPEG at quality 98 if that is over 2.2 MB. `corner` is
-the radius of the window's corners as a part of its width.
+with every pixel follows (`sharp: true`), or JPEG at quality 98 if that is over 2.2 MB or 9 megapixels.
+`width` is the window's in points, and `corner` the radius of its corners as a part of that.
 
 ### `focus`
 

@@ -23,6 +23,8 @@ export function resolvedMcpEntry(chrome?: string): Entry {
 /** T3 Code and Vixi show a card for every call, and the live preview has to know (src/preview/app.ts). */
 const HOST = { name: "VIXI_PREVIEW_HOST", value: "t3", sensitive: false };
 
+const INVALID = "not valid JSON";
+
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -30,27 +32,32 @@ const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []
 
 /**
  * Adds the server to the settings.json of T3 Code or Vixi, and keeps everything else. One that is there already stays as
- * the user has it, with what it lacks added.
+ * the user has it, with what it lacks added, and with the `--chrome` that is asked for now. Returns why it could not.
  */
-export function addToSettings(path: string, entry = resolvedMcpEntry()): boolean {
+export function addToSettings(path: string, entry = resolvedMcpEntry()): string | undefined {
   let settings: Json = {};
   try {
     const parsed: unknown = JSON.parse(NodeFS.readFileSync(path, "utf8"));
-    if (!isRecord(parsed)) return false;
+    if (!isRecord(parsed)) return INVALID;
     settings = parsed;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return INVALID;
   }
   const servers = settings.mcpServers ?? {};
-  if (!isRecord(servers)) return false;
+  if (!isRecord(servers)) return INVALID;
   const before = isRecord(servers[NAME]) ? servers[NAME] : {};
   const transport = isRecord(before.transport)
     ? before.transport
     : { type: "stdio", command: entry.command, args: entry.args };
-  const args = listOf(transport.args);
+  if (transport.type !== "stdio") return `it has a ${NAME} that is not started from here`;
+  const args = [...listOf(transport.args)];
   const chrome = entry.args.indexOf("--chrome");
-  if (chrome >= 0 && !args.includes("--chrome")) args.push(...entry.args.slice(chrome));
-  const env = listOf(transport.env);
+  if (chrome >= 0) {
+    const before = args.indexOf("--chrome");
+    if (before >= 0) args.splice(before, 2);
+    args.push(...entry.args.slice(chrome));
+  }
+  const env = [...listOf(transport.env)];
   if (!env.some((variable) => isRecord(variable) && variable.name === HOST.name)) env.push(HOST);
   const server = { enabled: before.enabled ?? true, transport: { ...transport, args, env } };
   const dir = NodePath.dirname(path);
@@ -59,7 +66,14 @@ export function addToSettings(path: string, entry = resolvedMcpEntry()): boolean
   const mcpServers = { ...servers, [NAME]: server };
   NodeFS.writeFileSync(tmp, `${JSON.stringify({ ...settings, mcpServers }, null, 2)}\n`);
   NodeFS.renameSync(tmp, path);
-  return true;
+  return undefined;
+}
+
+/** Whether the settings also start Vixi for Chrome by itself. Then an agent gets its tools twice. */
+function hasChrome(path: string): boolean {
+  const { mcpServers } = JSON.parse(NodeFS.readFileSync(path, "utf8")) as { mcpServers: Json };
+  const chrome = mcpServers["vixi-chrome"];
+  return isRecord(chrome) && chrome.enabled !== false;
 }
 
 export function install(
@@ -73,11 +87,14 @@ export function install(
       const userdata = NodePath.join(home, dir, "userdata");
       if (!NodeFS.existsSync(userdata)) continue;
       const settings = NodePath.join(userdata, "settings.json");
-      lines.push(
-        addToSettings(settings, entry)
-          ? `Added ${NAME} to ${settings} (restart T3 Code / Vixi if it was running)`
-          : `Skipped ${settings}: not valid JSON`,
-      );
+      const problem = addToSettings(settings, entry);
+      if (problem) {
+        lines.push(`Skipped ${settings}: ${problem}`);
+        continue;
+      }
+      lines.push(`Added ${NAME} to ${settings} (restart T3 Code / Vixi if it was running)`);
+      if (options.chrome !== undefined && hasChrome(settings))
+        lines.push("Turn vixi-chrome off there: its tools are part of this server now.");
     }
     lines.push("");
   } else {

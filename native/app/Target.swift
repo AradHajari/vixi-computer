@@ -81,6 +81,17 @@ enum SkyLight {
     return pid
   }
 
+  private static let isOrderedIn = symbol(
+    "SLSWindowIsOrderedIn",
+    as: (@convention(c) (Int32, CGWindowID, UnsafeMutablePointer<UInt8>) -> Int32).self)
+
+  /// Whether a window is open somewhere, also on a Space the user is not in. Apps keep sheets they have closed.
+  static func isOpen(_ window: CGWindowID) -> Bool {
+    var isIn: UInt8 = 0
+    guard let mainConnection, let isOrderedIn else { return false }
+    return isOrderedIn(mainConnection(), window, &isIn) == 0 && isIn != 0
+  }
+
   /// The windows that belong to one: its sheets, popovers and toolbars.
   static func attached(to window: CGWindowID) -> Set<CGWindowID> {
     guard let mainConnection, let all = associated?(mainConnection(), window)?.takeRetainedValue() else { return [] }

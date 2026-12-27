@@ -8,6 +8,7 @@ import * as NodeURL from "node:url";
 import { connectDaemon, defaultSocketPath, type DaemonCall, type DaemonClient } from "./client.ts";
 import { isAlwaysAskReason } from "./consent.ts";
 import { startConsentPage, type ConsentPageHandle } from "./consentPage.ts";
+import { floatFor, isFloatOff, type FloatAnswer } from "./float.ts";
 import { createPreviewApp, isPerCall } from "./preview/app.ts";
 import type { Look, Source, View } from "./preview/session.ts";
 import type {
@@ -27,6 +28,8 @@ const CLI_PATH = NodeURL.fileURLToPath(
 );
 
 const MAX_STDIN_BYTES = 4 * 1024 * 1024;
+/** The longest the live preview waits for a daemon that is busy. */
+const VIEWS_MS = 2000;
 /** The most questions one call asks the user. */
 const MAX_QUESTIONS = 6;
 const VALID_SCOPES: ReadonlySet<string> = new Set<ConsentScope>([
@@ -180,7 +183,12 @@ export async function connectOrStartDaemon(
       );
     }
   }
-  const child = NodeChildProcess.spawn(process.execPath, [CLI_PATH, "serve"], {
+  // An app such as T3 Code ends whatever an agent's session has started, once that session is over, and finds it by its
+  // parents. So a shell starts the daemon and is gone at once: the daemon belongs to every session, not to this one.
+  const command = [process.execPath, CLI_PATH, "serve"];
+  const [file, ...args] =
+    process.platform === "win32" ? command : ["/bin/sh", "-c", '"$@" &', "sh", ...command];
+  const child = NodeChildProcess.spawn(file!, args, {
     cwd: NodeOS.homedir(),
     env: sanitizeDaemonEnv(process.env),
     detached: true,
@@ -191,8 +199,8 @@ export async function connectOrStartDaemon(
   child.once("error", () => {
     spawnFailed = true;
   });
-  child.once("exit", () => {
-    spawnFailed = true;
+  child.once("exit", (code) => {
+    spawnFailed ||= code !== 0;
   });
   child.unref();
   for (let attempt = 0; attempt < 60; attempt++) {
@@ -401,12 +409,16 @@ export async function runMcpServer(options: {
   const windows: Source = {
     views: async () =>
       daemon
-        ? ((await daemon.request({ method: "views.list", params: { threadId } })) as View[])
+        ? ((await daemon.request(
+            { method: "views.list", params: { threadId } },
+            { timeoutMs: VIEWS_MS },
+          )) as View[])
         : [],
     look: async (view, seen, ms) => {
       if (!daemon) return { state: "gone" };
       const params = { threadId, view, ms, ...(seen ? { seen } : {}) };
-      return (await daemon.request({ method: "views.look", params })) as Look;
+      const options = { timeoutMs: ms + VIEWS_MS };
+      return (await daemon.request({ method: "views.look", params }, options)) as Look;
     },
     show: async (view) => {
       await daemon?.request({ method: "views.show", params: { threadId, view } });
@@ -417,6 +429,22 @@ export async function runMcpServer(options: {
     sources: chrome ? [windows, chrome.source] : [windows],
     perCall: isPerCall(process.env),
   });
+  const float = floatFor(preview.session, async (state) => {
+    const params = { ...state, threadId, from: process.pid };
+    return (await (await getDaemon()).request({ method: "float", params })) as FloatAnswer;
+  });
+  /** Runs one of the agent's tools, and lets the user see what it does. */
+  const work = <T extends object>(
+    name: string,
+    meta: unknown,
+    run: () => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T> => {
+    signal.throwIfAborted();
+    const result = preview.work(name, meta, run, signal);
+    if (process.platform !== "linux" && !isFloatOff()) float();
+    return result;
+  };
   const write = (message: JsonRpc | { jsonrpc: "2.0"; id: null; error: unknown }) =>
     process.stdout.write(`${JSON.stringify(message)}\n`);
   /** Asks the user through the client. Returns undefined if the client errored on elicitation (fall back to consent page). */
@@ -549,6 +577,7 @@ export async function runMcpServer(options: {
 
   /** Hands a request on to Vixi for Chrome. */
   const askChrome = async <T>(message: JsonRpc, signal?: AbortSignal): Promise<T | undefined> => {
+    signal?.throwIfAborted();
     const cancel = () => {
       const params = { requestId: message.id };
       void chrome?.handle({ jsonrpc: "2.0", method: "notifications/cancelled", params });
@@ -589,7 +618,7 @@ export async function runMcpServer(options: {
       case "resources/templates/list":
         return { resourceTemplates: [] };
       case "resources/read":
-        return preview.read(message.params?.uri);
+        return preview.read(message.params?.uri, signal);
       case "tools/list": {
         const browser = await askChrome<{ tools: { name: string }[] }>(message);
         const tools = [...COMPUTER_TOOLS, ...(browser?.tools ?? [])];
@@ -605,7 +634,7 @@ export async function runMcpServer(options: {
         if (shown) return shown;
         if (chrome && params?.name?.startsWith("chrome_")) {
           const run = () => askChrome<object>(message, signal).then((result) => result ?? {});
-          return preview.work(params.name, params._meta, run);
+          return work(params.name, params._meta, run, signal);
         }
         if (!params?.name || !COMPUTER_TOOLS.some((t) => t.name === params.name)) {
           throw Object.assign(new Error(`unknown tool ${String(params?.name)}`), { code: -32602 });
@@ -613,7 +642,7 @@ export async function runMcpServer(options: {
         const { name } = params;
         const run = () =>
           callTool(name, params.arguments ?? {}, JSON.stringify(message.id), signal);
-        return preview.work(name, params._meta, run);
+        return work(name, params._meta, run, signal);
       }
       default:
         throw Object.assign(new Error(`method not found: ${message.method}`), { code: -32601 });

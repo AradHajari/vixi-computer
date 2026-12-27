@@ -35,7 +35,9 @@
     "reading": "Reading the window",
     "viewing": "Viewing the window",
     "working": "Working…",
-    "stillWorking": "Still working…"
+    "stillWorking": "Still working…",
+    "show": "Show it",
+    "floatOff": "Turn off floating previews"
   },
   "fr": {
     "using": "Vixi utilise cette fenêtre",
@@ -73,7 +75,9 @@
     "reading": "Lecture de la fenêtre",
     "viewing": "Examen de la fenêtre",
     "working": "Travail en cours…",
-    "stillWorking": "Toujours en cours…"
+    "stillWorking": "Toujours en cours…",
+    "show": "Afficher",
+    "floatOff": "Désactiver les aperçus flottants"
   },
   "es": {
     "using": "Vixi está usando esta ventana",
@@ -111,7 +115,9 @@
     "reading": "Leyendo la ventana",
     "viewing": "Viendo la ventana",
     "working": "Trabajando…",
-    "stillWorking": "Sigue trabajando…"
+    "stillWorking": "Sigue trabajando…",
+    "show": "Mostrar",
+    "floatOff": "Desactivar las vistas previas flotantes"
   },
   "de": {
     "using": "Vixi nutzt dieses Fenster",
@@ -149,7 +155,9 @@
     "reading": "Liest das Fenster",
     "viewing": "Betrachtet das Fenster",
     "working": "Arbeitet…",
-    "stillWorking": "Arbeitet noch…"
+    "stillWorking": "Arbeitet noch…",
+    "show": "Anzeigen",
+    "floatOff": "Schwebende Vorschau ausschalten"
   },
   "it": {
     "using": "Vixi sta usando questa finestra",
@@ -187,7 +195,9 @@
     "reading": "Lettura della finestra",
     "viewing": "Visualizzazione della finestra",
     "working": "Elaborazione…",
-    "stillWorking": "Ancora in corso…"
+    "stillWorking": "Ancora in corso…",
+    "show": "Mostra",
+    "floatOff": "Disattiva le anteprime mobili"
   },
   "pt-BR": {
     "using": "O Vixi está usando esta janela",
@@ -225,7 +235,9 @@
     "reading": "Lendo a janela",
     "viewing": "Vendo a janela",
     "working": "Trabalhando…",
-    "stillWorking": "Ainda trabalhando…"
+    "stillWorking": "Ainda trabalhando…",
+    "show": "Mostrar",
+    "floatOff": "Desativar as prévias flutuantes"
   },
   "nl": {
     "using": "Vixi gebruikt dit venster",
@@ -263,7 +275,9 @@
     "reading": "Het venster lezen",
     "viewing": "Bekijkt het venster",
     "working": "Werkt…",
-    "stillWorking": "Werkt nog…"
+    "stillWorking": "Werkt nog…",
+    "show": "Tonen",
+    "floatOff": "Zwevende voorvertoningen uitschakelen"
   },
   "sv": {
     "using": "Vixi använder det här fönstret",
@@ -301,7 +315,9 @@
     "reading": "Läser fönstret",
     "viewing": "Tittar på fönstret",
     "working": "Arbetar…",
-    "stillWorking": "Arbetar fortfarande…"
+    "stillWorking": "Arbetar fortfarande…",
+    "show": "Visa",
+    "floatOff": "Stäng av flytande förhandsvisningar"
   },
   "pl": {
     "using": "Vixi używa tego okna",
@@ -339,7 +355,9 @@
     "reading": "Czytanie okna",
     "viewing": "Przegląda okno",
     "working": "Pracuje…",
-    "stillWorking": "Nadal pracuje…"
+    "stillWorking": "Nadal pracuje…",
+    "show": "Pokaż",
+    "floatOff": "Wyłącz pływające podglądy"
   },
   "tr": {
     "using": "Vixi bu pencereyi kullanıyor",
@@ -377,7 +395,9 @@
     "reading": "Pencere okunuyor",
     "viewing": "Pencere görüntüleniyor",
     "working": "Çalışıyor…",
-    "stillWorking": "Hâlâ çalışıyor…"
+    "stillWorking": "Hâlâ çalışıyor…",
+    "show": "Göster",
+    "floatOff": "Kayan önizlemeleri kapat"
   },
   "ru": {
     "using": "Vixi использует это окно",
@@ -415,7 +435,9 @@
     "reading": "Читаю окно",
     "viewing": "Просмотр окна",
     "working": "Работа…",
-    "stillWorking": "Всё ещё работает…"
+    "stillWorking": "Всё ещё работает…",
+    "show": "Показать",
+    "floatOff": "Отключить плавающий просмотр"
   },
   "uk": {
     "using": "Vixi використовує це вікно",
@@ -453,7 +475,9 @@
     "reading": "Читаю вікно",
     "viewing": "Перегляд вікна",
     "working": "Робота…",
-    "stillWorking": "Усе ще працює…"
+    "stillWorking": "Усе ще працює…",
+    "show": "Показати",
+    "floatOff": "Вимкнути плаваючий перегляд"
   },
   "ja": {
     "using": "Vixi がこのウインドウを使用中",
@@ -491,7 +515,9 @@
     "reading": "ウインドウを読んでいます",
     "viewing": "ウインドウを表示中",
     "working": "作業中…",
-    "stillWorking": "まだ作業中…"
+    "stillWorking": "まだ作業中…",
+    "show": "表示",
+    "floatOff": "フローティングプレビューをオフにする"
   },
   "ko": {
     "using": "Vixi가 이 윈도우를 사용 중",
@@ -529,7 +555,9 @@
     "reading": "윈도우 읽는 중",
     "viewing": "윈도우 보는 중",
     "working": "작업 중…",
-    "stillWorking": "아직 작업 중…"
+    "stillWorking": "아직 작업 중…",
+    "show": "표시",
+    "floatOff": "플로팅 미리보기 끄기"
   },
   "zh-CN": {
     "using": "Vixi 正在使用此窗口",
@@ -567,7 +595,9 @@
     "reading": "正在阅读窗口",
     "viewing": "正在查看窗口",
     "working": "正在处理…",
-    "stillWorking": "仍在处理…"
+    "stillWorking": "仍在处理…",
+    "show": "显示",
+    "floatOff": "关闭悬浮预览"
   },
   "zh-TW": {
     "using": "Vixi 正在使用此視窗",
@@ -605,7 +635,9 @@
     "reading": "正在閱讀視窗",
     "viewing": "正在檢視視窗",
     "working": "正在處理…",
-    "stillWorking": "仍在處理…"
+    "stillWorking": "仍在處理…",
+    "show": "顯示",
+    "floatOff": "關閉浮動預覽"
   },
   "hi": {
     "using": "Vixi इस विंडो का इस्तेमाल कर रहा है",
@@ -643,7 +675,9 @@
     "reading": "विंडो पढ़ रहा है",
     "viewing": "विंडो देख रहा है",
     "working": "काम कर रहा है…",
-    "stillWorking": "अब भी काम कर रहा है…"
+    "stillWorking": "अब भी काम कर रहा है…",
+    "show": "दिखाएँ",
+    "floatOff": "फ़्लोटिंग प्रीव्यू बंद करें"
   },
   "id": {
     "using": "Vixi sedang memakai jendela ini",
@@ -681,7 +715,9 @@
     "reading": "Membaca jendela",
     "viewing": "Melihat jendela",
     "working": "Bekerja…",
-    "stillWorking": "Masih bekerja…"
+    "stillWorking": "Masih bekerja…",
+    "show": "Tampilkan",
+    "floatOff": "Matikan pratinjau mengambang"
   },
   "vi": {
     "using": "Vixi đang dùng cửa sổ này",
@@ -719,7 +755,9 @@
     "reading": "Đang đọc cửa sổ",
     "viewing": "Đang xem cửa sổ",
     "working": "Đang làm việc…",
-    "stillWorking": "Vẫn đang làm việc…"
+    "stillWorking": "Vẫn đang làm việc…",
+    "show": "Hiển thị",
+    "floatOff": "Tắt bản xem trước nổi"
   },
   "th": {
     "using": "Vixi กำลังใช้หน้าต่างนี้",
@@ -757,7 +795,9 @@
     "reading": "กำลังอ่านหน้าต่าง",
     "viewing": "กำลังดูหน้าต่าง",
     "working": "กำลังทำงาน…",
-    "stillWorking": "ยังทำงานอยู่…"
+    "stillWorking": "ยังทำงานอยู่…",
+    "show": "แสดง",
+    "floatOff": "ปิดหน้าต่างตัวอย่างแบบลอย"
   },
   "ar": {
     "using": "يستخدم Vixi هذه النافذة",
@@ -795,7 +835,9 @@
     "reading": "يقرأ النافذة",
     "viewing": "يعرض النافذة",
     "working": "يعمل…",
-    "stillWorking": "ما زال يعمل…"
+    "stillWorking": "ما زال يعمل…",
+    "show": "إظهار",
+    "floatOff": "إيقاف المعاينات العائمة"
   },
   "fa": {
     "using": "Vixi در حال استفاده از این پنجره است",
@@ -833,7 +875,9 @@
     "reading": "در حال خواندن پنجره",
     "viewing": "مشاهدهٔ پنجره",
     "working": "در حال کار…",
-    "stillWorking": "هنوز در حال کار…"
+    "stillWorking": "هنوز در حال کار…",
+    "show": "نمایش",
+    "floatOff": "خاموش کردن پیش‌نمایش‌های شناور"
   },
   "he": {
     "using": "Vixi משתמש בחלון הזה",
@@ -871,6 +915,8 @@
     "reading": "קורא את החלון",
     "viewing": "צופה בחלון",
     "working": "עובד…",
-    "stillWorking": "עדיין עובד…"
+    "stillWorking": "עדיין עובד…",
+    "show": "הצגה",
+    "floatOff": "כיבוי תצוגות מקדימות צפות"
   }
 }

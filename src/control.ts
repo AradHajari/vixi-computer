@@ -26,16 +26,25 @@ const REFUSALS = {
 /** A tool call, told from others by being itself. */
 interface Call {
   readonly caller: { readonly threadId: string };
+  readonly startedAt: number;
+}
+
+interface Window {
+  readonly windowId: number;
+  /** macOS gives the number of a closed window to another one, of another app too. */
+  readonly pid: number;
+  readonly name: string;
 }
 
 interface Hold {
   readonly windowId: number;
+  readonly pid: number;
   app: string;
   state: OverlayState;
   /** The agents using the window, with their calls running on it: it neither idles nor lets go while there are any. */
   readonly calls: Map<string, Set<Call>>;
-  /** When each of them last used it. */
-  readonly usedAt: Map<string, number>;
+  /** When the last call of each of them started, and when it ended or was last heard of. */
+  readonly used: Map<string, { readonly from: number; readonly to: number }>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -56,8 +65,16 @@ export class WindowControl {
   }
 
   /** A call starts on the window: the outline and bar appear, or wake up. */
-  enter(windowId: number, app: string, call: Call): void {
-    const fresh: Hold = { windowId, app, state: "idle", calls: new Map(), usedAt: new Map() };
+  enter({ windowId, pid, name: app }: Window, call: Call): void {
+    if (this.holds.has(windowId) && this.holds.get(windowId)!.pid !== pid) this.release(windowId);
+    const fresh: Hold = {
+      windowId,
+      pid,
+      app,
+      state: "idle",
+      calls: new Map(),
+      used: new Map(),
+    };
     const hold = this.holds.get(windowId) ?? fresh;
     // The window used last is the last one.
     this.holds.delete(windowId);
@@ -65,7 +82,7 @@ export class WindowControl {
     hold.app = app;
     const { threadId } = call.caller;
     hold.calls.set(threadId, (hold.calls.get(threadId) ?? new Set()).add(call));
-    hold.usedAt.set(threadId, Date.now());
+    this.use(hold, call);
     clearTimeout(hold.timer);
     if (hold.state !== "active") this.become(hold, "active");
   }
@@ -74,8 +91,13 @@ export class WindowControl {
     const hold = this.holds.get(windowId);
     // The agent may have let go of the window while its call was ending.
     if (!hold?.calls.get(call.caller.threadId)?.delete(call)) return;
-    hold.usedAt.set(call.caller.threadId, Date.now());
+    this.use(hold, call);
     this.schedule(hold);
+  }
+
+  private use({ used }: Hold, { caller: { threadId }, startedAt }: Call): void {
+    const from = Math.max(startedAt, used.get(threadId)?.from ?? 0);
+    used.set(threadId, { from, to: Date.now() });
   }
 
   /** The user pressed Stop or Take over. */
@@ -121,12 +143,21 @@ export class WindowControl {
     return [...this.holds.values()].filter((h) => h.calls.has(threadId)).map((h) => h.windowId);
   }
 
-  /** The same, with when it last did. */
-  usedBy(threadId: string): { windowId: number; at: number }[] {
-    return this.windowsOf(threadId).map((windowId) => ({
-      windowId,
-      at: this.holds.get(windowId)!.usedAt.get(threadId)!,
-    }));
+  /**
+   * The same, with when its last call there started. Not one that it has long left, and that is held for another agent: what
+   * that one does there is none of its business.
+   */
+  usedBy(threadId: string): { windowId: number; pid: number; at: number }[] {
+    return this.windowsOf(threadId).flatMap((windowId) => {
+      const { pid, calls, used } = this.holds.get(windowId)!;
+      const { from, to } = used.get(threadId)!;
+      const isOver = calls.get(threadId)!.size === 0 && Date.now() - to > RELEASE_MS;
+      return isOver ? [] : [{ windowId, pid, at: from }];
+    });
+  }
+
+  isHeld(windowId: number): boolean {
+    return this.holds.has(windowId);
   }
 
   /** The overlay process died, and the next one knows nothing. */

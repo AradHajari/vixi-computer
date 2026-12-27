@@ -19,7 +19,7 @@ struct Look {
   /// Between two pictures: nobody sees more than this.
   private static let frame = 0.033
   /// Between two snapshots that look the same: just after something moved, and later.
-  private static let (moving, resting) = (0.008, 0.1)
+  private static let (moving, resting) = (0.016, 0.1)
   /// How long the window has to look the same before the picture with every pixel is worth its size.
   private static let still = 0.6
   private static let maxSize = 2_200_000
@@ -40,7 +40,10 @@ struct Look {
         return ["gone": true]
       }
       let now = CACurrentMediaTime()
-      guard let shot = Shot(info, request) else {
+      let shot = Shot(info, request)
+      // Behind the lock screen there is nothing to see, and nobody to say that it may be shown. It may have come up just now.
+      guard isLocked == false else { return ["locked": true] }
+      guard let shot else {
         if now >= end { break }
         Thread.sleep(forTimeInterval: resting)
         continue
@@ -55,7 +58,9 @@ struct Look {
       let isSame = hash == request.hash
       let isSharp = isSame && request.sharp != true && now - since >= still
       if !isSame || isSharp || now >= end {
-        var answer: [String: Any?] = ["title": shot.title, "hash": hash, "corner": shot.corner]
+        var answer: [String: Any?] = [
+          "title": shot.title, "hash": hash, "width": shot.width, "corner": shot.corner,
+        ]
         if !isSame { Thread.sleep(forTimeInterval: max(0, start + frame - CACurrentMediaTime())) }
         answer["sharp"] = isSame && (isSharp || request.sharp == true)
         if isSharp || !isSame, let picture = shot.picture(isSharp: isSharp) {
@@ -69,35 +74,40 @@ struct Look {
     return [:]
   }
 
-  /// The window, what of its app and of the overlay lies on it, and nothing else.
+  /// The window with what belongs to it, and nothing else: another window of the same app is not Vixi's to show.
   private struct Shot {
     let title: String?
     let hash: UInt64
+    /// In points.
+    let width: Double
     private let image: CGImage
     private let bytes: CFData
 
     init?(_ info: [String: Any], _ request: Request) {
       guard let frame = Self.frame(info) else { return nil }
-      let above =
-        CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], request.windowId) as? [[String: Any]] ?? []
+      let isHere = info[kCGWindowIsOnscreen as String] as? Bool == true
+      // On a Space the user is not in there is no telling what is above it.
+      let list: CGWindowListOption = isHere ? .optionOnScreenAboveWindow : .optionAll
+      let others = CGWindowListCopyWindowInfo(list, isHere ? request.windowId : 0) as? [[String: Any]] ?? []
       let attached = SkyLight.attached(to: request.windowId)
-      let layer = info[kCGWindowLayer as String] as? Int
       let menu = Int(CGWindowLevelForKey(.popUpMenuWindow))
-      let near = frame.insetBy(dx: -8, dy: -8)
-      var isOver = true
-      // From the window up. Vixi's panels lie right on it and on the app's own windows inside it, as Session.stack puts them.
-      let parts = above.reversed().compactMap { part -> CGWindowID? in
-        guard let id = part[kCGWindowNumber as String] as? CGWindowID, let box = Self.frame(part) else { return nil }
+      var own: [CGWindowID] = []
+      var panels: [CGWindowID] = []
+      // From the window up: its sheets and popovers, the app's menu on it, and what Vixi draws over it, which has its name.
+      for part in others.reversed() {
+        guard let id = part[kCGWindowNumber as String] as? CGWindowID, let box = Self.frame(part) else { continue }
         let owner = part[kCGWindowOwnerPID as String] as? pid_t
-        let level = part[kCGWindowLayer as String] as? Int
-        let isInside = near.contains(box) && (owner == request.overlay || owner == request.pid && level == layer)
-        let isAttached = attached.contains(id)
-        let isMenu = owner == request.pid && level == menu && near.intersects(box)
-        isOver = isOver && (isInside || isAttached)
-        return isOver || isAttached || isMenu ? id : nil
+        if let owner, owner == request.overlay {
+          if part[kCGWindowName as String] as? String == "vixi:\(request.windowId)" { panels.append(id) }
+        } else if attached.contains(id)
+          || owner == request.pid && part[kCGWindowLayer as String] as? Int == menu && frame.intersects(box)
+        {
+          own.append(id)
+        }
       }
+      if !isHere { (own, panels) = (own.filter(SkyLight.isOpen), panels.filter(SkyLight.isOpen)) }
       // Quartz wants bare numbers, the front one first.
-      var ids = ([request.windowId] + parts).reversed().map { UnsafeRawPointer(bitPattern: UInt($0)) }
+      var ids = ([request.windowId] + own + panels).reversed().map { UnsafeRawPointer(bitPattern: UInt($0)) }
       guard let windows = CFArrayCreate(nil, &ids, ids.count, nil),
         let image = CGImage(
           windowListFromArrayScreenBounds: frame, windowArray: windows,
@@ -105,9 +115,10 @@ struct Look {
         image.width > 1, image.bitsPerPixel == 32, let bytes = image.dataProvider?.data
       else { return nil }
       title = info[kCGWindowName as String] as? String
+      width = frame.width
       self.image = image
       self.bytes = bytes
-      hash = Self.hash(bytes)
+      hash = Self.hash(bytes, seed: UInt64(image.width) << 32 | UInt64(image.height))
     }
 
     private static func frame(_ info: [String: Any]) -> CGRect? {
@@ -115,13 +126,13 @@ struct Look {
     }
 
     /// Whether two pictures are the same, in the time of one more look at them.
-    private static func hash(_ bytes: CFData) -> UInt64 {
-      let count = CFDataGetLength(bytes) / 32
-      return CFDataGetBytePtr(bytes).withMemoryRebound(to: SIMD4<UInt64>.self, capacity: count) { words in
-        var sum = SIMD4<UInt64>(1, 2, 3, 4)
-        for i in 0..<count { sum = (sum ^ words[i]) &* 0x100_0000_01b3 &+ (sum &>> 29) }
-        return (sum[0] ^ sum[1] &* 31) &+ (sum[2] ^ sum[3] &* 17) &* 0x9e37_79b9_7f4a_7c15
+    private static func hash(_ bytes: CFData, seed: UInt64) -> UInt64 {
+      let raw = UnsafeRawPointer(CFDataGetBytePtr(bytes)!)
+      var sum = SIMD4<UInt64>(seed, 2, 3, 4)
+      for at in stride(from: 0, through: CFDataGetLength(bytes) - 32, by: 32) {
+        sum = (sum ^ raw.loadUnaligned(fromByteOffset: at, as: SIMD4<UInt64>.self)) &* 0x100_0000_01b3 &+ (sum &>> 29)
       }
+      return (sum[0] ^ sum[1] &* 31) &+ (sum[2] ^ sum[3] &* 17) &* 0x9e37_79b9_7f4a_7c15
     }
 
     /// The radius of the window's corners, as a part of its width: a JPEG knows no transparency.
@@ -130,19 +141,22 @@ struct Look {
       let isAlphaFirst = image.byteOrderInfo != .order32Little && [.premultipliedFirst, .first].contains(image.alphaInfo)
       let alpha = isAlphaFirst ? 0 : 3
       let most = min(image.width, image.height, 200)
-      // A circle in a corner leaves this much of its radius free on the diagonal.
-      let free = (0..<most).first { pointer[$0 * image.bytesPerRow + $0 * 4 + alpha] >= 128 } ?? 0
-      return Double(free) / 0.293 / Double(image.width)
+      // A circle in a corner leaves this much of its radius free on the diagonal. macOS's corners are not quite circles: a
+      // pixel more, and nothing of what is behind the window is left.
+      let free = (0..<most).first { pointer[$0 * image.bytesPerRow + $0 * 4 + alpha] == 255 } ?? 0
+      return free == 0 ? 0 : Double(free + 1) / 0.293 / Double(image.width)
     }
 
     func picture(isSharp: Bool) -> (mime: String, data: Data)? {
-      if isSharp {
-        if let png = encode("public.png", 1), png.count <= maxSize { return ("image/png", png) }
-        // Too large even so: the one that is out has to do.
-        guard let jpeg = encode("public.jpeg", 0.98), jpeg.count <= maxSize else { return nil }
-        return ("image/jpeg", jpeg)
+      // A PNG of a very large window takes a second to make, and is then too large.
+      if isSharp, image.width * image.height < 9_000_000, let png = encode("public.png", 1), png.count <= maxSize {
+        return ("image/png", png)
       }
-      return encode("public.jpeg", 0.9).map { ("image/jpeg", $0) }
+      // Too large even so: a sharp one is not sent, and the one that is out has to do.
+      for quality in isSharp ? [0.98] : [0.9, 0.7, 0.4] {
+        if let jpeg = encode("public.jpeg", quality), jpeg.count <= maxSize { return ("image/jpeg", jpeg) }
+      }
+      return nil
     }
 
     private func encode(_ type: String, _ quality: Double) -> Data? {

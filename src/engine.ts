@@ -81,12 +81,21 @@ export class ComputerEngine {
       ...(options.streamScheduler ? { scheduler: options.streamScheduler } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
-    this.desk = new Desk(options, this.stream);
+    this.desk = new Desk(options, {
+      isWatching: (windowId) => this.stream.isWatching(windowId) || this.views.isWatching(windowId),
+      bump: (windowId) => this.stream.bump(windowId),
+    });
     this.reader = new Reader(this.desk);
     this.apps = new Apps(this.desk, this.reader);
     this.steps = new StepRunner(this.desk, this.reader, new Canvas(this.desk, this.reader));
     this.handoffs = new Handoffs(this.desk);
-    this.views = new Views(this.desk, this.reader, this.handoffs, options.camera);
+    this.views = new Views(
+      this.desk,
+      this.reader,
+      this.handoffs,
+      options.camera,
+      options.reloadBlocked,
+    );
     this.desk.overlay.onEvent((event) => this.onOverlay(event));
   }
 
@@ -527,6 +536,7 @@ export class ComputerEngine {
   private onOverlay(event: OverlayEvent): void {
     const { control } = this.desk;
     if (event.event === "disconnected") return control.redraw();
+    if (event.event === "float_button") return;
     const { windowId } = event;
     if (event.event === "window_closed") {
       this.handoffs.end(windowId, "window_closed");

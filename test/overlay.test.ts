@@ -75,6 +75,24 @@ describe("the overlay's client", () => {
     ]);
   });
 
+  it("asks whether the floating window needs pictures, also without any window of its own", async () => {
+    const { client, processes, events } = overlay();
+    expect(await client.float("a")).toBe(false);
+    expect(processes).toHaveLength(0);
+    const about = { from: 42, isWatched: false, view: "t", kind: "tab", title: "Shop" } as const;
+    const asked = client.float("a", { ...about, at: 1, place: 1, count: 1 });
+    const { sent, says } = processes[0]!;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toMatchObject([{ op: "float", id: 1, chat: "a", ...about }]);
+    says({ event: "float", id: 1, wants: true });
+    expect(await asked).toBe(true);
+    void client.float("a");
+    says({ event: "float_button", chat: "a", action: "close" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.at(-1)).toEqual({ op: "float", chat: "a" });
+    expect(events).toEqual([{ event: "float_button", chat: "a", action: "close" }]);
+  });
+
   it("carries on without an overlay that does not answer or has died", async () => {
     const { client, processes, events } = overlay();
     client.set(1, "active", "Notes");

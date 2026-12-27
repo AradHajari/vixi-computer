@@ -22,17 +22,43 @@ export interface CameraRequest extends Partial<Seen> {
 /** What the native helper sees. Without `hash` it could not look. */
 export interface Shot extends Partial<Seen>, Partial<Picture> {
   readonly gone?: true;
+  /** Behind the lock screen there is nothing to see, and nobody to say that it may be shown. */
+  readonly locked?: true;
   readonly title?: string;
 }
 
 /** Answers when the window no longer looks as in the request, at the latest after `ms`. */
 export type Camera = (request: CameraRequest, signal?: AbortSignal) => Promise<Shot>;
 
-/** A window that was checked is checked again while it is looked at: in the background after a while, and before more later. */
-const FRESH_MS = 5000;
-const VALID_MS = 15_000;
+/** A window that has changed is checked again this long after the last time, and one checked longer ago before it is shown. */
+const FRESH_MS = 1000;
+const VALID = 3;
+/** Checking takes up to this part of the time: longer checks, as of an app made of web pages, are made less often. */
+const SHARE = 1 / 4;
+/** The longest a look takes while a check is under way, so that a private window is gone as soon as it is known. */
+const SOON_MS = 150;
+/** Somebody who has just looked is still there. */
+const WATCHED_MS = 2000;
 
 type Verdict = "live" | "private" | "busy";
+
+/** What a check was about: the window under one title, in one turn of Vixi's. */
+interface About {
+  readonly words: string;
+  readonly turns: number;
+}
+
+interface Known {
+  readonly windowId: number;
+  /** What it was called while Vixi had it. */
+  title?: string;
+  /** What it looked like last, and since when. */
+  hash?: string;
+  since: number;
+  watchedAt: number;
+  check?: About & { readonly at: number; readonly took: number; readonly isPrivate: boolean };
+  checking?: Promise<Verdict> | undefined;
+}
 
 /** A title that counts or spins is still the same one. */
 const wordsOf = (title: string) => title.replace(/[^\p{L}]+/gu, " ").trim();
@@ -42,76 +68,94 @@ export class Views {
   private readonly reader: Reader;
   private readonly handoffs: Handoffs;
   private readonly camera: Camera | undefined;
+  /** Reads again which apps the user has blocked, and fails when nobody can tell. */
+  private readonly reloadBlocked: () => void;
   /** Window numbers are used again, by this daemon and the next. */
   private readonly run = randomUUID();
-  /** What each view was called while Vixi had it. */
-  private readonly titles = new Map<string, string>();
-  /** Under which title each view was last found to have nothing private in it, and when. */
-  private readonly checked = new Map<string, { readonly words: string; readonly at: number }>();
-  private readonly checking = new Map<string, Promise<Verdict>>();
+  private readonly known = new Map<string, Known>();
 
-  constructor(desk: Desk, reader: Reader, handoffs: Handoffs, camera: Camera | undefined) {
+  constructor(
+    desk: Desk,
+    reader: Reader,
+    handoffs: Handoffs,
+    camera: Camera | undefined,
+    reloadBlocked: () => void = () => undefined,
+  ) {
     this.desk = desk;
     this.reader = reader;
     this.handoffs = handoffs;
     this.camera = camera;
+    this.reloadBlocked = reloadBlocked;
   }
 
   list(threadId: string): View[] {
     if (!this.camera) return [];
-    const views = this.desk.control.usedBy(threadId).flatMap(({ windowId, at }): View[] => {
-      const window = this.desk.windows.known(windowId);
-      if (!window) return [];
-      const id = this.idOf(window);
+    for (const [id, { windowId }] of this.known)
+      if (!this.desk.control.isHeld(windowId)) this.known.delete(id);
+    return this.windowsOf(threadId).map(({ window, id, at }): View => {
       const state = this.standing(window);
       // While the user has the window, what they open in it is theirs.
       if (state === "live") this.name(id, window, window.title);
-      return [{ id, kind: "window", title: this.titles.get(id) ?? window.name, at, state }];
+      return {
+        id,
+        kind: "window",
+        title: this.knownOf(id, window).title ?? window.name,
+        at,
+        state,
+      };
     });
-    return views;
   }
 
   /** What a view looks like once that is no longer as in `seen`. */
-  async look(threadId: string, id: string, seen: Seen | undefined, ms: number): Promise<Look> {
+  async look(
+    threadId: string,
+    id: string,
+    seen: Seen | undefined,
+    ms: number,
+    signal?: AbortSignal,
+  ): Promise<Look> {
     const { overlay } = this.desk;
     const end = performance.now() + ms;
-    for (;;) {
+    // Again when the window had to be checked: what was in it then is not what is in the picture, but in the next one.
+    for (let tries = 0; tries < 2; tries++) {
       const window = this.find(threadId, id);
       if (!window || !this.camera) return { state: "gone" };
-      const state = this.standing(window);
-      if (state !== "live") return { state };
+      const before = this.standing(window);
+      if (before !== "live") return { state: before };
       const { turns } = this;
+      const known = this.knownOf(id, window);
+      known.watchedAt = performance.now();
+      const left = Math.max(0, end - performance.now());
       const { pid, windowId } = window;
-      const shot = await this.camera({
-        pid,
-        windowId,
-        ...(overlay.pid === undefined ? {} : { overlay: overlay.pid }),
-        ...seen,
-        ms: Math.max(0, end - performance.now()),
-      });
-      if (shot.gone) return { state: "gone" };
-      const { hash, sharp = false, title = "", mime, data, corner } = shot;
-      // The user may have had the window while the picture was made. Then it is of no use, whoever has it now.
-      if (hash === undefined || turns !== this.turns || !this.find(threadId, id))
-        return { state: "busy" };
+      const shot = await this.camera(
+        {
+          pid,
+          windowId,
+          ...(overlay.pid === undefined ? {} : { overlay: overlay.pid }),
+          ...seen,
+          ms: known.checking ? Math.min(left, SOON_MS) : left,
+        },
+        signal,
+      );
+      // Meanwhile the user may have taken the window or blocked its app.
+      if (shot.gone || !this.find(threadId, id)) return { state: "gone" };
+      const after = shot.locked ? "private" : this.standing(window);
+      if (after !== "live") return { state: after };
+      const { hash, sharp = false, title = "", mime, data, width, corner } = shot;
+      // If they have had it, the picture is of no use, whoever has it now.
+      if (hash === undefined || turns !== this.turns) return { state: "busy" };
       if (privateInTitle(window, title) !== undefined) return { state: "private" };
-      const words = wordsOf(title);
-      const check = this.checked.get(id);
-      const age = check?.words === words ? performance.now() - check.at : Infinity;
-      if (age > FRESH_MS) {
-        const verdict = this.check(id, window, words);
-        // What was in the window when it was checked is not what is in this picture: the next one is.
-        if (age > VALID_MS) {
-          const is = await verdict;
-          if (is !== "live") return { state: is };
-          continue;
-        }
-      }
+      if (hash !== known.hash) [known.hash, known.since] = [hash, performance.now()];
+      const about = { words: wordsOf(title), turns };
+      const verdict = await this.judge(window, known, about, hash !== seen?.hash);
+      if (verdict === "again") continue;
+      if (verdict !== "live") return { state: verdict };
       this.name(id, window, title);
-      const picture =
-        data !== undefined && mime ? { mime, data, ...(corner ? { corner } : {}) } : undefined;
+      const picture = data !== undefined &&
+        mime && { mime, data, ...(width ? { width } : {}), ...(corner ? { corner } : {}) };
       return { state: "live", hash, sharp, ...(picture ? { picture } : {}) };
     }
+    return { state: "busy" };
   }
 
   show(threadId: string, id: string): void {
@@ -119,53 +163,92 @@ export class Views {
     if (window) this.desk.bringForward(window.windowId);
   }
 
+  isWatching(windowId: number): boolean {
+    const now = performance.now();
+    return [...this.known.values()].some(
+      (known) => known.windowId === windowId && now - known.watchedAt < WATCHED_MS,
+    );
+  }
+
   /** Counts up when the user takes any window. */
   private get turns(): number {
     return this.desk.control.turns + this.handoffs.turns;
   }
 
-  private idOf({ pid, windowId }: AppWindow): string {
-    return `${this.run}-${pid}-${windowId}`;
+  private windowsOf(threadId: string): { window: AppWindow; id: string; at: number }[] {
+    return this.desk.control.usedBy(threadId).flatMap(({ windowId, pid, at }) => {
+      const window = this.desk.windows.known(windowId);
+      const id = `${this.run}-${pid}-${windowId}`;
+      return window?.pid === pid ? [{ window, id, at }] : [];
+    });
   }
 
-  private find(threadId: string, id: string): AppWindow | undefined {
-    return this.desk.control
-      .usedBy(threadId)
-      .flatMap(({ windowId }) => this.desk.windows.known(windowId) ?? [])
-      .find((window) => this.idOf(window) === id);
+  find(threadId: string, id: string): AppWindow | undefined {
+    return this.windowsOf(threadId).find((view) => view.id === id)?.window;
+  }
+
+  private knownOf(id: string, { windowId }: AppWindow): Known {
+    const known = this.known.get(id) ?? { windowId, since: 0, watchedAt: -Infinity };
+    this.known.set(id, known);
+    return known;
   }
 
   private standing(window: AppWindow): View["state"] {
     const { windowId } = window;
     if (this.desk.control.refusal(windowId) || this.handoffs.waitingFor(windowId)) return "held";
+    try {
+      this.reloadBlocked();
+    } catch {
+      return "private";
+    }
     return isBlockedApp(window) || isProtectedApp(window) ? "private" : "live";
   }
 
   private name(id: string, window: AppWindow, title: string): void {
     const isPrivate = privateInTitle(window, title) !== undefined;
-    this.titles.set(id, (!isPrivate && title.trim().slice(0, 200)) || window.name);
+    this.knownOf(id, window).title = (!isPrivate && title.trim().slice(0, 200)) || window.name;
+  }
+
+  /**
+   * Whether a picture may be shown. Its window was checked just before, and now that it has changed is checked again.
+   * "again": it had to be checked first, and the next picture is the one that may be shown.
+   */
+  private async judge(
+    window: AppWindow,
+    known: Known,
+    about: About,
+    isNew: boolean,
+  ): Promise<Verdict | "again"> {
+    const { check, since } = known;
+    const isAbout = check?.words === about.words && check.turns === about.turns;
+    if (isAbout) {
+      const age = performance.now() - check.at;
+      const pause = Math.max(FRESH_MS, check.took / SHARE);
+      if (check.isPrivate && age < pause) return "private";
+      if (!check.isPrivate && (!isNew || age < VALID * pause)) {
+        if (since > check.at && age > pause) void this.check(window, known, about);
+        return "live";
+      }
+    }
+    const verdict = await this.check(window, known, about);
+    return verdict === "live" ? "again" : verdict;
   }
 
   /** Whether there is a private file in the window, also where its title does not say so. */
-  private check(id: string, window: AppWindow, words: string): Promise<Verdict> {
-    const running = this.checking.get(id);
-    if (running) return running;
-    const check = this.reader
+  private check(window: AppWindow, known: Known, about: About): Promise<Verdict> {
+    const at = performance.now();
+    const settle = (isPrivate: boolean): Verdict => {
+      known.check = { ...about, at, took: performance.now() - at, isPrivate };
+      return isPrivate ? "private" : "live";
+    };
+    known.checking ??= this.reader
       .checkBeforeStep(window, { structured: true })
       .then(
-        (): Verdict => {
-          this.checked.set(id, { words, at: performance.now() });
-          return "live";
-        },
-        (error: unknown): Verdict => {
-          this.checked.delete(id);
-          return error instanceof Refused && error.outcome.status === "blocked"
-            ? "private"
-            : "busy";
-        },
+        () => settle(false),
+        (error: unknown) =>
+          error instanceof Refused && error.outcome.status === "blocked" ? settle(true) : "busy",
       )
-      .finally(() => this.checking.delete(id));
-    this.checking.set(id, check);
-    return check;
+      .finally(() => (known.checking = undefined));
+    return known.checking;
   }
 }

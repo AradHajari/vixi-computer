@@ -172,8 +172,9 @@ The [cursor](../src/pointer.ts) glides for 260–450 ms. The daemon waits the re
 focused control's location when available.
 
 The overlay sits directly above its window, so covering the window hides both. Buttons leave
-keyboard focus alone. Minimized windows, fully covered windows and windows on other Spaces skip
-the wait unless someone watches [live](#9-live-preview). Work continues after an overlay crash or
+keyboard focus alone. On another Space they [go with it](../native/overlay/Spaces.swift), and stay
+invisible until they are there. Minimized windows, fully covered windows and windows on other Spaces
+skip the wait unless someone watches [live](#9-live-preview). Work continues after an overlay crash or
 1.5 seconds without a reply.
 
 ## 7. Drawing, keys and empty-tree apps
@@ -212,11 +213,16 @@ The chat shows the window an agent works in as it is, in clients with
 `mcp --chrome`, windows and tabs share one card.
 
 - [`Look.swift`](../native/app/Look.swift) takes the pictures inside the app that has Screen
-  Recording. It snapshots the window together with its sheets, its menus and Vixi's overlay, so the
-  border and the cursor in the picture are the real ones.
+  Recording. It snapshots the window with what belongs to it: its sheets, its menus and Vixi's overlay,
+  so the border and the cursor in the picture are the real ones. Other windows of the app are not in it.
 - [`Views`](../src/views.ts) decides in the daemon which windows a session may see. Stop, Take over,
-  a handoff, a blocked or protected app and a private file each end the picture at once.
+  a handoff, a blocked or protected app, a private file and the lock screen each end the picture at
+  once. A window that changes is checked again and again while somebody looks, in up to a quarter of the
+  time.
 - Nothing is captured while nobody looks.
+- The [floating window](../native/overlay/Floating.swift) shows the same picture when the user sees
+  neither the chat nor the real window. Only the overlay knows what is on the screens, so it decides, and
+  [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.
 
 A separate [stream](../src/stream.ts) lets a viewer follow one window over the daemon socket.
 [Stream rules](PROTOCOL.md#streams) cover pacing, acknowledgements and resubscribing.

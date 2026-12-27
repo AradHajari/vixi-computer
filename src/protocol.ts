@@ -1,6 +1,7 @@
 // Wire protocol between the `vixi-computer serve` daemon and its clients (`vixi-computer mcp`, UIs).
 // Transport: newline-delimited JSON over a 0600 Unix socket (or named pipe on Windows).
 
+import type { FloatState } from "./float.ts";
 import type { Seen } from "./preview/session.ts";
 
 export type ApprovalMode = "auto" | "ask";
@@ -252,6 +253,8 @@ export type DaemonRequest =
       readonly method: "views.show";
       readonly params: { readonly threadId: string; readonly view: string };
     }
+  /** What an agent works in now, for the floating window. */
+  | { readonly id: number; readonly method: "float"; readonly params: FloatState }
   | {
       readonly id: number;
       readonly method: "audit.tail";

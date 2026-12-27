@@ -236,6 +236,7 @@ describe("fullscreen toolbar filtering", () => {
           handoff: () => true,
           interactive: () => undefined,
           remove: () => undefined,
+          float: async () => false,
           onEvent: () => undefined,
           close: () => undefined,
         },

@@ -15,6 +15,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
   private var timer: Timer?
   private var trackUntil = 0.0
   private var isInteractive = true
+  private let floating = Floating()
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     let workspace = NSWorkspace.shared.notificationCenter
@@ -23,6 +24,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
     ] {
       workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         self?.follow()
+        self?.floating.check()
       }
     }
     Thread.detachNewThread { [weak self] in
@@ -40,6 +42,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
     case .strings(let strings):
       self.strings = strings
       for session in sessions.values { session.apply(strings) }
+      floating.apply(strings)
     case .set(let window, let state, let app):
       open(window, app: app).set(state, app: app, strings: strings)
     // Only `set` starts a session: a late cursor or banner must not bring back a window that Vixi has let go of.
@@ -53,6 +56,9 @@ final class Overlay: NSObject, NSApplicationDelegate {
       for session in sessions.values { session.interactive(on) }
     case .remove(let window):
       close(window)
+    case .float(let chat, let id, let message, let picture):
+      let wants = floating.hear(chat, message, picture)
+      if let id { Event.float(id: id, wants: wants).send() }
     }
   }
 

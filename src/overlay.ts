@@ -4,6 +4,7 @@ import * as NodeChildProcess from "node:child_process";
 
 import type { ChildLike } from "./driver/mcpStdio.ts";
 import { bundledFile } from "./paths.ts";
+import type { Picture } from "./preview/session.ts";
 import type { Language } from "./words.ts";
 
 const MAX_LINE = 64 * 1024;
@@ -45,7 +46,32 @@ export interface Arrival {
   readonly visible: boolean;
 }
 
+/** What the floating window shows of one session. The overlay decides whether it does (docs/PROTOCOL.md). */
+export interface FloatMessage {
+  /** A process whose parents have the chat. */
+  readonly from: number;
+  /** The chat is open somewhere, with the card in sight. */
+  readonly isWatched: boolean;
+  readonly view: string;
+  readonly kind: "tab" | "window";
+  readonly title: string;
+  /** When the agent last used it. */
+  readonly at: number;
+  readonly place: number;
+  readonly count: number;
+  /** The user has the real one before them. The overlay sees that itself of a window, by `windowId`. */
+  readonly isInFront?: boolean | undefined;
+  readonly pid?: number | undefined;
+  readonly windowId?: number | undefined;
+  readonly picture?: Picture | undefined;
+}
+
 export type OverlayEvent =
+  | {
+      readonly event: "float_button";
+      readonly chat: string;
+      readonly action: "open" | "close" | "off";
+    }
   | { readonly event: "button"; readonly windowId: number; readonly action: OverlayButton }
   | { readonly event: "window_closed"; readonly windowId: number }
   | { readonly event: "disconnected" };
@@ -60,9 +86,20 @@ export interface Overlay {
   /** Off while real clicks are sent, so that one can never land on the bar. */
   interactive(on: boolean): void;
   remove(windowId: number): void;
+  /** Says what `chat` has for the floating window, nothing if it has none. Resolves with whether that needs pictures now. */
+  float(chat: string, message?: FloatMessage): Promise<boolean>;
   onEvent(listener: (event: OverlayEvent) => void): void;
   close(): void;
 }
+
+/** What it says to a question: `cursor` or `float`. */
+interface Answer {
+  readonly ms?: number;
+  readonly visible?: boolean;
+  readonly wants?: boolean;
+}
+
+const EVENTS = new Set(["button", "window_closed", "float_button"]);
 
 const UNSEEN: Arrival = { ms: 0, visible: false };
 
@@ -73,6 +110,7 @@ export const noOverlay: Overlay = {
   handoff: () => false,
   interactive: () => undefined,
   remove: () => undefined,
+  float: async () => false,
   onEvent: () => undefined,
   close: () => undefined,
 };
@@ -81,7 +119,7 @@ export class NativeOverlay implements Overlay {
   private readonly spawn: () => ChildLike | undefined;
   private readonly language: Language | undefined;
   private readonly listeners: Array<(event: OverlayEvent) => void> = [];
-  private readonly waiting = new Map<number, (arrival: Arrival) => void>();
+  private readonly waiting = new Map<number, (answer: Answer | undefined) => void>();
   private child: ChildLike | undefined;
   private startedAt = -Infinity;
   private nextId = 1;
@@ -97,27 +135,42 @@ export class NativeOverlay implements Overlay {
   }
 
   set(windowId: number, state: OverlayState, app: string): void {
-    if (!this.child) {
-      this.child = this.start();
-      const { words, rtl } = this.language ?? {};
-      if (words) this.send({ op: "strings", strings: { ...words, rtl } });
-    }
+    this.ready();
     this.send({ op: "set", windowId, state, app });
   }
 
-  cursor(windowId: number, cursor: CursorMessage): Promise<Arrival> {
-    if (!this.child) return Promise.resolve(UNSEEN);
+  async cursor(windowId: number, cursor: CursorMessage): Promise<Arrival> {
+    const answer = await this.ask({ op: "cursor", windowId, cursor });
+    return answer ? { ms: answer.ms ?? 0, visible: answer.visible === true } : UNSEEN;
+  }
+
+  async float(chat: string, message?: FloatMessage): Promise<boolean> {
+    if (message) this.ready();
+    else this.send({ op: "float", chat });
+    return !!message && (await this.ask({ op: "float", chat, ...message }))?.wants === true;
+  }
+
+  /** Starts it if it isn't running. */
+  private ready(): void {
+    if (this.child) return;
+    this.child = this.start();
+    const { words, rtl } = this.language ?? {};
+    if (words) this.send({ op: "strings", strings: { ...words, rtl } });
+  }
+
+  private ask(message: Record<string, unknown>): Promise<Answer | undefined> {
+    if (!this.child) return Promise.resolve(undefined);
     const id = this.nextId++;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => settle(UNSEEN), ANSWER_MS);
+      const timer = setTimeout(() => settle(undefined), ANSWER_MS);
       timer.unref();
-      const settle = (arrival: Arrival) => {
+      const settle = (answer: Answer | undefined) => {
         clearTimeout(timer);
         this.waiting.delete(id);
-        resolve(arrival);
+        resolve(answer);
       };
       this.waiting.set(id, settle);
-      this.send({ op: "cursor", windowId, id, cursor });
+      this.send({ ...message, id });
     });
   }
 
@@ -146,7 +199,7 @@ export class NativeOverlay implements Overlay {
   close(): void {
     const child = this.child;
     this.child = undefined;
-    for (const settle of [...this.waiting.values()]) settle(UNSEEN);
+    for (const settle of [...this.waiting.values()]) settle(undefined);
     this.waiting.clear();
     child?.stdin?.end();
   }
@@ -159,7 +212,7 @@ export class NativeOverlay implements Overlay {
     const gone = () => {
       if (this.child !== child) return;
       this.child = undefined;
-      for (const settle of [...this.waiting.values()]) settle(UNSEEN);
+      for (const settle of [...this.waiting.values()]) settle(undefined);
       this.waiting.clear();
       this.emit({ event: "disconnected" });
     };
@@ -185,18 +238,15 @@ export class NativeOverlay implements Overlay {
   }
 
   private receive(line: string): void {
-    let message: { event?: string; id?: number; ms?: number; visible?: boolean };
+    let message: Answer & { event?: string; id?: number };
     try {
       message = JSON.parse(line) as typeof message;
     } catch {
       return;
     }
-    if (message.event === "cursor") {
-      this.waiting.get(message.id ?? 0)?.({
-        ms: message.ms ?? 0,
-        visible: message.visible === true,
-      });
-    } else if (message.event === "button" || message.event === "window_closed") {
+    if (message.event === "cursor" || message.event === "float") {
+      this.waiting.get(message.id ?? 0)?.(message);
+    } else if (EVENTS.has(message.event ?? "")) {
       this.emit(message as OverlayEvent);
     }
   }

@@ -353,10 +353,10 @@ describe("Option A hardening regressions", () => {
 
     const badJson = NodePath.join(dir, "null.json");
     NodeFS.writeFileSync(badJson, "null");
-    expect(addToSettings(badJson)).toBe(false);
+    expect(addToSettings(badJson)).toMatch(/JSON/);
     const arrJson = NodePath.join(dir, "arr.json");
     NodeFS.writeFileSync(arrJson, "[]");
-    expect(addToSettings(arrJson)).toBe(false);
+    expect(addToSettings(arrJson)).toMatch(/JSON/);
   });
 
   it("does not piggyback a protected app's once grant across multiple windows in one call", async () => {

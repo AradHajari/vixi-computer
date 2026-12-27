@@ -72,6 +72,7 @@ export function refusePrivate({ windowId }: AppWindow, file: string | undefined)
 /** One tool call. Stop, Take over or the client going away aborts it, wherever it is. */
 export interface Run {
   readonly caller: CallerContext;
+  readonly startedAt: number;
   readonly signal: AbortSignal;
   readonly abort: (reason?: unknown) => void;
   /** The windows it uses, until it ends. */
@@ -92,6 +93,7 @@ export const newRun = (caller: CallerContext): Run => {
   const controller = new AbortController();
   return {
     caller,
+    startedAt: Date.now(),
     signal: controller.signal,
     abort: (reason) => controller.abort(reason),
     held: new Set(),
@@ -492,7 +494,7 @@ export class Desk {
         this.keepBehind(run, { appId, pid });
       }
       run.held.add(windowId);
-      this.control.enter(windowId, name, run);
+      this.control.enter({ windowId, pid, name }, run);
     }
   }
 

@@ -22,6 +22,8 @@ struct Strings: Decodable {
   var working = "Working…"
   var stillWorking = "Still working…"
   var `continue` = "Continue"
+  var show = "Show it"
+  var floatOff = "Turn off floating previews"
   var rtl = false
 }
 
@@ -64,6 +66,7 @@ enum Command {
   case handoff(window: UInt32, message: String?)
   case interactive(Bool)
   case remove(window: UInt32)
+  case float(chat: String, id: Int?, message: FloatMessage?, picture: FloatPicture?)
 
   private struct Raw: Decodable {
     let op: String
@@ -76,6 +79,7 @@ enum Command {
     let open: Bool?
     let message: String?
     let on: Bool?
+    let chat: String?
   }
 
   static func parse(_ line: String) -> Command? {
@@ -83,6 +87,11 @@ enum Command {
     switch raw.op {
     case "strings": return raw.strings.map(Command.strings)
     case "interactive": return raw.on.map(Command.interactive)
+    case "float":
+      let message = try? JSONDecoder().decode(FloatMessage.self, from: Data(line.utf8))
+      return raw.chat.map {
+        .float(chat: $0, id: raw.id, message: message, picture: message?.picture.flatMap(FloatPicture.init))
+      }
     default: break
     }
     guard let window = raw.windowId else { return nil }
@@ -103,6 +112,8 @@ enum Event {
   case cursor(id: Int, ms: Int, visible: Bool)
   case button(window: UInt32, action: String)
   case windowClosed(UInt32)
+  case float(id: Int, wants: Bool)
+  case floatButton(chat: String, action: String)
 
   func send() {
     let fields: [String: Any]
@@ -113,6 +124,10 @@ enum Event {
       fields = ["event": "button", "windowId": window, "action": action]
     case .windowClosed(let window):
       fields = ["event": "window_closed", "windowId": window]
+    case .float(let id, let wants):
+      fields = ["event": "float", "id": id, "wants": wants]
+    case .floatButton(let chat, let action):
+      fields = ["event": "float_button", "chat": chat, "action": action]
     }
     guard var line = try? JSONSerialization.data(withJSONObject: fields) else { return }
     line.append(0x0A)

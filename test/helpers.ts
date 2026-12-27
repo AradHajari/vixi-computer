@@ -177,6 +177,7 @@ export function world(options: WorldOptions = {}): World {
     },
     interactive: (on) => log.push(`interactive ${on}`),
     remove: (windowId) => log.push(`remove ${windowId}`),
+    float: async () => false,
     onEvent: (listener) => {
       emit = listener;
     },

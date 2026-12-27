@@ -168,6 +168,18 @@ Stop and Take over don't undo input already sent. Stop everything with
 The bar shrinks to a dot. Hover over it to reopen the bar. After 15 seconds idle the outline
 fades. After 90 the overlay disappears. Labels follow your Mac's language.
 
+## Watch it live
+
+In T3 Code and Vixi, the chat shows the window or tab your agent is in: the real picture, with Vixi's
+border, cursor and bar. Several windows make a stack. Click the picture for the real thing. Take over,
+and it's gone from the card at once.
+
+When you're in another app and see neither the chat nor that window, a small floating window has the same
+picture. **×** hides it for this reply. Turn it off for good with a right-click or
+`node dist/cli.mjs float off`.
+
+[How it works](docs/ARCHITECTURE.md#9-live-preview).
+
 ## Tools
 
 | Tool                 | Use                                                                                                                 |
@@ -215,6 +227,7 @@ batches over 50 steps before anything runs, and says what to fix.
 node dist/cli.mjs status            # Check setup
 node dist/cli.mjs grants            # List permanent approvals
 node dist/cli.mjs revoke <app..>    # Remove approvals
+node dist/cli.mjs float off         # No floating window (float on brings it back)
 ```
 
 <a name="if-something-is-wrong"></a>
