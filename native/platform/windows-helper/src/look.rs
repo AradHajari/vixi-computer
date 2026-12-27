@@ -16,7 +16,8 @@ use vixi_protocol::LookArg;
 use windows::core::Result;
 use windows::Foundation::{PropertyType, PropertyValue};
 use windows::Graphics::Imaging::{
-    BitmapAlphaMode, BitmapEncoder, BitmapPixelFormat, BitmapPropertySet, BitmapTypedValue,
+    BitmapAlphaMode, BitmapEncoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapPropertySet,
+    BitmapTypedValue,
 };
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::HWND;
@@ -348,11 +349,16 @@ impl Camera {
             } else {
                 &[None, Some(0.98)]
             };
+            let px = if sharpen {
+                base.bounds.width as f64
+            } else {
+                q.request.px
+            };
             for &quality in qualities {
                 if q.cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Ok(bytes) = encode(&self.pixels, base.bounds, quality) {
+                if let Ok(bytes) = encode(&self.pixels, base.bounds, quality, px) {
                     if bytes.len() <= MAX_SIZE {
                         shot["mime"] = if quality.is_some() {
                             "image/jpeg"
@@ -423,7 +429,7 @@ fn composite(dst: &mut [u8], base: WinRect, src: &[u8], part: WinRect) {
     }
 }
 
-fn encode(pixels: &[u8], size: WinRect, quality: Option<f32>) -> Result<Vec<u8>> {
+fn encode(pixels: &[u8], size: WinRect, quality: Option<f32>, px: f64) -> Result<Vec<u8>> {
     let stream = InMemoryRandomAccessStream::new()?;
     let encoder = if let Some(quality) = quality {
         let options = BitmapPropertySet::new()?;
@@ -452,6 +458,14 @@ fn encode(pixels: &[u8], size: WinRect, quality: Option<f32>) -> Result<Vec<u8>>
         96.,
         pixels,
     )?;
+    // Only the encoded motion frame shrinks. The hash and the sharp frame
+    // always use the original composite, even when the viewer resizes.
+    if px < size.width as f64 {
+        let transform = encoder.BitmapTransform()?;
+        transform.SetScaledWidth((px as u32).max(1))?;
+        transform.SetScaledHeight(((size.height as f64 * px / size.width as f64) as u32).max(1))?;
+        transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
+    }
     encoder.FlushAsync()?.get()?;
     let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
     let size = stream.Size()? as u32;
@@ -519,6 +533,7 @@ mod tests {
                 hash: Some("same".into()),
                 sharp: Some(false),
                 ms: 500.,
+                px: 700.,
             },
             end: now + Duration::from_millis(500),
             cancel: Arc::new(AtomicBool::new(false)),

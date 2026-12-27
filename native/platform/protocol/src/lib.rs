@@ -93,6 +93,7 @@ pub struct LookArg {
     pub hash: Option<String>,
     pub sharp: Option<bool>,
     pub ms: f64,
+    pub px: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -311,8 +312,10 @@ pub struct CursorMessage {
 #[serde(rename_all = "camelCase")]
 pub struct FloatMessage {
     pub from: u32,
+    pub card: u64,
     pub has_card: bool,
     pub is_watched: bool,
+    pub is_lost: bool,
     pub view: String,
     pub kind: String,
     pub title: String,
@@ -363,7 +366,7 @@ pub struct RawOverlayCommand {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum OverlayEvent {
     Float { id: u64, wants: bool },
-    FloatButton { chat: String, view: String, action: &'static str },
+    FloatButton { chat: String, card: u64, view: String, action: &'static str },
     Cursor {
         id: u64,
         ms: u32,
@@ -387,23 +390,28 @@ mod tests {
     #[test]
     fn float_can_offer_a_picture_or_withdraw_a_chat() {
         let offer: OverlayCommand = serde_json::from_str(r#"{
-            "op":"float","id":1,"chat":"a","from":77,"hasCard":true,"isWatched":false,
+            "op":"float","id":1,"chat":"a","from":77,"card":3,"hasCard":true,"isWatched":false,"isLost":true,
             "view":"v","kind":"window","title":"Notebook","at":1,"place":1,"count":1,
             "windowId":42,"picture":{"data":"AA==","corner":0.01}
         }"#).unwrap();
         assert!(matches!(offer, OverlayCommand::Float {
-            id: Some(1), message: Some(FloatMessage { window_id: Some(42), picture: Some(_), .. }), ..
+            id: Some(1), message: Some(FloatMessage { card: 3, is_lost: true, window_id: Some(42), picture: Some(_), .. }), ..
         }));
         let end: OverlayCommand = serde_json::from_str(r#"{"op":"float","chat":"a"}"#).unwrap();
         assert!(matches!(end, OverlayCommand::Float { message: None, .. }));
-        let event = OverlayEvent::FloatButton { chat: "a".into(), view: "v".into(), action: "off" };
+        let event = OverlayEvent::FloatButton { chat: "a".into(), card: 3, view: "v".into(), action: "off" };
         assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!({
-            "event": "float_button", "chat": "a", "view": "v", "action": "off"
+            "event": "float_button", "chat": "a", "card": 3, "view": "v", "action": "off"
         }));
     }
 
     #[test]
     fn deserializes_camel_case_helper_ops() {
+        let look: HelperRequest = serde_json::from_str(
+            r#"{"id":6,"op":"look","pid":12,"windowId":34,"ms":250,"px":640.5}"#
+        ).unwrap();
+        assert!(matches!(look.op, HelperOp::Look(arg) if arg.window_id == 34 && arg.px == 640.5));
+
         let end_hold: HelperRequest =
             serde_json::from_str(r#"{"id":7,"op":"endHold","holdId":42}"#).unwrap();
         assert!(matches!(end_hold.op, HelperOp::EndHold { hold_id: 42 }));

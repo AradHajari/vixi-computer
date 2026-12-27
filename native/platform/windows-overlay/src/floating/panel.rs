@@ -96,6 +96,7 @@ struct Card {
     corner: f32,
     top: f32,
     title: String,
+    lost: bool,
     count: String,
 }
 
@@ -132,9 +133,13 @@ impl Card {
                 bitmap,
                 width,
                 height,
-                corner: picture.corner.unwrap_or_default() * width,
+                corner: picture
+                    .corner
+                    .filter(|r| *r > 0.)
+                    .map_or(RADIUS - INSET, |r| r * width),
                 top: 0.,
                 title: String::new(),
+                lost: false,
                 count: String::new(),
             })
         }
@@ -255,7 +260,11 @@ impl Card {
                     false,
                 );
             }
-            let width = (end - 42.).max(1.);
+            let room = (end - 8. - 6. - 7. - 34.).max(1.);
+            let width = g
+                .measure_text(&self.title, &g.font_medium, room, false)
+                .0
+                .min(room);
             g.draw_text(
                 &self.title,
                 &g.font_medium,
@@ -264,6 +273,13 @@ impl Card {
                 rtl,
                 false,
             );
+            let status = if self.lost {
+                rgba(229, 165, 61, 1.)
+            } else {
+                rgba(47, 191, 128, 1.)
+            };
+            let dot = rect(x(34. + width + 7., 6.), bar + (HEADER - 6.) / 2., 6., 6.);
+            g.rt.FillRoundedRectangle(&rounded(dot, 3.), &g.brush(status)?);
         }
         Ok(())
     }
@@ -432,7 +448,8 @@ impl Panel {
         } else {
             String::new()
         };
-        if card.title != message.title || card.count != count {
+        if card.title != message.title || card.count != count || card.lost != message.is_lost {
+            card.lost = message.is_lost;
             card.title.clone_from(&message.title);
             card.count = count;
             card.top = message.count.saturating_sub(1).min(2) as f32 * PEEK;

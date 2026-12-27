@@ -278,7 +278,7 @@ becomes `user_active`.
 
 ### `look`
 
-On Windows the request is `{ id, op: "look", pid, windowId, overlay?, hash?, sharp?, ms }`.
+On Windows the request is `{ id, op: "look", pid, windowId, overlay?, hash?, sharp?, ms, px }`.
 The helper returns the answer in `value`. A closed window or a different owner gives
 `{ gone: true }`, a locked desktop `{ locked: true }`, and a minimized window or no frame `{}`.
 Windows has no general window property for the open document, so the helper omits `document`.

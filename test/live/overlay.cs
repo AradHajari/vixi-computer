@@ -60,6 +60,7 @@ sealed class Check : Form {
     static int frames, outlines, floatingOutlines;
     static bool wants;
     static string action, clicked;
+    static int clickedCard;
 
     static Process Start(string path) {
         return Process.Start(new ProcessStartInfo(path) {
@@ -91,6 +92,7 @@ sealed class Check : Form {
                 if (item.ContainsKey("action")) {
                     action = (string)item["action"];
                     clicked = (string)item["view"];
+                    clickedCard = (int)item["card"];
                 }
             }
             Thread.Sleep(2);
@@ -152,12 +154,23 @@ sealed class Check : Form {
         Json last = new Json();
         for (int i = 0; i < 6; i++) {
             var ask = new Json { {"op","look"}, {"id",i+1}, {"pid",pid}, {"windowId",h.ToInt64()},
-                {"ms",1200} };
+                {"ms",1200}, {"px",320} };
             if (panels) ask["overlay"] = overlay.Id;
             if (last.ContainsKey("hash")) ask["hash"] = last["hash"];
             helper.StandardInput.WriteLine(json.Serialize(ask));
             last = (Json)json.Deserialize<Json>(helper.StandardOutput.ReadLine())["value"];
             if (last.ContainsKey("gone") || last.ContainsKey("locked")) return last;
+            if (file=="preview.png" && last.ContainsKey("data")) {
+                Rect bounds;
+                DwmGetWindowAttribute(h,9,out bounds,16);
+                bool sharp=(bool)last["sharp"];
+                int width=sharp ? bounds.right-bounds.left : 320;
+                using (var stream=new MemoryStream(Convert.FromBase64String((string)last["data"])))
+                using (var frame=Image.FromStream(stream)) {
+                    Test(sharp ? "full-size sharp picture" : "motion picture fits 320 px",
+                        frame.Width==width && frame.Height==(bounds.bottom-bounds.top)*width/(bounds.right-bounds.left));
+                }
+            }
             if (!last.ContainsKey("data") || !(bool)last["sharp"]) continue;
             if (folder != null) File.WriteAllBytes(Path.Combine(folder,file),Convert.FromBase64String((string)last["data"]));
             break;
@@ -203,6 +216,7 @@ sealed class Check : Form {
         long end = clock.ElapsedMilliseconds + ms;
         while (clock.ElapsedMilliseconds < end) {
             Say(new { op="float", chat="check", id=1, from=1, hasCard=true, isWatched=watched,
+                card=view=="a" ? 1 : 2, isLost=picture==null,
                 view, kind="window", title="Quarterly numbers", at=1000, place=1, count=3,
                 pid=Process.GetCurrentProcess().Id, windowId=target.ToInt64(), picture=wants ? picture : null });
             Wait(230);
@@ -242,7 +256,7 @@ sealed class Check : Form {
         Float(300,null,"b");
         PostMessage(panel,0x202,IntPtr.Zero,point);
         Wait(120);
-        Test("click opens the view still shown", action=="open" && clicked=="a");
+        Test("click opens the card and view still shown", action=="open" && clicked=="a" && clickedCard==1);
         Float(1900,null,"b");
         Test("old picture expires", Panel(title)==IntPtr.Zero);
         Float(500,picture,"b");

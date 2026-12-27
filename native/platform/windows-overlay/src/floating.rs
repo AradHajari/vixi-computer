@@ -46,6 +46,7 @@ struct Chat {
 
 struct Shown {
     chat: String,
+    card: u64,
     view: String,
     at: Instant,
 }
@@ -97,7 +98,8 @@ impl Floating {
                 eligible: before.and_then(|chat| chat.eligible),
             },
         );
-        if !same || self.check_due() {
+        // A lock or remote session must suppress even a frame arriving between checks.
+        if !same || self.check_due() || (picture.is_some() && Desk::is_private()) {
             self.check();
         }
         if self.current.as_ref() != Some(&id) {
@@ -116,6 +118,7 @@ impl Floating {
         {
             self.shown = Some(Shown {
                 chat: id,
+                card: message.card,
                 view: message.view.clone(),
                 at: Instant::now(),
             });
@@ -192,10 +195,10 @@ impl Floating {
         self.panel.interactive(on);
     }
 
-    pub fn displayed(&self) -> Option<(String, String)> {
+    pub fn displayed(&self) -> Option<(String, u64, String)> {
         self.shown
             .as_ref()
-            .map(|s| (s.chat.clone(), s.view.clone()))
+            .map(|s| (s.chat.clone(), s.card, s.view.clone()))
     }
 
     pub fn input(
@@ -210,12 +213,17 @@ impl Floating {
     }
 
     pub fn action(&mut self, action: &'static str) -> Option<OverlayEvent> {
-        let (chat, view) = self.displayed()?;
+        let (chat, card, view) = self.displayed()?;
         if action != "open" {
             self.chats.remove(&chat);
             self.check();
         }
-        Some(OverlayEvent::FloatButton { chat, view, action })
+        Some(OverlayEvent::FloatButton {
+            chat,
+            card,
+            view,
+            action,
+        })
     }
 }
 
@@ -335,6 +343,15 @@ struct Desk {
 }
 
 impl Desk {
+    fn is_private() -> bool {
+        crate::desktop::is_desktop_locked()
+            || (!may_share()
+                && unsafe {
+                    GetSystemMetrics(SM_REMOTESESSION) != 0
+                        || GetSystemMetrics(SM_REMOTECONTROL) != 0
+                })
+    }
+
     fn read() -> Self {
         unsafe extern "system" fn collect(hwnd: HWND, arg: LPARAM) -> BOOL {
             if ordinary(hwnd) && pid(hwnd) != std::process::id() {
@@ -350,10 +367,7 @@ impl Desk {
         }
         let mut windows = Vec::new();
         let presenting = unsafe {
-            crate::desktop::is_desktop_locked()
-                || (!may_share()
-                    && (GetSystemMetrics(SM_REMOTESESSION) != 0
-                        || GetSystemMetrics(SM_REMOTECONTROL) != 0))
+            Self::is_private()
                 || matches!(
                     SHQueryUserNotificationState(),
                     Err(_)
@@ -429,8 +443,10 @@ mod tests {
         Chat {
             message: FloatMessage {
                 from: 12,
+                card: 2,
                 has_card: true,
                 is_watched: false,
+                is_lost: false,
                 view: "document".into(),
                 kind: "window".into(),
                 title: "Notebook".into(),
@@ -474,6 +490,7 @@ mod tests {
         f.choose(ready);
         f.shown = Some(Shown {
             chat: "a".into(),
+            card: 1,
             view: "previous".into(),
             at: ready,
         });
@@ -484,7 +501,7 @@ mod tests {
         f.choose(ready);
         assert_eq!(f.current.as_deref(), Some("b"));
         assert!(
-            matches!(f.action("open"), Some(OverlayEvent::FloatButton { chat, view, .. })
+            matches!(f.action("open"), Some(OverlayEvent::FloatButton { chat, card: 1, view, .. })
             if chat == "a" && view == "previous")
         );
         f.choose(ready + QUIET);
