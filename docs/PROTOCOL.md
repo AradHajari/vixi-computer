@@ -102,7 +102,7 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
   `private` lasts for one pause at least.
 - What is left: an app that opens a private file without a new title or document, such as in a tab of an
   editor. It is in the preview until the next check, a second later as a rule. Pictures go to the
-  user's own card and never to the model.
+  user's card and floating window. Hosts give the model neither them nor the address they come from.
 - An unreadable `blocked.json` or a locked screen means `private`.
 - `views.look` ends when its client disconnects.
 

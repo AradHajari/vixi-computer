@@ -133,6 +133,22 @@ Custom-drawn fields invisible to accessibility can escape detection.
   untrusted data can't guarantee the agent ignores instructions in it.
 - **Screenshots are not redacted.** Visible secrets appear in the image.
 
+### The live preview
+
+In T3 Code, Vixi and other apps that show MCP Apps, the chat has a live picture of the window your
+agent works in. When you see neither, a small floating window has it, on macOS and Windows.
+
+- **Everyone who has the chat open sees it**, on every device. The window is shown as it is on your
+  screen and **not redacted**.
+- **Take over**, **Stop**, a handoff, blocked and protected apps, private files and the lock screen
+  remove the picture at once.
+- **An app that opens a private file without a new title or document**, such as in a tab of an
+  editor, can show it until [the next check](docs/PROTOCOL.md#views), about a second later.
+- **Vixi stores no picture**, and the agent's model does not get them. Its own screenshots are
+  separate.
+- The floating window hides while the screen is shared or recorded. `node dist/cli.mjs float off`
+  turns it off.
+
 ### Full-screen pictures
 
 Before and after capture, Vixi checks for blocked password managers, system prompts, user-blocked

@@ -69,7 +69,13 @@ interface Known {
   since: number;
   watchedAt: number;
   check?:
-    | (About & { readonly at: number; readonly took: number; readonly isPrivate: boolean })
+    | (About & {
+        readonly at: number;
+        readonly took: number;
+        readonly isPrivate: boolean;
+        /** The window has said to it what is open in there. */
+        readonly isSure: boolean;
+      })
     | undefined;
   checking?: { readonly about: About; readonly verdict: Promise<Verdict> } | undefined;
   /** Something private has been found in it, and it has not been seen without that since. */
@@ -134,7 +140,7 @@ export class Views {
     const known = this.known.get(id);
     if (look.state === "private" && known) known.isPrivate = true;
     if (look.state === "live" && known) known.isPrivate = false;
-    // Until there is a picture without it, it is still there.
+    // Whoever found it, until there is a picture without it, it is still there.
     return look.state === "busy" && known?.isPrivate ? { state: "private" } : look;
   }
 
@@ -146,6 +152,8 @@ export class Views {
   ): Promise<Look> {
     const { overlay } = this.desk;
     const end = performance.now() + ms;
+    /** The check that had to be made for the picture before. */
+    let passed: Known["check"];
     // Again when the window had to be checked: what was in it then is not what is in the picture, but in the next one.
     // It says what is open in it only once a check has found it.
     for (let tries = 0; tries < 3; tries++) {
@@ -188,11 +196,16 @@ export class Views {
       }
       if (hash !== known.hash) [known.hash, known.since] = [hash, performance.now()];
       const about = { words: `${wordsOf(title)}\n${document ?? "?"}`, turns };
-      // A window that has not said this time what is open in it may have something else in it than the last time.
-      const isKnown = document !== undefined || !known.tells;
+      // A window that has not said this time what is open in it may have something else in it than the last time. Then only
+      // the picture that comes right after a check may be shown.
+      const isUnsaid = document === undefined && !!known.tells;
+      const isKnown = !isUnsaid || (!!passed && passed === known.check);
       const verdict = await this.judge(window, known, about, isKnown, hash !== seen?.hash);
       if (verdict === "again") {
         known.era = ++this.eras;
+        passed = known.check;
+        // Nor does another try.
+        if (isUnsaid && !passed?.isSure) return { state: "busy" };
         continue;
       }
       if (verdict !== "live") return { state: verdict };
@@ -245,8 +258,7 @@ export class Views {
 
   /** Whether the last look or check has found something private in it. */
   isPrivate(id: string): boolean {
-    const known = this.known.get(id);
-    return known?.isPrivate === true || known?.check?.isPrivate === true;
+    return this.known.get(id)?.isPrivate === true;
   }
 
   /** Only a picture of the present one may be shown. */
@@ -321,15 +333,17 @@ export class Views {
   private check(window: AppWindow, known: Known, about: About): Promise<Verdict> {
     if (known.checking && isSame(known.checking.about, about)) return known.checking.verdict;
     const at = performance.now();
-    const settle = (isPrivate: boolean): Verdict => {
+    const settle = (isPrivate: boolean, isSure = true): Verdict => {
       // Meanwhile something has happened that this check knows nothing of.
       if (known.checking !== checking) return "busy";
       known.checking = undefined;
-      known.check = { ...about, at, took: performance.now() - at, isPrivate };
+      known.check = { ...about, at, took: performance.now() - at, isPrivate, isSure };
+      // Nor may a picture be shown that was taken before this was found.
+      if (isPrivate) [known.isPrivate, known.era] = [true, ++this.eras];
       return isPrivate ? "private" : "live";
     };
     const verdict = this.reader.checkBeforeStep(window, { structured: true }).then(
-      () => settle(false),
+      (isSure) => settle(false, isSure),
       (error: unknown): Verdict => {
         if (error instanceof Refused && error.outcome.status === "blocked") return settle(true);
         if (known.checking === checking) known.checking = undefined;

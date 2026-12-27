@@ -5,7 +5,6 @@ import { describe, expect, it } from "vitest";
 import { addToSettings } from "../src/install.ts";
 import { tempDir } from "./helpers.ts";
 
-const HOST = { name: "VIXI_PREVIEW_HOST", value: "t3", sensitive: false };
 const entry = { command: "node", args: ["cli.mjs", "mcp", "--chrome", "/chrome.mjs"] };
 
 function added(settings: object | undefined, times = 1): unknown {
@@ -16,7 +15,7 @@ function added(settings: object | undefined, times = 1): unknown {
 }
 
 describe("adding the server to T3 Code", () => {
-  const server = { enabled: true, transport: { type: "stdio", ...entry, env: [HOST] } };
+  const server = { enabled: true, transport: { type: "stdio", ...entry, env: [] } };
 
   it("writes it the way T3 Code reads it, once, and leaves the rest alone", () => {
     expect(added(undefined)).toEqual({ mcpServers: { "vixi-computer": server } });
@@ -44,7 +43,7 @@ describe("adding the server to T3 Code", () => {
 
   it("goes with the Vixi for Chrome it is told about now", () => {
     const args = ["cli.mjs", "mcp", "--chrome", "/old.mjs", "--device", "a"];
-    const transport = { type: "stdio", command: "node", args, env: [HOST] };
+    const transport = { type: "stdio", command: "node", args, env: [] };
     expect(added({ mcpServers: { "vixi-computer": { enabled: true, transport } } }, 2)).toEqual({
       mcpServers: {
         "vixi-computer": {
@@ -58,7 +57,7 @@ describe("adding the server to T3 Code", () => {
     });
   });
 
-  it("keeps the user's own settings of it, and adds what it lacks", () => {
+  it("keeps the user's own settings of it, and adds the browser", () => {
     const env = [{ name: "VIXI_COMPUTER_APPROVAL_MODE", value: "ask", sensitive: false }];
     const transport = { type: "stdio", command: "bun", args: ["x", "mcp", "--device", "a"], env };
     expect(added({ mcpServers: { "vixi-computer": { enabled: false, transport } } }, 2)).toEqual({
@@ -68,7 +67,7 @@ describe("adding the server to T3 Code", () => {
           transport: {
             ...transport,
             args: [...transport.args, "--chrome", "/chrome.mjs"],
-            env: [...env, HOST],
+            env,
           },
         },
       },

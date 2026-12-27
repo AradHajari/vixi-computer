@@ -426,7 +426,11 @@ export async function runMcpServer(options: {
   };
   const preview = createPreviewApp({
     name: "vixi-computer",
-    sources: chrome ? [windows, chrome.source] : [windows],
+    // On Linux nobody takes pictures of windows.
+    sources: [
+      ...(process.platform === "linux" ? [] : [windows]),
+      ...(chrome ? [chrome.source] : []),
+    ],
     perCall: isPerCall(process.env),
   });
   const float = floatFor(preview.session, async (state) => {
@@ -608,13 +612,22 @@ export async function runMcpServer(options: {
             title: `Vixi Computer Use on ${device}`,
             version: VERSION,
           },
-          instructions: browser ? `${own}\n${browser.instructions}` : own,
+          instructions: [
+            own,
+            ...(browser ? [browser.instructions] : []),
+            ...(options.chrome !== undefined && !chrome
+              ? [
+                  `The chrome_* tools are missing: there is no Vixi for Chrome 1.5 or later at ${options.chrome}. If the user wants something done in their browser, tell them so.`,
+                ]
+              : []),
+          ].join("\n"),
         };
       }
       case "ping":
         return {};
       case "resources/list":
-        return { resources: [preview.resource] };
+        // The card's document is for the host, which knows it from the tools. In the list, the model might read it.
+        return { resources: [] };
       case "resources/templates/list":
         return { resourceTemplates: [] };
       case "resources/read":

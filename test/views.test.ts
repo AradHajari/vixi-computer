@@ -1,11 +1,17 @@
 // Which windows the live preview may show, and when a picture of one has to be thrown away.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Floats, floatFor } from "../src/float.ts";
+import { noOverlay } from "../src/overlay.ts";
+import { PreviewSession } from "../src/preview/session.ts";
 import type { Camera } from "../src/views.ts";
-import { answer, settle, world, type WorldOptions } from "./helpers.ts";
+import { answer, settle, tempDir, world, type WorldOptions } from "./helpers.ts";
 
 beforeEach(() => void vi.useFakeTimers());
-afterEach(() => void vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 
 const press = (action: "takeover" | "handback" | "handoff_continue") =>
   ({ event: "button", windowId: 11, action }) as const;
@@ -16,11 +22,13 @@ function desktop(options: WorldOptions = {}) {
   let picture = "one";
   let during = async () => {};
   let isLocked = false;
+  let isBusy = false;
   const camera = vi.fn<Camera>(async ({ hash }) => {
     const about = { title, ...(document === undefined ? {} : { document }) };
     const shot = { ...about, hash: picture, sharp: false };
     await during();
     if (isLocked) return { locked: true };
+    if (isBusy) return {};
     return hash === shot.hash ? shot : { ...shot, mime: "image/jpeg", data: picture };
   });
   const made = world({ ...options, engine: { ...options.engine, camera } });
@@ -39,8 +47,10 @@ function desktop(options: WorldOptions = {}) {
       picture?: string;
       during?: () => Promise<void>;
       isLocked?: boolean;
+      isBusy?: boolean;
     }) => {
       isLocked = next.isLocked ?? isLocked;
+      isBusy = next.isBusy ?? isBusy;
       title = next.title ?? title;
       if ("document" in next) ({ document } = next);
       picture = next.picture ?? picture;
@@ -310,6 +320,48 @@ describe("a private file in one", () => {
     expect(await other.look()).toMatchObject({ state: "live" });
   });
 
+  it("does not keep back a window that has said to the check what is open in it", async () => {
+    const { call, look, list, set, camera } = editor({
+      windowState: async () => ({ blank: false, complete: true, documentKnown: true }),
+    });
+    await call("computer_observe", { app: "Notes" });
+    const { id } = list()[0]!;
+    set({ document: "file:///site/plan.txt" });
+    await look();
+    set({ document: undefined, picture: "two" });
+    camera.mockClear();
+    expect(await look()).toMatchObject({ state: "live", hash: "two" });
+    // Each time only the picture right after a check is shown.
+    expect(camera).toHaveBeenCalledTimes(2);
+    set({ picture: "three" });
+    expect(await look(id, "t1", "two")).toMatchObject({ state: "live", hash: "three" });
+    expect(camera).toHaveBeenCalledTimes(4);
+  });
+
+  it("is gone from the card also when the next picture does not come", async () => {
+    const { call, look, list, set, open, views } = editor();
+    await call("computer_observe", { app: "Notes" });
+    const { id } = list()[0]!;
+    await look();
+    await vi.advanceTimersByTimeAsync(1100);
+    open("credentials.json");
+    set({ picture: "two" });
+    const before = views.eraOf(id);
+    // A check in the background finds it only after this one.
+    const last = await look(id);
+    expect(last).toMatchObject({ state: "live", picture: { era: before } });
+    await settle();
+    expect(views.isPrivate(id)).toBe(true);
+    expect(views.eraOf(id)).not.toBe(before);
+    set({ isBusy: true });
+    expect(await look(id, "t1", "two")).toEqual({ state: "private" });
+    set({ isBusy: false });
+    open("plan.txt");
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(await look(id)).toMatchObject({ state: "live" });
+    expect(views.isPrivate(id)).toBe(false);
+  });
+
   it("is in no picture that comes after a newer one without it", async () => {
     const { call, look, list, set, views } = editor();
     await call("computer_observe", { app: "Notes" });
@@ -486,4 +538,50 @@ it("somebody who looks at a window counts as somebody who sees its cursor", asyn
   expect(await wait()).toBeLessThan(200);
   await look();
   expect(await wait()).toBeGreaterThanOrEqual(300);
+});
+
+it("the floating window has a picture again after any window has changed hands", async () => {
+  // Where nobody has turned it off.
+  vi.stubEnv("VIXI_COMPUTER_HOME", tempDir());
+  const { views, call, set, press: event } = desktop();
+  set({ during: () => new Promise((resolve) => setTimeout(resolve, 100)) });
+  const session = new PreviewSession([
+    {
+      views: async () => views.list("t1"),
+      look: (id, wish, signal) => views.look("t1", id, wish, signal),
+    },
+  ]);
+  const shown: string[] = [];
+  let isWanted = true;
+  const overlay = {
+    ...noOverlay,
+    float: async (_: string, message?: { picture?: { data: string } | undefined }) => {
+      if (message?.picture) shown.push(message.picture.data);
+      return isWanted && message !== undefined;
+    },
+  };
+  const floats = new Floats(overlay, views);
+  const start = floatFor(session, (state) =>
+    floats.say({ ...state, threadId: "t1", from: 1, hasCard: false }),
+  );
+  const { end } = session.begin("1", true);
+  await call("computer_observe", { app: "Calculator" });
+  await vi.advanceTimersByTimeAsync(10);
+  await call("computer_observe", { app: "Notes" });
+  const [other, notes] = views.list("t1");
+  start();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(shown).toEqual(["one"]);
+  // The real window is in front for a moment, and meanwhile the user takes another one. Nothing changes in this one.
+  isWanted = false;
+  await vi.advanceTimersByTimeAsync(300);
+  const before = views.eraOf(notes!.id);
+  const windowId = Number(other!.id.split("-").at(-1));
+  event({ event: "button", windowId, action: "takeover" });
+  event({ event: "button", windowId, action: "handback" });
+  expect(views.eraOf(notes!.id)).not.toBe(before);
+  isWanted = true;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(shown).toEqual(["one", "one"]);
+  end();
 });

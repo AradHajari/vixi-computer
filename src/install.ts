@@ -20,9 +20,6 @@ export function resolvedMcpEntry(chrome?: string): Entry {
     : { command: "npx", args: ["-y", "vixi-computer", ...args] };
 }
 
-/** T3 Code and Vixi show a card for every call, and the live preview has to know (src/preview/app.ts). */
-const HOST = { name: "VIXI_PREVIEW_HOST", value: "t3", sensitive: false };
-
 const INVALID = "not valid JSON";
 
 type Json = Record<string, unknown>;
@@ -32,7 +29,7 @@ const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []
 
 /**
  * Adds the server to the settings.json of T3 Code or Vixi, and keeps everything else. One that is there already stays as
- * the user has it, with what it lacks added, and with the `--chrome` that is asked for now. Returns why it could not.
+ * the user has it, and gets the `--chrome` that is asked for now. Returns why it could not.
  */
 export function addToSettings(path: string, entry = resolvedMcpEntry()): string | undefined {
   let settings: Json = {};
@@ -57,8 +54,7 @@ export function addToSettings(path: string, entry = resolvedMcpEntry()): string 
     if (before >= 0) args.splice(before, 2);
     args.push(...entry.args.slice(chrome));
   }
-  const env = [...listOf(transport.env)];
-  if (!env.some((variable) => isRecord(variable) && variable.name === HOST.name)) env.push(HOST);
+  const env = listOf(transport.env);
   const server = { enabled: before.enabled ?? true, transport: { ...transport, args, env } };
   const dir = NodePath.dirname(path);
   NodeFS.mkdirSync(dir, { recursive: true });
@@ -100,7 +96,6 @@ export function install(
   } else {
     lines.push(
       "Register in T3 Code / Vixi via Settings → Tools (or pass --write while the app is closed).",
-      `Add ${HOST.name}=${HOST.value} to its environment there.`,
       "",
     );
   }
@@ -113,6 +108,11 @@ export function install(
     "Any MCP client (JSON):",
     JSON.stringify({ mcpServers: { [NAME]: entry } }, null, 2),
   );
+  if (options.chrome !== undefined)
+    lines.push(
+      "",
+      "Remove vixi-chrome from the same client: its tools are part of this server now.",
+    );
   return lines.join("\n");
 }
 

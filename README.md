@@ -63,12 +63,13 @@ node dist/cli.mjs setup
    codex mcp add vixi-computer -- /path/to/node /path/to/vixi-computer/dist/cli.mjs mcp
    ```
 
-   In T3 Code or Vixi, close the app and run `node dist/cli.mjs install --write`. Or use
-   **Settings → Tools** and add the variable `VIXI_PREVIEW_HOST` with the value `t3`.
+   In T3 Code or Vixi, add it under **Settings → Tools**, or close the app and run
+   `node dist/cli.mjs install --write`.
 
-   With [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome), add
+   With [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome) 1.5 or later, add
    `--chrome /path/to/vixi-chrome/dist-mcp/index.mjs`. One server then has both, and tabs and
-   windows share one live card.
+   windows share one live card. Remove the separate `vixi-chrome` server from your client, or the
+   agent has every browser tool twice.
 
 3. **Try it.** _"Open Calculator in the background and work out 128 × 64."_
 
@@ -213,8 +214,7 @@ batches over 50 steps before anything runs, and says what to fix.
 | Variable                      | Default            | Use                                                                    |
 | ----------------------------- | ------------------ | ---------------------------------------------------------------------- |
 | `VIXI_COMPUTER_APPROVAL_MODE` | `auto`             | `ask` prompts for ordinary apps too                                    |
-| `VIXI_PREVIEW_HOST`           | auto               | `t3` in T3 Code and Vixi: one live card per reply                      |
-| `VIXI_COMPUTER_SHARED_FLOAT`  | `0` (off)          | `1` shows the floating window while you share or record the screen     |
+| `VIXI_COMPUTER_SHARED_FLOAT`  | `0` (off)          | `1` shows the floating window in recordings. Run `stop` to apply it    |
 | `VIXI_COMPUTER_HOME`          | `~/.vixi-computer` | Sockets, approvals, log, driver, bridges and app                       |
 | `VIXI_COMPUTER_SOCKET`        | auto               | Override daemon socket or Windows named pipe (`\\.\pipe\...`)          |
 | `VIXI_ALLOW_FOREGROUND`       | `0` (off)          | Opt in to guarded foreground `SendInput` fallback on Windows (`1`)     |

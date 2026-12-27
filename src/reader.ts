@@ -144,7 +144,8 @@ export class Reader {
   }
 
   /**
-   * Live privacy check before a step.
+   * Live privacy check before a step. Fails when there is something private in the window, or no telling. Resolves with whether
+   * the window has said which document is open in it.
    * - For macOS `letters` apps (Mail/chat): checks live CG/AX titles and AXDocument without scanning message subjects.
    * - For macOS `other` apps: uses the native live AX/CG probe (blank-window proof or bounded structured evidence walk
    *   judged by TypeScript's `privateIn()`), always failing closed to full `checkWindow()` on any sheet, web area,
@@ -157,8 +158,12 @@ export class Reader {
       fast = false,
       structured = false,
     }: { signal?: AbortSignal; fast?: boolean; structured?: boolean } = {},
-  ): Promise<void> {
+  ): Promise<boolean> {
     const kind = kindOf(window);
+    // On a Mac the check fails when the window does not say it.
+    const isSureOf = (probe: import("./appClient.ts").WindowProbe | undefined) =>
+      probe?.documentKnown === true ||
+      (this.desk.platform === "darwin" && this.desk.windowState !== undefined);
     if (this.desk.platform !== "linux" && kind === "letters") {
       if (this.desk.windowState) {
         signal?.throwIfAborted();
@@ -171,8 +176,9 @@ export class Reader {
         signal?.throwIfAborted();
         checkProbePrivacy(window, probe);
         await ensureDocumentMetadata(this.desk, window, probe, signal);
+        return isSureOf(probe);
       }
-      return;
+      return false;
     }
     let initialProbe: import("./appClient.ts").WindowProbe | undefined;
     let didProbe = false;
@@ -209,7 +215,7 @@ export class Reader {
         probe.documentKnown === true &&
         (probe.blank || (structured && probe.complete === true))
       ) {
-        return;
+        return true;
       }
       initialProbe = probe;
     }
@@ -218,6 +224,7 @@ export class Reader {
       initialProbe,
       alreadyProbed: didProbe,
     });
+    return isSureOf(initialProbe);
   }
 
   /** Reads a window with Vixi's status on it. */
