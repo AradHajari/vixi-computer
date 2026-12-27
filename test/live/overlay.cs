@@ -13,9 +13,15 @@ using System.Windows.Forms;
 using Json = System.Collections.Generic.Dictionary<string,object>;
 
 sealed class Check : Form {
+    bool menu;
     protected override bool ShowWithoutActivation { get { return true; } }
     protected override CreateParams CreateParams {
-        get { var p = base.CreateParams; p.ExStyle |= 0x08000000; return p; } // WS_EX_NOACTIVATE
+        get {
+            var p = base.CreateParams;
+            if (menu) p.ClassStyle = 0x20808; // same class as a ToolStripDropDown
+            p.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            return p;
+        }
     }
 
     [DllImport("user32")] static extern bool SetProcessDpiAwarenessContext(IntPtr dpi);
@@ -154,7 +160,7 @@ sealed class Check : Form {
         Json last = new Json();
         for (int i = 0; i < 6; i++) {
             var ask = new Json { {"op","look"}, {"id",i+1}, {"pid",pid}, {"windowId",h.ToInt64()},
-                {"ms",1200}, {"px",320} };
+                {"ms",1200}, {"px",320}, {"era","1.0"} };
             if (panels) ask["overlay"] = overlay.Id;
             if (last.ContainsKey("hash")) ask["hash"] = last["hash"];
             helper.StandardInput.WriteLine(json.Serialize(ask));
@@ -212,11 +218,11 @@ sealed class Check : Form {
         Test("back on this desktop", OnScreen(target) && Panel(name) != IntPtr.Zero);
     }
 
-    static void Float(int ms, Json picture, string view = "a", bool watched = false) {
+    static void Float(int ms, Json picture, string view = "a", bool watched = false, int card = 1) {
         long end = clock.ElapsedMilliseconds + ms;
         while (clock.ElapsedMilliseconds < end) {
             Say(new { op="float", chat="check", id=1, from=1, hasCard=true, isWatched=watched,
-                card=view=="a" ? 1 : 2, isLost=picture==null,
+                card, isLost=picture==null,
                 view, kind="window", title="Quarterly numbers", at=1000, place=1, count=3,
                 pid=Process.GetCurrentProcess().Id, windowId=target.ToInt64(), picture=wants ? picture : null });
             Wait(230);
@@ -249,18 +255,27 @@ sealed class Check : Form {
         IntPtr point = new IntPtr((150 << 16) | 100);
         Say(new { op="interactive", on=false });
         Wait(100);
+        PostMessage(panel,0x201,IntPtr.Zero,point);
         PostMessage(panel,0x202,IntPtr.Zero,point);
         Wait(120);
         Test("ignores input during real clicks", (GetWindowLong(panel,-20) & 32)!=0 && action==null);
         Say(new { op="interactive", on=true });
-        Float(300,null,"b");
+        Float(300,null,"a",false,2);
+        PostMessage(panel,0x202,IntPtr.Zero,point);
+        Wait(100);
+        Test("a release without a press does nothing", action==null);
+        PostMessage(panel,0x201,IntPtr.Zero,point);
         PostMessage(panel,0x202,IntPtr.Zero,point);
         Wait(120);
         Test("click opens the card and view still shown", action=="open" && clicked=="a" && clickedCard==1);
-        Float(1900,null,"b");
+        Float(1900,null,"a",false,2);
         Test("old picture expires", Panel(title)==IntPtr.Zero);
         Float(500,picture,"b");
         Test("new picture shown", Panel(title)!=IntPtr.Zero);
+        Float(100,new Json { {"data","invalid"} },"b");
+        Test("asks for an unreadable picture again", !wants);
+        Float(700,picture,"b");
+        Test("retry shown", Panel(title)!=IntPtr.Zero);
         Float(300,picture,"b",true);
         Test("hidden for a visible chat", !wants && Panel(title)==IntPtr.Zero);
         Float(2400,picture);
@@ -309,6 +324,18 @@ sealed class Check : Form {
                 var bare=Look(Process.GetCurrentProcess().Id,target,"uncovered.png",false);
                 using (var document = new Check { Location=form.Location, Size=form.Size, StartPosition=FormStartPosition.Manual, BackColor=Color.Crimson }) {
                     document.Show();
+                    using (var popup = new Check { menu=true, Location=new Point(form.Left+40,form.Top+60),
+                        Size=new Size(180,120), StartPosition=FormStartPosition.Manual,
+                        FormBorderStyle=FormBorderStyle.None, BackColor=Color.Gold }) {
+                        popup.Show(document);
+                        Wait(350);
+                        var other=Look(Process.GetCurrentProcess().Id,target,"other-menu.png",false);
+                        Test("another document's menu is excluded", other.ContainsKey("hash") && other["hash"].Equals(bare["hash"]));
+                        popup.Owner = form;
+                        Wait(350);
+                        var own=Look(Process.GetCurrentProcess().Id,target,"own-menu.png",false);
+                        Test("this document's menu is included", own.ContainsKey("hash") && !own["hash"].Equals(bare["hash"]));
+                    }
                     Wait(350);
                     var covered=Look(Process.GetCurrentProcess().Id,target,"covered.png",false);
                     Test("another document of this process is excluded", covered.ContainsKey("hash") && covered["hash"].Equals(bare["hash"]));

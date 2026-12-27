@@ -230,16 +230,17 @@ impl Gfx {
     where
         F: FnOnce(&Gfx),
     {
-        self.render_with_alpha(hwnd, x, y, width, height, 255, draw);
+        self.render_with_alpha(hwnd, x, y, width, height, 255, |g| { draw(g); true });
     }
 
-    pub fn render_with_alpha<F>(&self, hwnd: HWND, x: i32, y: i32, width: i32, height: i32, alpha: u8, draw: F)
+    pub fn render_with_alpha<F>(&self, hwnd: HWND, x: i32, y: i32, width: i32, height: i32, alpha: u8, draw: F) -> bool
     where
-        F: FnOnce(&Gfx),
+        F: FnOnce(&Gfx) -> bool,
     {
         if width <= 0 || height <= 0 {
-            return;
+            return false;
         }
+        let mut presented = false;
         unsafe {
             let screen_dc = GetDC(HWND::default());
             let mem_dc = CreateCompatibleDC(screen_dc);
@@ -261,11 +262,12 @@ impl Gfx {
                 if !hbmp.is_invalid() {
                     let old = SelectObject(mem_dc, hbmp);
                     let bind_rect = RECT { left: 0, top: 0, right: width, bottom: height };
+                    let mut drawn = false;
                     if self.rt.BindDC(mem_dc, &bind_rect).is_ok() {
                         self.rt.BeginDraw();
                         self.rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
-                        draw(self);
-                        let _ = self.rt.EndDraw(None, None);
+                        let ok = draw(self);
+                        drawn = self.rt.EndDraw(None, None).is_ok() && ok;
                     }
                     let pt_dst = POINT { x, y };
                     let sz = SIZE { cx: width, cy: height };
@@ -276,7 +278,7 @@ impl Gfx {
                         SourceConstantAlpha: alpha,
                         AlphaFormat: AC_SRC_ALPHA as u8,
                     };
-                    let _ = UpdateLayeredWindow(
+                    presented = drawn && UpdateLayeredWindow(
                         hwnd,
                         screen_dc,
                         Some(&pt_dst),
@@ -286,7 +288,7 @@ impl Gfx {
                         COLORREF(0),
                         Some(&blend),
                         ULW_ALPHA,
-                    );
+                    ).is_ok();
                     SelectObject(mem_dc, old);
                     let _ = DeleteObject(hbmp);
                 }
@@ -294,6 +296,7 @@ impl Gfx {
             let _ = DeleteDC(mem_dc);
             ReleaseDC(HWND::default(), screen_dc);
         }
+        presented
     }
 
     pub fn draw_vixi_logo(&self, x: f32, y: f32, size: f32) {

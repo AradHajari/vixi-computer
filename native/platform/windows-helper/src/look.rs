@@ -29,7 +29,8 @@ use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST}
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindow, IsIconic, IsWindowVisible, IsZoomed, GW_HWNDPREV, GW_OWNER,
+    GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    GW_HWNDPREV, GW_OWNER,
 };
 use xxhash_rust::xxh3::xxh3_64_with_seed;
 
@@ -104,8 +105,11 @@ impl Cameras {
                     break;
                 }
             }
+            if let Some(last) = pending.last() {
+                camera.begin(&last.request.era);
+            }
             pending.retain(|q| {
-                if q.cancel.load(Ordering::Relaxed) {
+                if q.request.era != camera.era || q.cancel.load(Ordering::Relaxed) {
                     (q.reply)(json!({}));
                     return false;
                 }
@@ -134,7 +138,7 @@ impl Cameras {
                     false
                 })
             };
-            let locked = locked || (ready && is_desktop_locked());
+            let mut locked = locked || (ready && is_desktop_locked());
             let now = Instant::now();
             let mut sent = false;
             pending.retain(|q| {
@@ -152,6 +156,7 @@ impl Cameras {
                     if !pid_matches_window(hwnd, pid) {
                         json!({"gone": true})
                     } else if is_desktop_locked() {
+                        locked = true;
                         json!({"locked": true})
                     } else if q.cancel.load(Ordering::Relaxed)
                         || !visible(hwnd)
@@ -169,6 +174,9 @@ impl Cameras {
                 (q.reply)(answer);
                 false
             });
+            if locked {
+                camera = Camera::default();
+            }
             expires = Instant::now() + LINGER;
             if sent {
                 // Reading back the surfaces and encoding count towards this frame.
@@ -225,10 +233,14 @@ fn belongs(hwnd: HWND, target: HWND, pid: u32, overlay: Option<u32>) -> bool {
         }
         parent = next;
     }
-    // The system menu class and WinForms ToolStripDropDown have no owner.
-    // A borderless popup style alone can also be another document.
+    // Only a genuinely ownerless menu can use the active document as a hint.
+    // A menu owned by another document must stay with that document.
+    if parent != hwnd || unsafe { GetForegroundWindow() } != target {
+        return false;
+    }
     let class = window_class(hwnd);
-    class == "#32768" || class.starts_with("WindowsForms10.Window.20808.")
+    (class == "#32768" || class.starts_with("WindowsForms10.Window.20808."))
+        && unsafe { GetWindowThreadProcessId(hwnd, None) == GetWindowThreadProcessId(target, None) }
 }
 
 fn stack(hwnd: HWND, pid: u32, overlay: Option<u32>) -> Option<Vec<Part>> {
@@ -265,6 +277,7 @@ fn stack(hwnd: HWND, pid: u32, overlay: Option<u32>) -> Option<Vec<Part>> {
 
 #[derive(Default)]
 struct Camera {
+    era: String,
     device: Option<Device>,
     parts: Vec<Part>,
     layers: Vec<Layer>,
@@ -275,6 +288,18 @@ struct Camera {
 }
 
 impl Camera {
+    // Reopen every frame pool, including those of the overlay. Even a queued
+    // frame received while nobody was looking may belong to a private window.
+    fn begin(&mut self, era: &str) {
+        if self.era != era {
+            *self = Self {
+                era: era.into(),
+                device: self.device.take(),
+                ..Self::default()
+            };
+        }
+    }
+
     fn update(&mut self, hwnd: HWND, pid: u32, overlay: Option<u32>) -> Option<bool> {
         if self.device.is_none() {
             self.device = Some(Device::new().ok()?);
@@ -511,6 +536,23 @@ mod tests {
     }
 
     #[test]
+    fn a_new_era_discards_the_entire_composition() {
+        let mut camera = Camera {
+            era: "1.0".into(),
+            pixels: vec![1, 2, 3, 4],
+            title: "Old document".into(),
+            hash: "seen".into(),
+            since: Some(Instant::now()),
+            ..Camera::default()
+        };
+        camera.begin("1.0");
+        assert_eq!(camera.pixels.len(), 4);
+        camera.begin("1.1");
+        assert!(camera.pixels.is_empty() && camera.hash.is_empty() && camera.title.is_empty());
+        assert!(camera.since.is_none());
+    }
+
+    #[test]
     fn answers_only_after_a_change_a_sharp_picture_or_the_deadline() {
         let now = Instant::now();
         let mut camera = Camera::default();
@@ -534,6 +576,7 @@ mod tests {
                 sharp: Some(false),
                 ms: 500.,
                 px: 700.,
+                era: "1.0".into(),
             },
             end: now + Duration::from_millis(500),
             cancel: Arc::new(AtomicBool::new(false)),

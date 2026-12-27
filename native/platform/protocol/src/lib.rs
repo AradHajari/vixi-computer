@@ -94,6 +94,7 @@ pub struct LookArg {
     pub sharp: Option<bool>,
     pub ms: f64,
     pub px: f64,
+    pub era: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -408,9 +409,10 @@ mod tests {
     #[test]
     fn deserializes_camel_case_helper_ops() {
         let look: HelperRequest = serde_json::from_str(
-            r#"{"id":6,"op":"look","pid":12,"windowId":34,"ms":250,"px":640.5}"#
+            r#"{"id":6,"op":"look","pid":12,"windowId":34,"ms":250,"px":640.5,"era":"1.2"}"#
         ).unwrap();
-        assert!(matches!(look.op, HelperOp::Look(arg) if arg.window_id == 34 && arg.px == 640.5));
+        assert!(matches!(look.op, HelperOp::Look(arg)
+            if arg.window_id == 34 && arg.px == 640.5 && arg.era == "1.2"));
 
         let end_hold: HelperRequest =
             serde_json::from_str(r#"{"id":7,"op":"endHold","holdId":42}"#).unwrap();

@@ -209,9 +209,10 @@ when known, `bounds` (a tab), `pid`, `windowId` and `picture`. The overlay shows
 - and the screen is not locked, shared or recorded. `VIXI_COMPUTER_SHARED_FLOAT=1` in the daemon's
   environment allows the last two, to record how Vixi works.
 
-On Windows the floating window stays on the current virtual desktop. The overlay checks the lock,
-remote session and presentation state. It also asks Windows to exclude the window from capture
-unless sharing is enabled. Windows cannot report every third-party recording.
+On Windows the floating window stays on the current virtual desktop. It opens on the display where
+the user is working or the last one they dragged it to. A Remote Desktop session counts as shared
+when another user is watching or controlling it. The overlay also asks Windows to exclude the window
+from capture unless sharing is enabled. Windows cannot report every third-party recording.
 
 It never takes the keyboard. With several chats it stays with one until that has paused for 3 s. A picture
 stays until the next view's first one, for 2 s at most.

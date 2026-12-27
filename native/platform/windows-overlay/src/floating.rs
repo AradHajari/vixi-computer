@@ -1,4 +1,5 @@
 //! Choose one chat only when neither it nor the real window is readily visible.
+mod display;
 mod panel;
 
 use std::collections::{HashMap, HashSet};
@@ -8,13 +9,11 @@ use std::time::{Duration, Instant};
 use vixi_protocol::{FloatMessage, OverlayEvent, OverlayStrings};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTONULL,
+    MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
@@ -22,7 +21,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
     GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, SM_REMOTECONTROL,
-    SM_REMOTESESSION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use crate::{gfx::Gfx, query_bounds, WinRect};
@@ -98,7 +97,7 @@ impl Floating {
                 eligible: before.and_then(|chat| chat.eligible),
             },
         );
-        // A lock or remote session must suppress even a frame arriving between checks.
+        // A lock or shadowing must suppress even a frame arriving between checks.
         if !same || self.check_due() || (picture.is_some() && Desk::is_private()) {
             self.check();
         }
@@ -109,13 +108,20 @@ impl Floating {
         let still_shown = self
             .shown
             .as_ref()
-            .is_some_and(|s| s.chat == id && s.view == message.view);
-        if (picture.is_some() || still_shown)
-            && self
+            .is_some_and(|s| s.chat == id && s.card == message.card && s.view == message.view);
+        if picture.is_some() || still_shown {
+            if !still_shown {
+                self.panel.cancel_press();
+            }
+            if self
                 .panel
                 .show(picture, message, gfx, strings, reduced)
-                .is_some()
-        {
+                .is_none()
+            {
+                self.panel.hide();
+                self.shown = None;
+                return false;
+            }
             self.shown = Some(Shown {
                 chat: id,
                 card: message.card,
@@ -184,7 +190,10 @@ impl Floating {
         {
             self.check();
         }
-        self.panel.tick(gfx, strings);
+        if !self.panel.tick(gfx, strings) {
+            self.panel.hide();
+            self.shown = None;
+        }
     }
 
     pub fn owns(&self, hwnd: HWND) -> bool {
@@ -291,7 +300,7 @@ struct Window {
 impl Window {
     // Chrome gives the outer window in DIPs, relative to its display's origin.
     // DWM's visible bounds omit the resize border. Allow either rectangle.
-    fn browser_at(&self, bounds: [f64; 4]) -> bool {
+    fn browser_at(&self, bounds: [f64; 4], screens: &[display::Display]) -> bool {
         unsafe {
             let mut class = [0; 64];
             let n = GetClassNameW(self.hwnd, &mut class) as usize;
@@ -299,18 +308,13 @@ impl Window {
                 return false;
             }
             let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
+            let Some(screen) = screens.iter().find(|s| s.monitor == monitor) else {
+                return false;
             };
             let mut outer = RECT::default();
-            if !GetMonitorInfoW(monitor, &mut info).as_bool()
-                || GetWindowRect(self.hwnd, &mut outer).is_err()
-            {
+            if GetWindowRect(self.hwnd, &mut outer).is_err() {
                 return false;
             }
-            let scale = GetDpiForWindow(self.hwnd) as f64 / 96.;
-            let area = info.rcMonitor;
             let b = self.rect;
             [
                 outer,
@@ -321,17 +325,8 @@ impl Window {
                     bottom: b.y + b.h,
                 },
             ]
-            .iter()
-            .any(|r| {
-                let [x, y, w, h] = bounds;
-                let near = |v: i32, origin: i32, value: f64| {
-                    ((v - origin) as f64 / scale + origin as f64 - value).abs() <= 2.
-                };
-                near(r.left, area.left, x)
-                    && near(r.right, area.left, x + w)
-                    && near(r.top, area.top, y)
-                    && near(r.bottom, area.top, y + h)
-            })
+            .into_iter()
+            .any(|r| screen.matches(r, bounds))
         }
     }
 }
@@ -345,11 +340,7 @@ struct Desk {
 impl Desk {
     fn is_private() -> bool {
         crate::desktop::is_desktop_locked()
-            || (!may_share()
-                && unsafe {
-                    GetSystemMetrics(SM_REMOTESESSION) != 0
-                        || GetSystemMetrics(SM_REMOTECONTROL) != 0
-                })
+            || (!may_share() && unsafe { GetSystemMetrics(SM_REMOTECONTROL) != 0 })
     }
 
     fn read() -> Self {
@@ -404,7 +395,10 @@ impl Desk {
         if let Some(id) = m.window_id {
             return !self.seen(|w| w.hwnd.0 as u64 == id);
         }
-        !m.bounds.is_some_and(|b| self.seen(|w| w.browser_at(b)))
+        !m.bounds.is_some_and(|b| {
+            let screens = display::layout();
+            self.seen(|w| w.browser_at(b, &screens))
+        })
     }
 
     // EnumWindows gives front to back order. Sample the same 12 x 12 points as

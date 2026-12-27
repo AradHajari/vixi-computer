@@ -14,7 +14,8 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
@@ -89,6 +90,12 @@ fn fitted(width: u32, height: u32, points: Option<f32>) -> (f32, f32) {
     )
 }
 
+fn radius(corner: Option<f32>, width: f32) -> f32 {
+    corner
+        .filter(|r| *r > 0.)
+        .map_or(RADIUS - INSET, |r| r * width)
+}
+
 struct Card {
     bitmap: ID2D1Bitmap,
     width: f32,
@@ -133,10 +140,7 @@ impl Card {
                 bitmap,
                 width,
                 height,
-                corner: picture
-                    .corner
-                    .filter(|r| *r > 0.)
-                    .map_or(RADIUS - INSET, |r| r * width),
+                corner: radius(picture.corner, width),
                 top: 0.,
                 title: String::new(),
                 lost: false,
@@ -161,10 +165,12 @@ impl Card {
     ) -> Result<()> {
         let (w, h) = self.size();
         let bg = if dark {
-            rgba(28, 28, 30, 1.)
+            rgba(29, 29, 29, 1.)
         } else {
             rgba(255, 255, 255, 1.)
         };
+        let shade = if dark { 47 } else { 235 };
+        let behind = g.brush(rgba(shade, shade, shade, 1.))?;
         let fg = if dark {
             rgba(247, 247, 249, 1.)
         } else {
@@ -184,10 +190,7 @@ impl Card {
                     rect(n * 14. + 0.5, bar - n * PEEK + 0.5, w - n * 28. - 1., 59.),
                     RADIUS,
                 );
-                g.rt.FillRoundedRectangle(
-                    &r,
-                    &g.brush(with_alpha(bg, if i == 1 { 0.9 } else { 0.7 }))?,
-                );
+                g.rt.FillRoundedRectangle(&r, &behind);
                 g.rt.DrawRoundedRectangle(&r, &border, 1., None);
             }
             let card = rounded(rect(0.5, bar + 0.5, w - 1., h - bar - 1.), RADIUS);
@@ -333,6 +336,13 @@ fn icon(wic: &IWICImagingFactory, gfx: &Gfx, hwnd: HWND) -> Option<ID2D1Bitmap> 
     }
 }
 
+#[derive(Clone, Copy)]
+enum Press {
+    Drag(POINT),
+    Close,
+    Open,
+}
+
 #[derive(Default)]
 pub struct Panel {
     pub hwnd: HWND,
@@ -348,7 +358,8 @@ pub struct Panel {
     scale: f32,
     pos: POINT,
     corner: u32,
-    dragging: Option<POINT>,
+    home: Option<HMONITOR>,
+    press: Option<Press>,
     fade: Option<Instant>,
     glide: Option<(Instant, POINT)>,
 }
@@ -359,17 +370,17 @@ impl Panel {
         if !self.hwnd.0.is_null() {
             crate::set_window_clickthrough(self.hwnd, !on);
             if !on {
-                self.stop_drag();
+                self.cancel_press();
                 self.hover = false;
                 self.dirty = true;
             }
         }
     }
 
-    fn stop_drag(&mut self) {
-        self.dragging = None;
+    pub fn cancel_press(&mut self) {
+        self.press = None;
         unsafe {
-            if GetCapture() == self.hwnd {
+            if !self.hwnd.0.is_null() && GetCapture() == self.hwnd {
                 let _ = ReleaseCapture();
             }
         }
@@ -413,15 +424,21 @@ impl Panel {
         Ok(())
     }
 
-    fn screen(&mut self, monitor: HMONITOR) {
+    fn screen(&mut self) {
         unsafe {
             let mut info = MONITORINFO {
                 cbSize: size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
-            if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                self.work = info.rcWork;
-            }
+            let monitor = self
+                .home
+                .filter(|&m| GetMonitorInfoW(m, &mut info).as_bool())
+                .unwrap_or_else(|| {
+                    let m = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST);
+                    let _ = GetMonitorInfoW(m, &mut info);
+                    m
+                });
+            self.work = info.rcWork;
             let (mut x, mut y) = (96, 96);
             let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
             self.scale = x as f32 / 96.;
@@ -458,15 +475,16 @@ impl Panel {
         let target = message.window_id.map(|id| HWND(id as *mut _));
         if first {
             self.dark = dark();
-            let near = target.unwrap_or_else(|| unsafe { GetForegroundWindow() });
-            self.screen(unsafe { MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST) });
+            self.screen();
             self.fade = (!reduced).then(Instant::now);
         }
         if message.window_id != self.source {
             self.source = message.window_id;
             self.icon = target.and_then(|h| icon(self.wic.as_ref()?, gfx, h));
         }
-        self.tick(gfx, strings);
+        if !self.tick(gfx, strings) {
+            return None;
+        }
         if first {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -477,7 +495,7 @@ impl Panel {
 
     pub fn hide(&mut self) {
         if self.card.take().is_some() {
-            self.stop_drag();
+            self.cancel_press();
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -503,14 +521,14 @@ impl Panel {
         }
     }
 
-    pub fn tick(&mut self, gfx: &Gfx, strings: &OverlayStrings) {
-        let Some(card) = &self.card else { return };
-        if self.dragging.is_some() && unsafe { GetCapture() } != self.hwnd {
-            self.dragging = None;
+    pub fn tick(&mut self, gfx: &Gfx, strings: &OverlayStrings) -> bool {
+        let Some(card) = &self.card else { return true };
+        if self.press.is_some() && unsafe { GetCapture() } != self.hwnd {
+            self.press = None;
             self.dirty = true;
         }
         if !self.dirty && self.fade.is_none() && self.glide.is_none() {
-            return;
+            return true;
         }
         self.dirty = false;
         let (w, h) = card.size();
@@ -518,7 +536,7 @@ impl Panel {
             (w * self.scale).round() as i32,
             (h * self.scale).round() as i32,
         );
-        if self.dragging.is_none() {
+        if !matches!(self.press, Some(Press::Drag(_))) {
             self.pos = self.anchor(width, height);
             if let Some((start, from)) = self.glide {
                 let t = (start.elapsed().as_secs_f32() / 0.22).min(1.);
@@ -545,10 +563,11 @@ impl Panel {
             (255. * opacity) as u8,
             |g| unsafe {
                 g.rt.SetDpi(self.scale * 96., self.scale * 96.);
-                let _ = card.draw(g, self.icon.as_ref(), self.dark, self.hover, strings.rtl);
+                let result = card.draw(g, self.icon.as_ref(), self.dark, self.hover, strings.rtl);
                 g.rt.SetDpi(96., 96.);
+                result.is_ok()
             },
-        );
+        )
     }
 
     pub fn input(
@@ -563,6 +582,9 @@ impl Panel {
         let y = ((param.0 >> 16) as i16) as f32 / self.scale - card.top;
         let edge = if strings.rtl { x } else { card.size().0 - x };
         let close = (6. ..30.).contains(&edge) && (6. ..30.).contains(&y);
+        let (width, height) = card.size();
+        let picture = (HEADER..HEADER + card.height).contains(&y)
+            && (x - width / 2.).abs() <= card.width / 2.;
         unsafe {
             match msg {
                 WM_SETTINGCHANGE => {
@@ -570,19 +592,27 @@ impl Panel {
                     self.dirty = true;
                 }
                 WM_DPICHANGED | WM_DISPLAYCHANGE => {
-                    self.screen(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST));
+                    self.screen();
                     self.dirty = true;
                 }
-                WM_LBUTTONDOWN if !close && (0. ..HEADER).contains(&y) => {
-                    self.dragging = Some(POINT {
-                        x: (x * self.scale) as i32,
-                        y: ((y + card.top) * self.scale) as i32,
+                WM_LBUTTONDOWN => {
+                    self.press = Some(if close {
+                        Press::Close
+                    } else if picture {
+                        Press::Open
+                    } else if (0. ..HEADER).contains(&y) {
+                        self.glide = None;
+                        Press::Drag(POINT {
+                            x: param.0 as i16 as i32,
+                            y: (param.0 >> 16) as i16 as i32,
+                        })
+                    } else {
+                        return None;
                     });
-                    self.glide = None;
                     SetCapture(self.hwnd);
                 }
                 WM_MOUSEMOVE => {
-                    if let Some(offset) = self.dragging {
+                    if let Some(Press::Drag(offset)) = self.press {
                         let mut pt = POINT::default();
                         if GetCursorPos(&mut pt).is_ok() {
                             self.pos = POINT {
@@ -607,13 +637,32 @@ impl Panel {
                     self.hover = false;
                     self.dirty = true;
                 }
-                WM_LBUTTONUP if self.dragging.take().is_some() => {
+                WM_LBUTTONUP => {
+                    let press = self.press.take()?;
+                    if GetCapture() != self.hwnd {
+                        return None;
+                    }
                     let _ = ReleaseCapture();
-                    let mut r = RECT::default();
-                    GetWindowRect(self.hwnd, &mut r).ok()?;
-                    self.screen(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST));
-                    self.corner = u32::from(r.left + r.right > self.work.left + self.work.right)
-                        | (u32::from(r.top + r.bottom < self.work.top + self.work.bottom) << 1);
+                    let offset = match press {
+                        Press::Close => return close.then_some("close"),
+                        Press::Open => return picture.then_some("open"),
+                        Press::Drag(offset) => offset,
+                    };
+                    // The last move may not have reached UpdateLayeredWindow yet.
+                    let mut pt = POINT::default();
+                    GetCursorPos(&mut pt).ok()?;
+                    self.pos = POINT {
+                        x: pt.x - offset.x,
+                        y: pt.y - offset.y,
+                    };
+                    let center = POINT {
+                        x: self.pos.x + (width * self.scale * 0.5).round() as i32,
+                        y: self.pos.y + (height * self.scale * 0.5).round() as i32,
+                    };
+                    self.home = Some(MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST));
+                    self.screen();
+                    self.corner = u32::from(2 * center.x > self.work.left + self.work.right)
+                        | (u32::from(2 * center.y < self.work.top + self.work.bottom) << 1);
                     let _ = RegSetKeyValueW(
                         HKEY_CURRENT_USER,
                         PREFS,
@@ -624,13 +673,6 @@ impl Panel {
                     );
                     self.glide = (!reduced).then(|| (Instant::now(), self.pos));
                     self.dirty = true;
-                }
-                WM_LBUTTONUP if close => return Some("close"),
-                WM_LBUTTONUP
-                    if (HEADER..HEADER + card.height).contains(&y)
-                        && (x - card.size().0 / 2.).abs() <= card.width / 2. =>
-                {
-                    return Some("open")
                 }
                 _ => {}
             }
@@ -683,6 +725,13 @@ pub fn menu(hwnd: HWND, strings: &OverlayStrings) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tabs_and_square_windows_use_the_inner_radius() {
+        assert_eq!(radius(None, 348.), 10.);
+        assert_eq!(radius(Some(0.), 348.), 10.);
+        assert_eq!(radius(Some(0.01), 300.), 3.);
+    }
+
     #[test]
     fn fits_wide_and_tall_pictures_without_stretching() {
         assert_eq!(fitted(1600, 900, None), (348., 196.));
