@@ -41,6 +41,8 @@ struct Chat {
     host: Option<u32>,
     heard: Instant,
     eligible: Option<Instant>,
+    // The sender can omit an unchanged picture until we answer false.
+    acknowledged: bool,
 }
 
 struct Shown {
@@ -94,6 +96,7 @@ impl Floating {
                 message,
                 host,
                 heard: Instant::now(),
+                acknowledged: before.as_ref().is_some_and(|chat| chat.acknowledged),
                 eligible: before.and_then(|chat| chat.eligible),
             },
         );
@@ -101,10 +104,11 @@ impl Floating {
         if !same || self.check_due() || (picture.is_some() && Desk::is_private()) {
             self.check();
         }
-        if self.current.as_ref() != Some(&id) {
+        if !self.wants(&id) {
             return false;
         }
-        let message = &self.chats[&id].message;
+        let chat = self.chats.get_mut(&id).unwrap();
+        let message = &chat.message;
         let still_shown = self
             .shown
             .as_ref()
@@ -122,6 +126,7 @@ impl Floating {
                 self.shown = None;
                 return false;
             }
+            chat.acknowledged = true;
             self.shown = Some(Shown {
                 chat: id,
                 card: message.card,
@@ -130,6 +135,17 @@ impl Floating {
             });
         }
         true
+    }
+
+    fn wants(&mut self, id: &str) -> bool {
+        let Some(chat) = self.chats.get_mut(id) else {
+            return false;
+        };
+        // A later tick can fail, expire or replace the picture. Tell its sender
+        // once, even if this chat is already eligible again on its next message.
+        let had_picture = std::mem::take(&mut chat.acknowledged);
+        self.current.as_deref() == Some(id)
+            && (!had_picture || self.shown.as_ref().is_some_and(|s| s.chat == id))
     }
 
     fn check_due(&self) -> bool {
@@ -455,6 +471,7 @@ mod tests {
             host: Some(12),
             heard: now,
             eligible: Some(now),
+            acknowledged: false,
         }
     }
 
@@ -471,6 +488,21 @@ mod tests {
         assert!(desk.needed(&chat));
         desk.presenting = true;
         assert!(!desk.needed(&chat));
+    }
+
+    #[test]
+    fn losing_a_still_picture_resets_only_its_sender_once() {
+        let now = Instant::now();
+        let mut f = Floating::default();
+        let mut first = chat(now, 100.);
+        first.acknowledged = true;
+        f.chats.insert("a".into(), first);
+        f.chats.insert("b".into(), chat(now, 200.));
+        f.current = Some("b".into());
+        assert!(f.wants("b"));
+        f.current = Some("a".into());
+        assert!(!f.wants("a"));
+        assert!(f.wants("a"));
     }
 
     #[test]
