@@ -258,4 +258,4 @@ Use an active, unlocked X11 desktop with AT-SPI, `loginctl` and system Python 3 
 
 ## License
 
-[MIT + NO CLAUDE (MITNC-1.0)](LICENSE). cua-driver uses MIT. See [NOTICE](NOTICE).
+[MIT](LICENSE). cua-driver uses MIT too. See [NOTICE](NOTICE).
