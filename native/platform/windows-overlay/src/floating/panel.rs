@@ -32,6 +32,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const HEADER: f32 = 36.;
+const INSET: f32 = 6.;
 const PEEK: f32 = 6.;
 const MARGIN: f32 = 20.;
 const RADIUS: f32 = 16.;
@@ -79,8 +80,9 @@ fn rounded(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
     }
 }
 
-fn fitted(width: u32, height: u32) -> (f32, f32) {
-    let scale = (360. / width as f32).min(300. / height as f32);
+fn fitted(width: u32, height: u32, points: Option<f32>) -> (f32, f32) {
+    let limit = points.unwrap_or(width as f32).min(348.);
+    let scale = (limit / width as f32).min(300. / height as f32);
     (
         (width as f32 * scale).round().max(1.),
         (height as f32 * scale).round().max(1.),
@@ -98,12 +100,7 @@ struct Card {
 }
 
 impl Card {
-    fn decode(
-        wic: &IWICImagingFactory,
-        gfx: &Gfx,
-        picture: FloatPicture,
-        message: &FloatMessage,
-    ) -> Option<Self> {
+    fn decode(wic: &IWICImagingFactory, gfx: &Gfx, picture: FloatPicture) -> Option<Self> {
         let data = STANDARD.decode(picture.data).ok()?;
         let (mut w, mut h) = (0, 0);
         unsafe {
@@ -117,7 +114,7 @@ impl Card {
             if w == 0 || h == 0 {
                 return None;
             }
-            let (width, height) = fitted(w, h);
+            let (width, height) = fitted(w, h, picture.width);
             // Decode at up to two pixels per point, independent of the real window's scale.
             let scale = (width * 2. / w as f32).min(1.);
             let scaler = wic.CreateBitmapScaler().ok()?;
@@ -136,18 +133,17 @@ impl Card {
                 width,
                 height,
                 corner: picture.corner.unwrap_or_default() * width,
-                top: message.count.saturating_sub(1).min(2) as f32 * PEEK,
-                title: message.title.clone(),
-                count: if message.count > 1 {
-                    format!("{}/{}", message.place, message.count)
-                } else {
-                    String::new()
-                },
+                top: 0.,
+                title: String::new(),
+                count: String::new(),
             })
         }
     }
     fn size(&self) -> (f32, f32) {
-        (self.width.max(220.), self.height + HEADER + self.top)
+        (
+            self.width.max(208.) + 2. * INSET,
+            self.height + HEADER + self.top + INSET,
+        )
     }
 
     fn draw(
@@ -206,20 +202,10 @@ impl Card {
             };
             let photo =
                 g.rt.CreateBitmapBrush(&self.bitmap, None, Some(&properties))?;
-            // The image's own corners at the top, the card's corners at the bottom.
-            let bottom = (RADIUS - left).max(self.corner);
-            let split = (top + self.height * 0.5).floor();
-            for (y, end, radius) in [(top, split, self.corner), (split, h, bottom)] {
-                g.rt.PushAxisAlignedClip(
-                    &rect(0., y, w, end - y),
-                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
-                );
-                g.rt.FillRoundedRectangle(
-                    &rounded(rect(left, top, self.width, self.height), radius),
-                    &photo,
-                );
-                g.rt.PopAxisAlignedClip();
-            }
+            g.rt.FillRoundedRectangle(
+                &rounded(rect(left, top, self.width, self.height), self.corner),
+                &photo,
+            );
             g.rt.DrawRoundedRectangle(&card, &border, 1., None);
             let cx = x(11., 16.);
             if let Some(icon) = icon {
@@ -334,6 +320,7 @@ fn icon(wic: &IWICImagingFactory, gfx: &Gfx, hwnd: HWND) -> Option<ID2D1Bitmap> 
 #[derive(Default)]
 pub struct Panel {
     pub hwnd: HWND,
+    clickthrough: bool,
     wic: Option<IWICImagingFactory>,
     card: Option<Card>,
     icon: Option<ID2D1Bitmap>,
@@ -351,6 +338,27 @@ pub struct Panel {
 }
 
 impl Panel {
+    pub fn interactive(&mut self, on: bool) {
+        self.clickthrough = !on;
+        if !self.hwnd.0.is_null() {
+            crate::set_window_clickthrough(self.hwnd, !on);
+            if !on {
+                self.stop_drag();
+                self.hover = false;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn stop_drag(&mut self) {
+        self.dragging = None;
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
     fn create(&mut self) -> Result<()> {
         if self.hwnd.0.is_null() {
             unsafe {
@@ -359,7 +367,7 @@ impl Panel {
                     None,
                     CLSCTX_INPROC_SERVER,
                 )?);
-                self.hwnd = CreateWindowExW(
+                let hwnd = CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
                     w!("VixiPreview"),
                     w!("Vixi Preview"),
@@ -373,6 +381,16 @@ impl Panel {
                     GetModuleHandleW(None)?,
                     None,
                 )?;
+                // There is no global notification for every screen recorder.
+                // Keep the card out of Windows capture surfaces by default.
+                if !super::may_share() {
+                    if let Err(error) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+                        let _ = DestroyWindow(hwnd);
+                        return Err(error);
+                    }
+                }
+                self.hwnd = hwnd;
+                crate::set_window_clickthrough(hwnd, self.clickthrough);
             }
             self.corner = setting(PREFS, CORNER, 1);
         }
@@ -396,19 +414,30 @@ impl Panel {
 
     pub fn show(
         &mut self,
-        picture: FloatPicture,
+        picture: Option<FloatPicture>,
         message: &FloatMessage,
         gfx: &Gfx,
         strings: &OverlayStrings,
         reduced: bool,
-    ) {
-        if self.create().is_err() {
-            return;
-        }
-        let Some(card) = Card::decode(self.wic.as_ref().unwrap(), gfx, picture, message) else {
-            return;
-        };
+    ) -> Option<()> {
+        self.create().ok()?;
         let first = self.card.is_none();
+        if let Some(picture) = picture {
+            self.card = Some(Card::decode(self.wic.as_ref()?, gfx, picture)?);
+            self.dirty = true;
+        }
+        let card = self.card.as_mut()?;
+        let count = if message.count > 1 {
+            format!("{}/{}", message.place, message.count)
+        } else {
+            String::new()
+        };
+        if card.title != message.title || card.count != count {
+            card.title.clone_from(&message.title);
+            card.count = count;
+            card.top = message.count.saturating_sub(1).min(2) as f32 * PEEK;
+            self.dirty = true;
+        }
         let target = message.window_id.map(|id| HWND(id as *mut _));
         if first {
             self.dark = dark();
@@ -420,25 +449,21 @@ impl Panel {
             self.source = message.window_id;
             self.icon = target.and_then(|h| icon(self.wic.as_ref()?, gfx, h));
         }
-        self.card = Some(card);
-        self.dirty = true;
         self.tick(gfx, strings);
         if first {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
             }
         }
+        Some(())
     }
 
     pub fn hide(&mut self) {
         if self.card.take().is_some() {
+            self.stop_drag();
             unsafe {
-                if GetCapture() == self.hwnd {
-                    let _ = ReleaseCapture();
-                }
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
             }
-            self.dragging = None;
             self.glide = None;
             self.fade = None;
             self.hover = false;
@@ -584,7 +609,12 @@ impl Panel {
                     self.dirty = true;
                 }
                 WM_LBUTTONUP if close => return Some("close"),
-                WM_LBUTTONUP if y >= HEADER => return Some("open"),
+                WM_LBUTTONUP
+                    if (HEADER..HEADER + card.height).contains(&y)
+                        && (x - card.size().0 / 2.).abs() <= card.width / 2. =>
+                {
+                    return Some("open")
+                }
                 _ => {}
             }
         }
@@ -638,7 +668,9 @@ mod tests {
     use super::*;
     #[test]
     fn fits_wide_and_tall_pictures_without_stretching() {
-        assert_eq!(fitted(1600, 900), (360., 203.));
-        assert_eq!(fitted(600, 1200), (150., 300.));
+        assert_eq!(fitted(1600, 900, None), (348., 196.));
+        assert_eq!(fitted(600, 1200, None), (150., 300.));
+        assert_eq!(fitted(300, 200, Some(150.)), (150., 100.));
+        assert_eq!(fitted(100, 50, None), (100., 50.));
     }
 }

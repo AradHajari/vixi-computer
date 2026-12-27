@@ -6,18 +6,23 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use vixi_protocol::{FloatMessage, OverlayEvent, OverlayStrings};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT};
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTONULL,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
-    GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, SM_REMOTECONTROL,
+    SM_REMOTESESSION, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 use crate::{gfx::Gfx, query_bounds, WinRect};
@@ -28,6 +33,10 @@ const QUIET: Duration = Duration::from_secs(2);
 const SETTLE: Duration = Duration::from_millis(1500);
 const PAUSE_MS: f64 = 3000.;
 
+fn may_share() -> bool {
+    std::env::var("VIXI_COMPUTER_SHARED_FLOAT").as_deref() == Ok("1")
+}
+
 struct Chat {
     message: FloatMessage,
     host: Option<u32>,
@@ -35,10 +44,17 @@ struct Chat {
     eligible: Option<Instant>,
 }
 
+struct Shown {
+    chat: String,
+    view: String,
+    at: Instant,
+}
+
 #[derive(Default)]
 pub struct Floating {
     chats: HashMap<String, Chat>,
-    pub current: Option<String>,
+    current: Option<String>,
+    shown: Option<Shown>,
     checked: Option<Instant>,
     panel: Panel,
 }
@@ -63,13 +79,15 @@ impl Floating {
             Some(chat) if chat.message.from == message.from => chat.host,
             _ => host(message.from),
         };
-        if self.current.as_ref() == Some(&id)
-            && before
-                .as_ref()
-                .is_some_and(|old| old.message.view != message.view)
-        {
-            self.panel.hide();
-        }
+        let same = before.as_ref().is_some_and(|chat| {
+            let last = &chat.message;
+            last.view == message.view
+                && last.window_id == message.window_id
+                && last.bounds == message.bounds
+                && last.from == message.from
+                && last.has_card == message.has_card
+                && last.is_watched == message.is_watched
+        });
         self.chats.insert(
             id.clone(),
             Chat {
@@ -79,16 +97,35 @@ impl Floating {
                 eligible: before.and_then(|chat| chat.eligible),
             },
         );
-        self.check();
+        if !same || self.check_due() {
+            self.check();
+        }
         if self.current.as_ref() != Some(&id) {
             return false;
         }
-        if let Some(picture) = picture {
-            let chat = &self.chats[&id];
-            self.panel
-                .show(picture, &chat.message, gfx, strings, reduced);
+        let message = &self.chats[&id].message;
+        let still_shown = self
+            .shown
+            .as_ref()
+            .is_some_and(|s| s.chat == id && s.view == message.view);
+        if (picture.is_some() || still_shown)
+            && self
+                .panel
+                .show(picture, message, gfx, strings, reduced)
+                .is_some()
+        {
+            self.shown = Some(Shown {
+                chat: id,
+                view: message.view.clone(),
+                at: Instant::now(),
+            });
         }
         true
+    }
+
+    fn check_due(&self) -> bool {
+        self.checked
+            .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
     }
 
     fn check(&mut self) {
@@ -105,34 +142,42 @@ impl Floating {
                 }
             }
         }
+        self.choose(now);
+    }
+
+    fn choose(&mut self, now: Instant) {
+        let ready = |chat: &Chat| chat.eligible.is_some_and(|since| now - since >= SETTLE);
         let newest = self
             .chats
             .iter()
-            .filter(|(_, chat)| chat.eligible.is_some_and(|since| now - since >= SETTLE))
+            .filter(|(_, chat)| ready(chat))
             .map(|(id, chat)| (id, chat.message.at))
             .max_by(|a, b| a.1.total_cmp(&b.1));
         let mine = self
             .current
             .as_ref()
             .and_then(|id| self.chats.get(id))
-            .filter(|chat| chat.eligible.is_some_and(|since| now - since >= SETTLE));
-        if let (Some(mine), Some((_, at))) = (mine, newest) {
-            if at - mine.message.at < PAUSE_MS {
-                return;
-            }
+            .filter(|chat| ready(chat));
+        let stay = mine
+            .zip(newest)
+            .is_some_and(|(mine, (_, at))| at - mine.message.at < PAUSE_MS);
+        if !stay {
+            self.current = newest.map(|(id, _)| id.clone());
         }
-        let next = newest.map(|(id, _)| id.clone());
-        if self.current != next {
+        // The last picture remains clickable while its successor is on the way.
+        if self
+            .shown
+            .as_ref()
+            .is_some_and(|s| !self.chats.get(&s.chat).is_some_and(ready) || now - s.at >= QUIET)
+        {
+            self.shown = None;
             self.panel.hide();
-            self.current = next;
         }
     }
 
     pub fn tick(&mut self, gfx: &Gfx, strings: &OverlayStrings) {
         if !self.chats.is_empty()
-            && self
-                .checked
-                .is_none_or(|t| t.elapsed() >= Duration::from_millis(500))
+            && (self.check_due() || self.shown.as_ref().is_some_and(|s| s.at.elapsed() >= QUIET))
         {
             self.check();
         }
@@ -141,6 +186,16 @@ impl Floating {
 
     pub fn owns(&self, hwnd: HWND) -> bool {
         self.panel.hwnd == hwnd
+    }
+
+    pub fn interactive(&mut self, on: bool) {
+        self.panel.interactive(on);
+    }
+
+    pub fn displayed(&self) -> Option<(String, String)> {
+        self.shown
+            .as_ref()
+            .map(|s| (s.chat.clone(), s.view.clone()))
     }
 
     pub fn input(
@@ -155,12 +210,12 @@ impl Floating {
     }
 
     pub fn action(&mut self, action: &'static str) -> Option<OverlayEvent> {
-        let chat = self.current.clone()?;
+        let (chat, view) = self.displayed()?;
         if action != "open" {
             self.chats.remove(&chat);
             self.check();
         }
-        Some(OverlayEvent::FloatButton { chat, action })
+        Some(OverlayEvent::FloatButton { chat, view, action })
     }
 }
 
@@ -225,6 +280,54 @@ struct Window {
     rect: WinRect,
 }
 
+impl Window {
+    // Chrome gives the outer window in DIPs, relative to its display's origin.
+    // DWM's visible bounds omit the resize border. Allow either rectangle.
+    fn browser_at(&self, bounds: [f64; 4]) -> bool {
+        unsafe {
+            let mut class = [0; 64];
+            let n = GetClassNameW(self.hwnd, &mut class) as usize;
+            if !String::from_utf16_lossy(&class[..n]).starts_with("Chrome_WidgetWin_") {
+                return false;
+            }
+            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let mut outer = RECT::default();
+            if !GetMonitorInfoW(monitor, &mut info).as_bool()
+                || GetWindowRect(self.hwnd, &mut outer).is_err()
+            {
+                return false;
+            }
+            let scale = GetDpiForWindow(self.hwnd) as f64 / 96.;
+            let area = info.rcMonitor;
+            let b = self.rect;
+            [
+                outer,
+                RECT {
+                    left: b.x,
+                    top: b.y,
+                    right: b.x + b.w,
+                    bottom: b.y + b.h,
+                },
+            ]
+            .iter()
+            .any(|r| {
+                let [x, y, w, h] = bounds;
+                let near = |v: i32, origin: i32, value: f64| {
+                    ((v - origin) as f64 / scale + origin as f64 - value).abs() <= 2.
+                };
+                near(r.left, area.left, x)
+                    && near(r.right, area.left, x + w)
+                    && near(r.top, area.top, y)
+                    && near(r.bottom, area.top, y + h)
+            })
+        }
+    }
+}
+
 struct Desk {
     front: u32,
     presenting: bool,
@@ -247,13 +350,19 @@ impl Desk {
         }
         let mut windows = Vec::new();
         let presenting = unsafe {
-            matches!(
-                SHQueryUserNotificationState(),
-                Ok(QUNS_PRESENTATION_MODE
-                    | QUNS_RUNNING_D3D_FULL_SCREEN
-                    | QUNS_BUSY
-                    | QUNS_NOT_PRESENT)
-            ) || EnumWindows(Some(collect), LPARAM((&mut windows as *mut _) as isize)).is_err()
+            crate::desktop::is_desktop_locked()
+                || (!may_share()
+                    && (GetSystemMetrics(SM_REMOTESESSION) != 0
+                        || GetSystemMetrics(SM_REMOTECONTROL) != 0))
+                || matches!(
+                    SHQueryUserNotificationState(),
+                    Err(_)
+                        | Ok(QUNS_PRESENTATION_MODE
+                            | QUNS_RUNNING_D3D_FULL_SCREEN
+                            | QUNS_BUSY
+                            | QUNS_NOT_PRESENT)
+                )
+                || EnumWindows(Some(collect), LPARAM((&mut windows as *mut _) as isize)).is_err()
         };
         Self {
             front: pid(unsafe { GetForegroundWindow() }),
@@ -264,18 +373,24 @@ impl Desk {
 
     fn needed(&self, chat: &Chat) -> bool {
         let m = &chat.message;
-        if self.presenting || m.is_in_front == Some(true) {
+        if self.presenting {
             return false;
         }
-        match chat.host {
-            Some(host) if self.front == host || m.is_watched && self.seen(|w| w.pid == host) => {
-                return false
+        if m.has_card {
+            match chat.host {
+                Some(host)
+                    if self.front == host || m.is_watched && self.seen(|w| w.pid == host) =>
+                {
+                    return false
+                }
+                None if m.is_watched => return false,
+                _ => {}
             }
-            None if m.is_watched => return false,
-            _ => {}
         }
-        !m.window_id
-            .is_some_and(|id| self.seen(|w| w.hwnd.0 as u64 == id))
+        if let Some(id) = m.window_id {
+            return !self.seen(|w| w.hwnd.0 as u64 == id);
+        }
+        !m.bounds.is_some_and(|b| self.seen(|w| w.browser_at(b)))
     }
 
     // EnumWindows gives front to back order. Sample the same 12 x 12 points as
@@ -303,5 +418,76 @@ impl Desk {
             }
             free >= 72
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat(now: Instant, at: f64) -> Chat {
+        Chat {
+            message: FloatMessage {
+                from: 12,
+                has_card: true,
+                is_watched: false,
+                view: "document".into(),
+                kind: "window".into(),
+                title: "Notebook".into(),
+                at,
+                place: 1,
+                count: 1,
+                bounds: None,
+                pid: Some(123),
+                window_id: Some(100),
+                picture: None,
+            },
+            host: Some(12),
+            heard: now,
+            eligible: Some(now),
+        }
+    }
+
+    #[test]
+    fn foreground_chat_only_counts_if_it_can_show_a_card() {
+        let mut chat = chat(Instant::now(), 0.);
+        let mut desk = Desk {
+            front: 12,
+            presenting: false,
+            windows: vec![],
+        };
+        assert!(!desk.needed(&chat));
+        chat.message.has_card = false;
+        assert!(desk.needed(&chat));
+        desk.presenting = true;
+        assert!(!desk.needed(&chat));
+    }
+
+    #[test]
+    fn settles_then_stays_with_the_current_chat_until_it_pauses() {
+        let now = Instant::now();
+        let mut f = Floating::default();
+        f.chats.insert("a".into(), chat(now, 100.));
+        f.choose(now);
+        assert!(f.current.is_none());
+        let ready = now + SETTLE;
+        f.choose(ready);
+        f.shown = Some(Shown {
+            chat: "a".into(),
+            view: "previous".into(),
+            at: ready,
+        });
+        f.chats.insert("b".into(), chat(now, 3099.));
+        f.choose(ready);
+        assert_eq!(f.current.as_deref(), Some("a"));
+        f.chats.get_mut("b").unwrap().message.at = 3100.;
+        f.choose(ready);
+        assert_eq!(f.current.as_deref(), Some("b"));
+        assert!(
+            matches!(f.action("open"), Some(OverlayEvent::FloatButton { chat, view, .. })
+            if chat == "a" && view == "previous")
+        );
+        f.choose(ready + QUIET);
+        assert!(f.displayed().is_none());
     }
 }

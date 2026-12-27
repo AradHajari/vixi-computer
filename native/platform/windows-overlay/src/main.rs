@@ -2,6 +2,8 @@
 
 mod gfx;
 mod floating;
+#[path = "../../desktop.rs"]
+mod desktop;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -15,7 +17,7 @@ use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
@@ -25,6 +27,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
+    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, SWP_HIDEWINDOW, SWP_NOSENDCHANGING, SWP_NOZORDER,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
@@ -361,6 +364,7 @@ struct SessionOverlay {
     banner_btn_rect: Option<D2D_RECT_F>,
     banner_rect: WinRect,
     bounds: Option<WinRect>,
+    reveal_at: Option<Instant>,
     cursor: CursorAnim,
     dirty_glass: bool,
     dirty_bar: bool,
@@ -527,13 +531,37 @@ fn place_above_target(target: HWND, surfaces: &[HWND]) {
 }
 
 impl SessionOverlay {
-    fn hide(&mut self) {
-        for panel in [self.glass_hwnd, self.bar_hwnd, self.banner_hwnd] {
-            if unsafe { IsWindowVisible(panel).as_bool() } {
-                unsafe { let _ = ShowWindow(panel, SW_HIDE); }
+    fn cloak(&self, on: bool) {
+        let value = i32::from(on);
+        for h in [self.glass_hwnd, self.bar_hwnd, self.banner_hwnd] {
+            unsafe {
+                let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, (&value as *const i32).cast(), 4);
             }
         }
-        self.bounds = None;
+    }
+
+    fn hide(&mut self) {
+        let panels = [self.glass_hwnd, self.bar_hwnd, self.banner_hwnd];
+        if self.bounds.take().is_none() && !panels.iter().any(|&h| unsafe { IsWindowVisible(h).as_bool() }) {
+            return;
+        }
+        // Windows may restore an owned popup itself, before its owner has
+        // finished animating. Keep it cloaked even if its visible bit is set.
+        self.cloak(true);
+        // Withdraw the entire stack in one window-manager transaction. Hiding
+        // the glass and the bar separately can leave just the bar on screen.
+        let flags = SWP_HIDEWINDOW | SWP_NOSENDCHANGING | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE;
+        unsafe {
+            let hidden = BeginDeferWindowPos(3).and_then(|mut batch| {
+                for h in panels {
+                    batch = DeferWindowPos(batch, h, None, 0, 0, 0, 0, flags)?;
+                }
+                EndDeferWindowPos(batch)
+            });
+            if hidden.is_err() {
+                for h in panels { let _ = ShowWindow(h, SW_HIDE); }
+            }
+        }
     }
 }
 
@@ -570,6 +598,7 @@ impl AppState {
             "interactive" => {
                 if let Some(on) = cmd.on {
                     self.interactive = on;
+                    self.floating.interactive(on);
                     for sess in self.sessions.values() {
                         set_window_clickthrough(sess.bar_hwnd, !on);
                         set_window_clickthrough(sess.banner_hwnd, !on);
@@ -641,7 +670,6 @@ impl AppState {
             let banner_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive, target_hwnd);
             self.hwnd_to_window.insert(bar_hwnd.0 as usize, (wid, SurfaceKind::Bar));
             self.hwnd_to_window.insert(banner_hwnd.0 as usize, (wid, SurfaceKind::Banner));
-            let bounds = query_bounds(target_hwnd);
             self.sessions.insert(
                 wid,
                 SessionOverlay {
@@ -661,7 +689,8 @@ impl AppState {
                     banner_hovered_btn: false,
                     banner_btn_rect: None,
                     banner_rect: WinRect { x: 0, y: 0, w: 0, h: 0 },
-                    bounds,
+                    bounds: None,
+                    reveal_at: None,
                     cursor: CursorAnim::new(),
                     dirty_glass: true,
                     dirty_bar: true,
@@ -712,13 +741,22 @@ impl AppState {
                 continue;
             }
             if sess.bounds != Some(b) {
+                let returning = sess.bounds.is_none();
                 sess.hide();
                 sess.bounds = Some(b);
+                // The final frame bounds become readable at the *start* of the
+                // DWM restore animation. Let the owner reach them before revealing.
+                sess.reveal_at = Some(if returning {
+                    now + Duration::from_millis(250)
+                } else {
+                    sess.reveal_at.unwrap_or(now)
+                });
                 sess.dirty_glass = true;
                 sess.dirty_bar = true;
                 sess.dirty_banner = true;
             }
 
+            if sess.reveal_at.is_some_and(|at| now < at) { continue; }
             if sess.cursor.tick(now, b.w as f32, b.h as f32, &strings.working, reduced) {
                 sess.dirty_glass = true;
             }
@@ -755,6 +793,7 @@ impl AppState {
                 unsafe { let _ = ShowWindow(panel, SW_SHOWNOACTIVATE); }
                 shown = true;
             }
+            if sess.bounds.is_none() { continue; }
             if reconcile || shown {
                 let mut stack = Vec::with_capacity(3);
                 if sess.handoff_msg.is_some() {
@@ -763,6 +802,13 @@ impl AppState {
                 stack.push(sess.bar_hwnd);
                 stack.push(sess.glass_hwnd);
                 place_above_target(sess.target_hwnd, &stack);
+            }
+            if sess.reveal_at.take().is_some() {
+                if on_desktop(&self.desktops, sess.target_hwnd) && query_bounds(sess.target_hwnd) == Some(b) {
+                    sess.cloak(false);
+                } else {
+                    sess.hide();
+                }
             }
         }
 
@@ -1147,13 +1193,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_SETTINGCHANGE | WM_DPICHANGED | WM_DISPLAYCHANGE) {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    if (*APP_PTR).floating.owns(hwnd) && !(*APP_PTR).interactive &&
+        matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP) {
+        return LRESULT(0);
+    }
     if msg == WM_RBUTTONUP && (*APP_PTR).floating.owns(hwnd) {
         // TrackPopupMenu runs a nested message loop. Do not borrow AppState across it.
         let strings = (*APP_PTR).strings.clone();
-        let chat = (*APP_PTR).floating.current.clone();
+        let shown = (*APP_PTR).floating.displayed();
         if let Some(action) = floating::menu(hwnd, &strings) {
             let app = &mut *APP_PTR;
-            if app.floating.current == chat {
+            if app.floating.displayed() == shown && app.interactive {
                 if let Some(event) = app.floating.action(action) { emit_event(&app.stdout, &event); }
             }
         }
