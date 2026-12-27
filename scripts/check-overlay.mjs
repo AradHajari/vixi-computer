@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Builds and runs test/live/overlay.swift. It shows a window and a border on this Mac's screen for about ten seconds.
+// Builds and runs test/live/overlay.swift, which draws on this Mac's screen for about twenty seconds. With a folder as its
+// argument, it leaves the pictures it took there.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +31,9 @@ try {
   copyFileSync(join(root, "test/live/overlay.swift"), main);
   build([...sources("native/app", "main.swift"), main], join(work, "check"));
   build(sources("native/overlay"), join(work, "overlay"));
-  execFileSync(join(work, "check"), [join(work, "overlay")], { stdio: "inherit" });
+  execFileSync(join(work, "check"), [join(work, "overlay"), ...process.argv.slice(2)], {
+    stdio: "inherit",
+  });
 } catch {
   process.exitCode = 1;
 } finally {

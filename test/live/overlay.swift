@@ -1,5 +1,6 @@
-// Checks the overlay and the live preview's pictures with a real window: `npm run test:overlay`. It shows a window for about
-// ten seconds, so it is not part of `npm test`. The one rule above all: no border without its window.
+// Checks the overlay, the live preview's pictures and the floating window with a real window: `npm run test:overlay`. It
+// draws on the screen for about twenty seconds, so it is not part of `npm test`. The one rule above all: no border without
+// its window. The pictures it leaves in the folder of its second argument are for somebody to look at.
 import AppKit
 
 private typealias Move = @convention(c) (Int32, CFArray, UInt64) -> Void
@@ -24,6 +25,7 @@ private func check(_ what: String, _ isRight: Bool) {
 }
 private func pause(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
 
+/// The app's sources expect one.
 let driver = Process()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
@@ -46,16 +48,46 @@ popover.backgroundColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
 window.addChildWindow(popover, ordered: .above)
 
 private let overlay = Process()
-private let input = Pipe()
+private let (input, output) = (Pipe(), Pipe())
 overlay.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
 overlay.standardInput = input
-overlay.standardOutput = FileHandle.nullDevice
+overlay.standardOutput = output
 try! overlay.run()
 private let id = CGWindowID(window.windowNumber)
 private func say(_ message: [String: Any]) {
   input.fileHandleForWriting.write(try! JSONSerialization.data(withJSONObject: message) + Data([10]))
 }
 private func use() { say(["op": "set", "windowId": id, "state": "active", "app": "Check"]) }
+
+/// What the overlay has said.
+private final class Heard {
+  private var events: [[String: Any]] = []
+  private let lock = NSLock()
+
+  init() {
+    Thread.detachNewThread { [self] in
+      while let line = readLine(from: output.fileHandleForReading) {
+        guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+        lock.withLock { events.append(event) }
+      }
+    }
+  }
+  func last(_ kind: String) -> [String: Any]? {
+    lock.withLock { events.last { $0["event"] as? String == kind } }
+  }
+  private var rest = Data()
+  private func readLine(from file: FileHandle) -> Data? {
+    while true {
+      if let end = rest.firstIndex(of: 10) {
+        defer { rest = Data(rest[(end + 1)...]) }
+        return rest[..<end]
+      }
+      let more = file.availableData
+      if more.isEmpty { return nil }
+      rest += more
+    }
+  }
+}
 
 /// The longest that something of the overlay could be seen while the window could not.
 private final class Watch {
@@ -111,11 +143,99 @@ private func colors(_ answer: [String: Any?]) -> (red: Int, green: Int, border: 
   return (red, green, edge.redComponent > 0.7 && edge.greenComponent < 0.6)
 }
 private func checkPicture(_ place: String) {
-  let seen = colors(look())
+  let answer = look()
+  let seen = colors(answer)
+  if let text = answer["data"] as? String {
+    save(NSBitmapImageRep(data: Data(base64Encoded: text)!)?.cgImage, as: "\(place).png")
+  }
   check("\(place): the border is in the picture", seen.border)
   check("\(place): the app's popover is in it", seen.green > 50)
   check("\(place): its other document is not", seen.red < 50)
 }
+/// Something of the overlay's on the screen, by its name.
+private func panel(_ name: String) -> [String: Any]? {
+  let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
+  return all.first {
+    $0[kCGWindowOwnerPID as String] as? pid_t == overlay.processIdentifier && $0[kCGWindowName as String] as? String == name
+  }
+}
+private func save(_ image: CGImage?, as name: String) {
+  guard let image, CommandLine.arguments.count > 2 else { return }
+  let file = URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent(name)
+  try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.write(to: file)
+}
+private func snapshot(_ panel: [String: Any]?) -> CGImage? {
+  guard let number = panel?[kCGWindowNumber as String] as? UInt else { return nil }
+  var ids = [UnsafeRawPointer(bitPattern: number)]
+  let windows = CFArrayCreate(nil, &ids, 1, nil)!
+  return CGImage(windowListFromArrayScreenBounds: .null, windowArray: windows, imageOption: [.bestResolution])
+}
+
+/// Says for some seconds, as the daemon does, what an agent is in, and whether its pictures are wanted at the end.
+private func float(
+  _ heard: Heard, for seconds: Double, count: Int = 1, _ picture: [String: Any?], isInFront: Bool? = nil
+) -> Bool {
+  let end = CACurrentMediaTime() + seconds
+  while CACurrentMediaTime() < end {
+    var message: [String: Any] = [
+      "op": "float", "chat": "check", "id": 1, "from": 1, "isWatched": false, "view": "a", "kind": "window",
+      "title": "Quarterly numbers", "at": 1000, "place": 1, "count": count, "pid": getpid(), "windowId": id,
+    ]
+    message["isInFront"] = isInFront
+    if heard.last("float")?["wants"] as? Bool == true, let data = picture["data"] as? String {
+      message["picture"] = ["data": data, "corner": picture["corner"] as? Double ?? 0]
+    }
+    say(message)
+    pause(0.25)
+  }
+  return heard.last("float")?["wants"] as? Bool == true
+}
+
+private func press(_ label: String) -> Bool {
+  func find(_ element: AXUIElement) -> AXUIElement? {
+    var value: CFTypeRef?
+    AXUIElementCopyAttributeValue(element, kAXDescriptionAttribute as CFString, &value)
+    if value as? String == label { return element }
+    AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value)
+    return (value as? [AXUIElement])?.lazy.compactMap(find).first
+  }
+  let overlay = AXUIElementCreateApplication(overlay.processIdentifier)
+  var windows: CFTypeRef?
+  AXUIElementCopyAttributeValue(overlay, kAXWindowsAttribute as CFString, &windows)
+  guard let element = (windows as? [AXUIElement])?.lazy.compactMap(find).first else { return false }
+  return AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+}
+
+private func checkFloating(_ heard: Heard) {
+  let picture = look()
+  let front = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+  let name = "Vixi Preview"
+  DispatchQueue.main.sync { window.orderFrontRegardless() }
+  check("floating: not while the real window can be seen", !float(heard, for: 2.2, picture) && panel(name) == nil)
+  DispatchQueue.main.sync { window.orderOut(nil) }
+  let before = front()
+  check("floating: not at once", !float(heard, for: 0.8, picture))
+  check("floating: there when it cannot", float(heard, for: 2, count: 3, picture) && panel(name) != nil)
+  check("floating: the app in front stays there", front() == before)
+  save(snapshot(panel(name)), as: "floating.png")
+  check("floating: not for a tab in front", !float(heard, for: 0.8, picture, isInFront: true) && panel(name) == nil)
+  _ = float(heard, for: 2.2, picture)
+  if AXIsProcessTrusted() {
+    check("floating: a click on the picture", press("Show it"))
+    pause(0.1)
+    check("floating: … asks for the real one", heard.last("float_button")?["action"] as? String == "open")
+    check("floating: a click on ×", press("Dismiss"))
+    pause(0.1)
+    check("floating: … hides it", heard.last("float_button")?["action"] as? String == "close" && panel(name) == nil)
+    _ = float(heard, for: 2.2, picture)
+  } else {
+    print("skip clicks: no permission for Accessibility")
+  }
+  check("floating: there again", panel(name) != nil)
+  pause(2.8)
+  check("floating: gone when nobody says anything any more", panel(name) == nil)
+}
+
 private func move(to space: UInt64) {
   DispatchQueue.main.sync {
     let numbers = [id, CGWindowID(popover.windowNumber)] as CFArray
@@ -127,6 +247,12 @@ private func move(to space: UInt64) {
 private let tick = 0.2
 
 Thread.detachNewThread {
+  guard CGPreflightScreenCaptureAccess() else {
+    print("FAIL no permission for Screen Recording")
+    overlay.terminate()
+    exit(1)
+  }
+  let heard = Heard()
   let watch = Watch()
   use()
   pause(0.6)
@@ -155,6 +281,8 @@ Thread.detachNewThread {
   pause(0.6)
   let worst = watch.end()
   check("never a border without its window (\(Int(worst * 1000)) ms)", worst < tick)
+  say(["op": "remove", "windowId": id])
+  checkFloating(heard)
   check("another process's window is gone", Look.answer(
     Look.Request(pid: 1, windowId: id, overlay: nil, hash: nil, sharp: false, ms: 0)) { false }["gone"] != nil)
   overlay.terminate()
