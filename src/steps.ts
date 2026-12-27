@@ -1,6 +1,7 @@
 // Runs the steps of computer_act, one after another and each in its window. Before a step acts, the cursor the user sees has
 // arrived at what it acts on.
 import type { Focus } from "./appClient.ts";
+import { isBridgeRef, isCalcWindow, isKritaWindow, tryBridgeStep } from "./bridges/index.ts";
 import type { Canvas } from "./canvas.ts";
 import { fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import { linuxInputSafe } from "./driver/linux.ts";
@@ -154,7 +155,7 @@ const NO_PIXELS =
 
 const IS_REF = /^e\d+$/;
 /** LibreOffice and its kin take no click from behind. The driver knows, and asks for the front. */
-const ONLY_IN_FRONT = /libreoffice|openoffice|collabora/i;
+const ONLY_IN_FRONT = /libreoffice|openoffice|collabora|soffice|scalc/i;
 const holdsShift = ({ modifiers }: Args) =>
   Array.isArray(modifiers) && modifiers.some((key) => /^shift$/i.test(String(key)));
 /**
@@ -166,7 +167,7 @@ const startsSpan = (step: Step, next: Step | undefined) =>
 /** Whether a step writes some text, alone or among other text. */
 const writes = ({ args }: Step, text: unknown) =>
   String(args.text ?? args.value ?? "").includes(String(text));
-const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
+const TAKES_TEXT = /^(text(field|area|box)?|edit|entry|searchfield|combobox)$/;
 const MOST_TIMES = 50;
 /** How often a list is scrolled for something in it, and how far one notch of the wheel goes. */
 const MOST_SCROLLS = 10;
@@ -866,6 +867,13 @@ export class StepRunner {
     const watch = seen ? this.accompany(current, message, step) : undefined;
     const stepHow = markUnverified ? { last, byHand, markUnverified } : { last, byHand };
     try {
+      // Never bypass password checks before routing unqualified keyboard steps to app bridges.
+      if ((isKritaWindow(current) || isCalcWindow(current)) && !isBridgeRef(step.args.ref)) {
+        const pw = await this.typesPassword(run, current, step);
+        if (pw.blocked) return done({ code: PASSWORD_FIELD, message: PASSWORD_ADVICE });
+      }
+      const bridged = await tryBridgeStep(current, step.tool, step.args, run.signal);
+      if (bridged) return done(bridged.failure);
       const failure = await this.send(run, current, step, stepHow);
       if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
       if (!desk.canForeground || step.tool === "menu") return done(failure);
@@ -943,6 +951,13 @@ export class StepRunner {
   private async locate(run: Run, window: AppWindow, step: Step): Promise<Failure | undefined> {
     if (!named(step)) return undefined;
     const { args } = step;
+    if (isBridgeRef(args.ref)) return undefined;
+    if (step.tool === "click" && typeof args.ref === "string" && ADDRESS.test(args.ref)) {
+      // Allow cell-address clicks to pass through to an active Calc bridge even when UIA omits grid cells.
+      if (/\b(soffice|scalc|libreoffice)\b/i.test(window.name) || /LibreOffice Calc/i.test(window.title)) {
+        return undefined;
+      }
+    }
     const memory = this.desk.memory(run);
     const find = () => memory.find(window.windowId, args);
     const isCurrent = memory.isCurrent(window.windowId, this.desk.drivers.generation);
@@ -1117,7 +1132,7 @@ export class StepRunner {
 
   /** Whether an app never says what has its keyboard. The driver then cannot check what it types, and types nothing. */
   private async isSilent(window: AppWindow): Promise<boolean> {
-    if (!this.desk.pen) return false;
+    if (!this.desk.pen || this.desk.pen.capabilities?.press === false) return false;
     await this.desk.focus(window);
     return !this.desk.telling.has(window.pid);
   }
@@ -1140,6 +1155,9 @@ export class StepRunner {
     const { pen } = desk;
     const { tool, args } = step;
     if (!pen || !/^(hover|click|double_click|right_click|type|press)$/.test(tool)) return undefined;
+    const isClickTool = /^(hover|click|double_click|right_click)$/.test(tool);
+    if (isClickTool && pen.capabilities?.click === false) return undefined;
+    if (!isClickTool && pen.capabilities?.press === false) return undefined;
     const memory = desk.memory(run);
     const { windowId } = window;
     const at = memory.toPoint(windowId, args.x, args.y, window.bounds);

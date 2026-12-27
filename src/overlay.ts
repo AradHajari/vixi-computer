@@ -211,8 +211,17 @@ export class NativeOverlay implements Overlay {
 }
 
 function spawnOverlay(): ChildLike | undefined {
-  const binary = bundledFile("vixi-overlay");
+  if (process.platform === "linux") {
+    const script = bundledFile("vixi_linux_overlay.py");
+    return script
+      ? NodeChildProcess.spawn("/usr/bin/python3", ["-I", "-B", script], {
+          stdio: ["pipe", "pipe", "ignore"],
+        })
+      : undefined;
+  }
+  const name = process.platform === "win32" ? "vixi-overlay.exe" : "vixi-overlay";
+  const binary = bundledFile(name);
   return binary
-    ? NodeChildProcess.spawn(binary, [], { stdio: ["pipe", "pipe", "ignore"] })
+    ? NodeChildProcess.spawn(binary, [], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true })
     : undefined;
 }

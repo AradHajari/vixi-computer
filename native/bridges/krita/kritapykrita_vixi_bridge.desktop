@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Service
+ServiceTypes=Krita/PythonPlugin
+X-KDE-Library=vixi_bridge
+Name=Vixi Background Painting Bridge
+Comment=Allows Vixi Computer Use to paint strokes in Krita without stealing the mouse cursor or keyboard focus.

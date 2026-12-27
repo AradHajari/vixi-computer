@@ -1,4 +1,5 @@
 // Reads windows for an agent: the outline or what changed in it, and a picture where that is asked for or all there is.
+import { observeBridgeSupplement } from "./bridges/index.ts";
 import { setupActions } from "./consent.ts";
 import { fail, refusePrivate, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
 import { requireSingleWindow, requireWindowTree } from "./driver/linux.ts";
@@ -117,7 +118,7 @@ export class Reader {
     const metaPromise =
       initialProbe?.documentKnown === true
         ? Promise.resolve(initialProbe)
-        : this.desk.platform === "darwin" && this.desk.windowState
+        : this.desk.windowState
           ? this.desk
               .windowState({ pid: window.pid, windowId: window.windowId }, signal)
               .catch((error: unknown) => {
@@ -159,7 +160,7 @@ export class Reader {
   ): Promise<void> {
     const kind = kindOf(window);
     if (this.desk.platform !== "linux" && kind === "letters") {
-      if (this.desk.platform === "darwin" && this.desk.windowState) {
+      if (this.desk.windowState) {
         signal?.throwIfAborted();
         const probe = await this.desk
           .windowState({ pid: window.pid, windowId: window.windowId }, signal)
@@ -176,8 +177,8 @@ export class Reader {
     let initialProbe: import("./appClient.ts").WindowProbe | undefined;
     let didProbe = false;
     if (
+      this.desk.platform !== "linux" &&
       (fast || structured) &&
-      this.desk.platform === "darwin" &&
       kind === "other" &&
       this.desk.windowState
     ) {
@@ -189,7 +190,8 @@ export class Reader {
             pid: window.pid,
             windowId: window.windowId,
             ...(structured && !fast ? { inspect: true } : {}),
-            ...(structured && window.appId === "org.libreoffice.script"
+            ...(structured &&
+            (window.appId === "org.libreoffice.script" || /soffice|libreoffice/i.test(window.appId))
               ? { skipTableCells: true }
               : {}),
           },
@@ -253,10 +255,17 @@ export class Reader {
     const missingPicture = shot && "missing" in shot ? shot.missing : undefined;
     const written = this.written(run, window, look, seen, picture?.isNew === true, missingPicture);
     const same = picture !== undefined && !picture.isNew && look.screenshot !== true;
+    const baseText = same ? `${written.text}\nit looks the same as before` : written.text;
+    const bridge = await observeBridgeSupplement(
+      window,
+      memory.shot(window.windowId, window.bounds),
+      run.signal,
+    );
+    const text = bridge ? `${baseText}\n\n${bridge}` : baseText;
     return {
-      text: same ? `${written.text}\nit looks the same as before` : written.text,
+      text,
       ...(picture && !same ? { image: picture.image } : {}),
-      changed: written.changed || picture?.isNew === true,
+      changed: written.changed || picture?.isNew === true || bridge !== undefined,
     };
   }
 
@@ -320,8 +329,8 @@ export class Reader {
 
   private pictureArgs({ highRes }: Look): Args {
     const args = { include_screenshot: true, max_image_dimension: highRes ? 0 : 1280 };
-    // The Linux driver returns PNG and rejects both encoding options.
-    if (this.desk.platform === "linux") return args;
+    // Linux and Windows cua-driver binaries return PNG and reject screenshot_format / screenshot_quality.
+    if (this.desk.platform !== "darwin") return args;
     return highRes
       ? { ...args, screenshot_format: "png" }
       : { ...args, screenshot_format: "jpeg", screenshot_quality: 75 };
@@ -363,15 +372,14 @@ export class Reader {
     const ask = async () => {
       this.checkTarget(window);
       const { generation } = drivers;
-      const metaPromise =
-        this.desk.platform === "darwin" && this.desk.windowState
-          ? this.desk
-              .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
-              .catch((error: unknown) => {
-                if (run.signal.aborted || isAbortError(error)) throw error;
-                return undefined;
-              })
-          : Promise.resolve(undefined);
+      const metaPromise = this.desk.windowState
+        ? this.desk
+            .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
+            .catch((error: unknown) => {
+              if (run.signal.aborted || isAbortError(error)) throw error;
+              return undefined;
+            })
+        : Promise.resolve(undefined);
       const [state, probe] = await Promise.all([
         this.desk.drive(run, "get_window_state", {
           ...windowArgs(window),

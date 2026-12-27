@@ -6,6 +6,7 @@ export type RawElement = Readonly<Record<string, unknown>>;
 
 /** By what the system says it is, or by its name where the system only says that it takes text. */
 export function isPasswordField(raw: RawElement): boolean {
+  if (raw.is_password === true || raw.isPassword === true) return true;
   const { role, subrole, label, title, description, placeholder, help, automation_id } = raw;
   if (/secure|password/i.test(`${role} ${subrole}`)) return true;
   const takesText = /text|edit|entry|input/i.test(String(role));

@@ -7,6 +7,7 @@ import { drawPath } from "../src/pen.ts";
 import { tempDir } from "./helpers.ts";
 
 const servers: NodeNet.Server[] = [];
+let pipeSeq = 0;
 afterEach(() => {
   for (const server of servers.splice(0)) server.close();
 });
@@ -15,7 +16,7 @@ afterEach(() => {
 async function app(serve: (socket: NodeNet.Socket, job: unknown) => void): Promise<AppClient> {
   const path =
     process.platform === "win32"
-      ? `\\\\.\\pipe\\vixi-app-${process.pid}-${servers.length}`
+      ? `\\\\.\\pipe\\vixi-app-${process.pid}-${++pipeSeq}`
       : NodePath.join(tempDir(), "app.sock");
   const server = NodeNet.createServer((socket) => {
     socket.on("error", () => undefined);

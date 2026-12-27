@@ -12,12 +12,18 @@ export const plainName = (app: string) => app.trim().replace(/\.(?:app|exe)$/i, 
 // Host and driver apps: operating them would let an agent change its own permissions or press its own Stop.
 const SELF_BLOCKED = new Set([
   "t3 code",
+  "t3 code (beta)",
+  "t3 code beta",
   "t3code",
+  "t3code (beta)",
   "vixi",
   "vixi ai",
   "vixi computer use",
+  "vixi-computer-use",
+  "vixi-helper",
   "vixi-overlay",
   "cua-driver",
+  "cua-driver-uia",
   "cuadriver",
   "cua driver",
 ]);
@@ -69,6 +75,14 @@ const SENSITIVE_BLOCKED = new Set([
   "com.apple.usernotificationcenter",
   "consent",
   "credentialuibroker",
+  "lockapp",
+  "microsoft.lockapp",
+  "logonui",
+  "sechealthui",
+  "windows security",
+  "credwiz",
+  "keymgr",
+  "vaultcmd",
   "polkit-gnome-authentication-agent-1",
   "polkit-kde-authentication-agent-1",
   "polkit-mate-authentication-agent-1",
@@ -92,7 +106,7 @@ const SENSITIVE_BLOCKED = new Set([
   "polkit-kde-auth",
   "polkit-mate-aut",
 ]);
-const SELF_BLOCKED_PREFIXES = ["com.t3tools.", "dev.tavix.", "com.trycua."];
+const SELF_BLOCKED_PREFIXES = ["com.t3tools.", "dev.tavix.", "com.trycua.", "t3 code ", "t3code"];
 const SENSITIVE_BLOCKED_PREFIXES = [
   "org.freedesktop.policykit",
   "org.freedesktop.portal.",
@@ -133,11 +147,21 @@ const PROTECTED = new Set([
   "messages",
   "com.apple.mobilesms",
   "windowsterminal",
+  "windows terminal",
+  "wt",
   "cmd",
+  "conhost",
   "powershell",
   "pwsh",
   "console",
   "systemsettings",
+  "regedit",
+  "mmc",
+  "taskmgr",
+  "task manager",
+  "outlook",
+  "olk",
+  "hxmail",
   "gnome-terminal",
   "org.gnome.terminal",
   "konsole",
@@ -156,8 +180,18 @@ export function blockApps(names: Iterable<string>): void {
   blockedByUser = new Set([...names].map((name) => plainName(name).toLowerCase()));
 }
 
-const ids = (app: AppIdentity) =>
-  [app.appId, app.name ?? ""].map((v) => plainName(v).toLowerCase()).filter(Boolean);
+const ids = (app: AppIdentity) => {
+  const out: string[] = [];
+  for (const raw of [app.appId, app.name ?? ""]) {
+    if (!raw) continue;
+    const base = raw.replace(/^.*[\\/]/, "");
+    for (const candidate of [raw, base]) {
+      const normalized = plainName(candidate).toLowerCase();
+      if (normalized && !out.includes(normalized)) out.push(normalized);
+    }
+  }
+  return out;
+};
 
 /** Vixi and the app it works for are blocked too, and mostly on the screen: this is for what the user does not want seen. */
 export const isBlockedByUser = (app: AppIdentity): boolean =>
