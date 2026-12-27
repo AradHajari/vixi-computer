@@ -23,12 +23,17 @@ sealed class Check : Form {
     [DllImport("user32")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern bool GetWindowDisplayAffinity(IntPtr h, out int affinity);
+    [DllImport("user32")] static extern int GetWindowLong(IntPtr h, int index);
     [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
     [DllImport("user32")] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
     [DllImport("user32", CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
     [DllImport("user32")] static extern bool EnumWindows(Visit visit, IntPtr arg);
     delegate bool Visit(IntPtr h, IntPtr arg);
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int value, int bytes);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int left, top, right, bottom; }
+    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out Rect value, int bytes);
+    [DllImport("dwmapi")] static extern int DwmFlush();
     [DllImport("dwmapi")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int bytes);
     [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int state);
     [DllImport("winmm")] static extern int timeBeginPeriod(int ms);
@@ -51,9 +56,10 @@ sealed class Check : Form {
     static string name;
     static int failures;
     static volatile bool done;
-    static int samples, stray;
+    static int samples, stray, transitions;
+    static int frames, outlines, floatingOutlines;
     static bool wants;
-    static string action;
+    static string action, clicked;
 
     static Process Start(string path) {
         return Process.Start(new ProcessStartInfo(path) {
@@ -82,7 +88,10 @@ sealed class Check : Form {
             while (events.TryDequeue(out line)) {
                 var item = json.Deserialize<Json>(line);
                 if (item.ContainsKey("wants")) wants = (bool)item["wants"];
-                if (item.ContainsKey("action")) action = (string)item["action"];
+                if (item.ContainsKey("action")) {
+                    action = (string)item["action"];
+                    clicked = (string)item["view"];
+                }
             }
             Thread.Sleep(2);
         } while (clock.ElapsedMilliseconds < end);
@@ -107,9 +116,35 @@ sealed class Check : Form {
     static void Watch() {
         while (!done) {
             // Read the owner on both sides so a transition during sampling cannot count.
-            if (!OnScreen(target) && Panel(name) != IntPtr.Zero && !OnScreen(target)) stray++;
+            if (!OnScreen(target) && Panel(name) != IntPtr.Zero && !OnScreen(target)) {
+                // SW_HIDE clears WS_VISIBLE before DWM presents the change.
+                // Also check every visible transition independently in WatchPixels.
+                transitions++;
+                DwmFlush();
+                if (!OnScreen(target) && Panel(name)!=IntPtr.Zero && !OnScreen(target)) stray++;
+            }
             samples++;
             Thread.Sleep(2);
+        }
+    }
+
+    // One screen read contains both the red outline and the blue document.
+    // Window flags can change before DWM has presented the transition.
+    static void WatchPixels() {
+        Rect r;
+        if (DwmGetWindowAttribute(target,9,out r,16)!=0) return;
+        int y=(r.top+r.bottom)/2;
+        using (var line=new Bitmap(24,1))
+        using (var g=Graphics.FromImage(line)) {
+            while (!done) {
+                g.CopyFromScreen(r.left,y,0,0,line.Size);
+                frames++;
+                if (line.GetPixel(1,0).ToArgb()==Color.FromArgb(239,64,54).ToArgb()) {
+                    outlines++;
+                    if (line.GetPixel(23,0).ToArgb()!=Color.MidnightBlue.ToArgb()) floatingOutlines++;
+                }
+                Thread.Sleep(2);
+            }
         }
     }
 
@@ -164,11 +199,11 @@ sealed class Check : Form {
         Test("back on this desktop", OnScreen(target) && Panel(name) != IntPtr.Zero);
     }
 
-    static void Float(int ms, Json picture, bool front = false) {
+    static void Float(int ms, Json picture, string view = "a", bool watched = false) {
         long end = clock.ElapsedMilliseconds + ms;
         while (clock.ElapsedMilliseconds < end) {
-            Say(new { op="float", chat="check", id=1, from=1, isWatched=false, view="a", kind="window",
-                title="Quarterly numbers", at=1000, place=1, count=3, isInFront=front,
+            Say(new { op="float", chat="check", id=1, from=1, hasCard=true, isWatched=watched,
+                view, kind="window", title="Quarterly numbers", at=1000, place=1, count=3,
                 pid=Process.GetCurrentProcess().Id, windowId=target.ToInt64(), picture=wants ? picture : null });
             Wait(230);
         }
@@ -193,14 +228,34 @@ sealed class Check : Form {
         Test("float after settling", wants && panel != IntPtr.Zero);
         if (panel == IntPtr.Zero) return;
         Test("foreground unchanged", GetForegroundWindow() == before);
-        if (folder != null) Look(overlay.Id,panel,"floating.png");
-        PostMessage(panel,0x202,IntPtr.Zero,new IntPtr((120 << 16) | 64));
+        if (Environment.GetEnvironmentVariable("VIXI_COMPUTER_SHARED_FLOAT") != "1") {
+            int affinity;
+            Test("excluded from screen capture", GetWindowDisplayAffinity(panel,out affinity) && affinity==17);
+        } else if (folder != null) Look(overlay.Id,panel,"floating.png");
+        IntPtr point = new IntPtr((150 << 16) | 100);
+        Say(new { op="interactive", on=false });
+        Wait(100);
+        PostMessage(panel,0x202,IntPtr.Zero,point);
         Wait(120);
-        Test("click on picture requests open", action == "open");
-        Float(300,picture,true);
-        Test("hidden for a tab in front", !wants && Panel(title)==IntPtr.Zero);
+        Test("ignores input during real clicks", (GetWindowLong(panel,-20) & 32)!=0 && action==null);
+        Say(new { op="interactive", on=true });
+        Float(300,null,"b");
+        PostMessage(panel,0x202,IntPtr.Zero,point);
+        Wait(120);
+        Test("click opens the view still shown", action=="open" && clicked=="a");
+        Float(1900,null,"b");
+        Test("old picture expires", Panel(title)==IntPtr.Zero);
+        Float(500,picture,"b");
+        Test("new picture shown", Panel(title)!=IntPtr.Zero);
+        Float(300,picture,"b",true);
+        Test("hidden for a visible chat", !wants && Panel(title)==IntPtr.Zero);
         Float(2400,picture);
         Test("visible again", Panel(title)!=IntPtr.Zero);
+        Say(new { op="float", chat="check" });
+        Wait(150);
+        Test("withdrawn at once", Panel(title)==IntPtr.Zero);
+        Float(2400,picture);
+        Test("reopened", Panel(title)!=IntPtr.Zero);
         Wait(2700);
         Test("hidden after silence", Panel(title)==IntPtr.Zero);
     }
@@ -219,7 +274,7 @@ sealed class Check : Form {
             form.Controls.Add(new Label { Text="Quarterly numbers", ForeColor=Color.White,
                 Font=new Font("Segoe UI",22), Location=new Point(22,22), AutoSize=true });
             timeBeginPeriod(1);
-            Thread watch=null;
+            Thread watch=null, pixels=null;
             try {
                 overlay=Start(Path.Combine(args[0],"vixi-overlay.exe"));
                 overlay.OutputDataReceived += (s,e) => { if (e.Data!=null) events.Enqueue(e.Data); };
@@ -244,6 +299,9 @@ sealed class Check : Form {
                     var covered=Look(Process.GetCurrentProcess().Id,target,"covered.png",false);
                     Test("another document of this process is excluded", covered.ContainsKey("hash") && covered["hash"].Equals(bare["hash"]));
                 }
+                pixels=new Thread(WatchPixels) { IsBackground=true };
+                pixels.Start();
+                Wait(150);
                 CheckDesktops();
                 int cloak=1;
                 if (DwmSetWindowAttribute(target,13,ref cloak,4)==0) {
@@ -264,7 +322,11 @@ sealed class Check : Form {
                 Test("hidden", !OnScreen(target) && Panel(name)==IntPtr.Zero);
                 done=true;
                 watch.Join();
-                Test("no panel without its window ("+stray+" stray samples in "+samples+")",stray==0);
+                pixels.Join();
+                Test("no panel without its window ("+stray+" stray in "+samples+" samples, "+
+                    transitions+" transitions rechecked at presentation)",stray==0);
+                Test("outline and document on screen together ("+floatingOutlines+" stray in "+frames+
+                    " reads, "+outlines+" with outline)",outlines>0 && floatingOutlines==0);
                 Say(new { op="remove", windowId=target.ToInt64() });
                 ShowWindow(target,4);
                 Wait(350);
@@ -273,6 +335,7 @@ sealed class Check : Form {
             } finally {
                 done=true;
                 if (watch!=null) watch.Join();
+                if (pixels!=null) pixels.Join();
                 End(overlay);
                 End(helper);
                 timeEndPeriod(1);
