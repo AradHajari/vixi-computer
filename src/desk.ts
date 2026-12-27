@@ -606,6 +606,13 @@ export class Desk {
 
   bringForward(windowId: number): void {
     const window = this.windows.known(windowId);
-    if (window) void this.system("bring_to_front", windowArgs(window)).catch(() => undefined);
+    if (!window) return;
+    // The Windows driver's bring_to_front can reset the system's last input time.
+    // For Take over and the preview, use the same native call as focus restoration.
+    const raised =
+      this.platform === "win32"
+        ? this.hooks.restore(window)
+        : this.system("bring_to_front", windowArgs(window));
+    void raised.catch(() => undefined);
   }
 }

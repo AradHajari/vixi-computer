@@ -94,6 +94,20 @@ describe("the windows of an agent's live preview", () => {
     expect(await look(notes!.id)).toEqual({ state: "gone" });
   });
 
+  it("uses native focus on Windows for Take over and opening the preview", async () => {
+    const restore = vi.fn(async () => {});
+    const w = desktop({ engine: { platform: "win32", foreground: { restore } } });
+    await w.call("computer_observe", { app: "Notes" });
+    const { id } = w.list()[0]!;
+    expect(w.views.show("another chat", id)).toBe(false);
+    expect(restore).not.toHaveBeenCalled();
+    expect(w.views.show("t1", id)).toBe(true);
+    w.press(press("takeover"));
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(restore).toHaveBeenCalledWith(expect.objectContaining({ pid: 100, windowId: 11 }));
+    expect(w.of("bring_to_front")).toEqual([]);
+  });
+
   it("have no picture and keep their name while the user has them", async () => {
     const { call, list, look, set, camera, press: event } = desktop();
     await call("computer_observe", { app: "Notes" });
