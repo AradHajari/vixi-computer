@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// The live overlay check draws on the screen for a few seconds. Pass a folder to keep the pictures.
-import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+// Builds and runs test/live, which draws on the screen: for about two minutes on a Mac, for a few seconds on Windows. With a
+// folder as its argument, it leaves the pictures it took there. On a Mac a number after that says how often to run.
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 
 const root = resolve(import.meta.dirname, "..");
 const work = mkdtempSync(join(tmpdir(), "vixi-overlay-check-"));
@@ -13,17 +15,14 @@ const sources = (directory, but) =>
     .map((file) => join(root, directory, file));
 const build = (files, out) =>
   // CGImage's snapshot of windows is not in the SDK for later versions, though macOS still has it.
-  execFileSync(
-    "swiftc",
-    [
-      "-target",
-      `${process.arch === "x64" ? "x86_64" : "arm64"}-apple-macos13.0`,
-      ...files,
-      "-o",
-      out,
-    ],
-    { stdio: ["ignore", "ignore", "inherit"] },
-  );
+  promisify(execFile)("swiftc", [
+    "-O",
+    "-target",
+    `${process.arch === "x64" ? "x86_64" : "arm64"}-apple-macos13.0`,
+    ...files,
+    "-o",
+    out,
+  ]);
 function windows() {
   const check = join(work, "check.exe");
   const options = { stdio: "inherit", windowsHide: true };
@@ -43,21 +42,29 @@ function windows() {
   execFileSync(check, [join(root, "dist"), ...process.argv.slice(2)], options);
 }
 
-function mac() {
+async function mac() {
+  const [folder, times = "1"] = process.argv.slice(2);
   // Only a file of this name may have statements of its own.
   const main = join(work, "main.swift");
   copyFileSync(join(root, "test/live/overlay.swift"), main);
-  build([...sources("native/app", "main.swift"), main], join(work, "check"));
-  build(sources("native/overlay"), join(work, "overlay"));
-  execFileSync(join(work, "check"), [join(work, "overlay"), ...process.argv.slice(2)], {
-    stdio: "inherit",
-  });
+  const parts = [...sources("native/app", "main.swift"), ...sources("test/live", "overlay.swift")];
+  await Promise.all([
+    build([...parts, main], join(work, "check")),
+    build(sources("native/overlay"), join(work, "overlay")),
+  ]);
+  if (folder) mkdirSync(folder, { recursive: true });
+  for (let run = 1; run <= Number(times) && !process.exitCode; run++) {
+    if (times !== "1") console.log(`run ${run}`);
+    const args = [join(work, "overlay"), ...(folder ? [resolve(folder)] : [])];
+    process.exitCode = spawnSync(join(work, "check"), args, { stdio: "inherit" }).status ?? 1;
+  }
 }
 
 try {
   if (process.platform === "win32") windows();
-  else mac();
-} catch {
+  else await mac();
+} catch (error) {
+  if (error.stderr) console.error(error.stderr);
   process.exitCode = 1;
 } finally {
   rmSync(work, { recursive: true, force: true });
