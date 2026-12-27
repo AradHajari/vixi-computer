@@ -29,7 +29,9 @@ final class Session {
   var onFollowed: () -> Void = {}
   /// How opaque the window is when it rests, and how opaque it was last, and since when.
   private var (rest, alpha, alphaSince) = (Float(0), Float(0), 0.0)
-  private var appearedAt = 0.0
+  private var (appearedAt, goneAt) = (0.0, 0.0)
+  /// macOS takes a window to full screen or out of it in less time than this.
+  private static let away = 2.0
   /// macOS and apps fade a window out in less time than this.
   private static let fade = 0.4
   /// Smaller ones are popups at what the person types or points at. The bar would lie over the window behind.
@@ -105,8 +107,8 @@ final class Session {
   }
 
   /// The window server does not tell when an app fades a window out, nor when macOS begins to minimize one or opens Mission
-  /// Control. Only a look at every frame shows it.
-  var needsEveryFrame: Bool { isHere || !isSettled }
+  /// Control, nor when one is back from full screen. Only a look at every frame shows it.
+  var needsEveryFrame: Bool { isHere || !isSettled || CACurrentMediaTime() - goneAt < Self.away }
   func look() { if !isAsking { follow(.frame) } }
 
   /// Follows the window. It asks away from the main thread: while macOS takes a window to full screen an answer can take half
@@ -208,6 +210,7 @@ final class Session {
     isSettled = alpha == rest
     isShown = false
     guard panels.contains(where: \.isVisible) else { return }
+    goneAt = CACurrentMediaTime()
     WindowServer.takeOut(panels)
     for panel in panels {
       panel.alphaValue = 0

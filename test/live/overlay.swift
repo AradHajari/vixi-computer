@@ -25,7 +25,8 @@ private let most = 0.034
 private var longest = 0.0
 
 /// Watches while something is done to the window, and for a while after. `speed` is the window's own, in points a second.
-/// `late` is how long the border may be missing on the window or not in its place: macOS is busy when it has brought one back.
+/// `late` is how long the border may be missing on the window or not in its place: macOS is busy when it has brought one back,
+/// and the most when that was in full screen.
 private func scene(_ name: String, speed: Double = 0, late: Double = 0.1, after seconds: Double = 0.6, _ act: () -> Void) {
   let film = run { [window, overlay] in
     try await Film(of: [getpid(), window.pid, overlay.pid], reach: 5 + Int(speed * most))
@@ -259,7 +260,7 @@ private func checkFullScreen() {
   ui { [ground] in ground.orderFrontRegardless() }
   window.does("front")
   pause(0.3)
-  scene("full screen", after: 1) {
+  scene("full screen", late: 0.5, after: 1) {
     window.does("full")
     wait { Desk.here != home }
   }
@@ -287,7 +288,7 @@ private func checkFullScreen() {
   } else {
     skip("in full screen, the user elsewhere: macOS did not go back")
   }
-  scene("out of full screen", after: 1) {
+  scene("out of full screen", late: 0.5, after: 1) {
     window.does("full")
     wait { Desk.here == home }
   }
