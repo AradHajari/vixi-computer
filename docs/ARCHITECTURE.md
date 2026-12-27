@@ -176,16 +176,18 @@ keyboard focus alone. Minimized windows, fully covered windows and windows on ot
 skip the wait unless someone watches [live](#9-live-preview). Work continues after an overlay crash or
 1.5 seconds without a reply.
 
-No panel is seen without its window. On macOS the
-[window server](../native/overlay/WindowServer.swift) tells the overlay when a window moves, is raised,
-hides or closes, and when it comes to a Space or leaves one. It does not tell when a window fades out or
-begins to minimize, or when Mission Control takes it from its place, so there is a small look at every
-frame while the user could see the window, and one at everything four times a second in case an event is
-missing. A look is one question about the window and the border together, and does not keep the overlay
-from hearing the next event: a busy window server answers late. A panel is transparent until it is above
-its window and on the same Spaces, and the window still in its place. All leave the screen with one
-message that needs no answer. This uses private functions of macOS: without them the looks have to do,
-and the overlay follows only on the user's Space.
+No panel is seen without its window. On macOS the [window server](../native/overlay/WindowServer.swift)
+tells the overlay when a window moves, is raised, hides or closes, and when it comes to a Space or
+leaves one. It does not tell when a window fades out or begins to minimize, or when Mission Control
+takes it from its place, so there is a small look at every frame while the user could see the window,
+and one at everything four times a second in case an event is missing. A look begins with one question
+about the window and the border together, and does not keep the overlay from hearing the next event: a
+busy window server answers late, and an answer from before the window left its Space no longer counts.
+The order of the windows is asked for in the same way, but not while the window moves: that can hold the
+border back for half a second. A panel is transparent until it is above its window and on the same
+Spaces, and the window still in its place. All leave the screen with one message that needs no answer.
+This uses private functions of macOS: without them the looks have to do, and the overlay follows only on
+the user's Space.
 
 ## 7. Drawing, keys and empty-tree apps
 
@@ -244,7 +246,7 @@ Run `npm run test:overlay` to check the overlay with real windows. On Windows th
 is hidden, cloaked, minimized and restored. It also tests a second virtual desktop if one is available.
 On a Mac the [live check](../test/live/overlay.swift) films its own windows while one of them is moved,
 minimized, hidden, closed, taken to another Space or to full screen, or its app killed. It fails when a
-border is on the screen without its window for more than 34 ms.
+border is on the screen without its window for more than 34 ms, or 60 ms as Mission Control opens.
 
 A separate [stream](../src/stream.ts) lets a viewer follow one window over the daemon socket.
 [Stream rules](PROTOCOL.md#streams) cover pacing, acknowledgements and resubscribing.

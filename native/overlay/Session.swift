@@ -28,7 +28,9 @@ final class Session {
   var onFollowed: () -> Void = {}
   /// How opaque the window is when it rests, and how opaque it was last, and since when.
   private var (rest, alpha, alphaSince) = (Float(0), Float(0), 0.0)
-  private var (appearedAt, goneAt) = (0.0, 0.0)
+  private var (appearedAt, goneAt, movedAt) = (0.0, 0.0, 0.0)
+  /// One that has not moved for this long is not being dragged.
+  private static let still = 0.3
   /// macOS takes a window to full screen or out of it in less time than this.
   private static let away = 2.0
   /// macOS and apps fade a window out in less time than this.
@@ -116,44 +118,48 @@ final class Session {
     // The border is still on the Space that the window has left, and goes without a question.
     if change == .left { hide() }
     guard !isAsking else {
-      if waiting != .order { waiting = change }
+      if waiting != .left, change == .left || waiting != .order { waiting = change }
       return
     }
     isAsking = true
-    WindowServer.glances(windows) { [self] now in
+    let isResting = CACurrentMediaTime() - movedAt > Self.still
+    let ours = panels.map { UInt32($0.windowNumber) }
+    WindowServer.look(at: id, ours, withOrder: change != .frame && isResting) { [self] now in
       isAsking = false
       guard !isClosed else { return }
-      if change != .frame || !isSettled || now[id] != last { follow(change, now) }
-      if let next = waiting {
-        waiting = nil
-        follow(next)
-      }
+      let next = waiting
+      waiting = nil
+      // An answer from before the window left its Space would bring the border back to where it is no longer.
+      if next != .left, change != .frame || !isSettled || now.glances[id] != last { follow(change, now) }
+      if let next { follow(next) }
       onFollowed()
     }
   }
 
   /// At once: the first cursor comes right after.
-  func open() { follow(.surroundings, WindowServer.glances(windows)) }
+  func open() {
+    follow(.surroundings, WindowServer.look(at: id, panels.map { UInt32($0.windowNumber) }, withOrder: true))
+  }
 
-  /// The window and the border, of which the same moment counts.
-  private var windows: [UInt32] { [id, UInt32(glass.windowNumber)] }
-
-  private func follow(_ change: WindowServer.Change, _ glances: [UInt32: Glance]) {
-    last = glances[id]
-    // One question after the other: when the border is to go, it has to go now.
-    guard let now = last, isWhole(now, glances[UInt32(glass.windowNumber)]),
-      case let spaces = WindowServer.spaces(of: id), !spaces.isEmpty || !WindowServer.isKnown
+  private func follow(_ change: WindowServer.Change, _ look: Look) {
+    last = look.glances[id]
+    guard let now = last, isWhole(now, look.glances[UInt32(glass.windowNumber)]),
+      case let spaces = look.spaces[id] ?? [], !spaces.isEmpty || !WindowServer.isKnown
     else {
       hide()
       isHere = last?.isIn == true
       return
     }
-    isHere = WindowServer.isHere(id, on: spaces)
-    if now.frame != frame { fit(now.frame) }
+    isHere = look.isHere
+    if now.frame != frame {
+      movedAt = CACurrentMediaTime()
+      fit(now.frame)
+    }
     cursor.scale = glass.backingScaleFactor
-    let areThere = panels.allSatisfy { isThere($0, on: spaces) }
-    // Reading the order of the windows costs more than reading one frame: not while the window is being dragged.
-    if change != .frame || !areThere { stack(on: spaces, isRaised: change == .order) }
+    let areThere = panels.allSatisfy { isThere($0, look) }
+    // The order of the windows comes with the answer. Asked for here, it could keep the overlay from hearing that macOS takes
+    // the window to full screen: only when it is needed now, and otherwise not while the window is being dragged.
+    if change == .order || !areThere || look.order != nil { stack(look, isRaised: change == .order) }
     // Now, not at the end of this turn: the window is where it is now, and what comes next asks the window server.
     CATransaction.flush()
     if !areThere {
@@ -169,8 +175,10 @@ final class Session {
     isSettled = panels.allSatisfy { $0.alphaValue == 1 }
   }
 
-  private func isThere(_ panel: NSPanel, on spaces: Set<UInt64>) -> Bool {
-    panel.alphaValue == 1 && WindowServer.holds(panel, on: spaces)
+  private func isThere(_ panel: NSPanel, _ look: Look) -> Bool {
+    let number = UInt32(panel.windowNumber)
+    guard panel.alphaValue == 1, panel.isVisible else { return false }
+    return !WindowServer.isKnown || look.glances[number]?.isIn == true && look.spaces[number] == look.spaces[id]
   }
 
   /// There, in its place and as opaque as ever. The border goes as soon as macOS or the app begins to put the window away.
@@ -230,27 +238,24 @@ final class Session {
 
   /// Puts the panels right above the window, or above the app's own sheets and popovers inside it. One that is not there
   /// yet is not to be seen.
-  private func stack(on spaces: Set<UInt64>, isRaised: Bool) {
-    let info = WindowInfo(id)
-    let ours = panels.map(\.windowNumber)
-    // There is a list from the front to the back only of the Space that the user is in.
-    let raw = isHere ? CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], id) as? [[String: Any]] ?? [] : []
-    let above = raw.reversed().compactMap(WindowInfo.init)
-    let sheets = above.filter { !ours.contains(Int($0.id)) }
+  private func stack(_ look: Look, isRaised: Bool) {
+    let (order, ours) = (look.order ?? WindowServer.order(of: id, isHere: isHere), panels.map(\.windowNumber))
+    let sheets = order.above.filter { !ours.contains(Int($0.id)) }
       .prefix {
-        $0.pid == info?.pid && $0.layer == info?.layer && frame.insetBy(dx: -8, dy: -8).contains($0.frame)
+        $0.pid == order.window?.pid && $0.layer == order.window?.layer
+          && frame.insetBy(dx: -8, dy: -8).contains($0.frame)
       }
-    let order = sheets.map { Int($0.id) } + ours
-    let isInOrder = isHere ? above.prefix(order.count).map { Int($0.id) } == order : !isRaised
+    let wanted = sheets.map { Int($0.id) } + ours
+    let isInOrder = isHere ? order.above.prefix(wanted.count).map { Int($0.id) } == wanted : !isRaised
     var below = sheets.last.map { Int($0.id) } ?? Int(id)
     for panel in panels {
-      let isThere = isThere(panel, on: spaces)
+      let isThere = isThere(panel, look)
       if !isThere {
         panel.alphaValue = 0
-        panel.collectionBehavior = Self.behavior(on: spaces)
+        panel.collectionBehavior = Self.behavior(on: look.spaces[id] ?? [])
       }
       if !isThere || !isInOrder {
-        panel.level = NSWindow.Level(info?.layer ?? 0)
+        panel.level = NSWindow.Level(order.window?.layer ?? 0)
         panel.order(.above, relativeTo: below)
       }
       below = panel.windowNumber

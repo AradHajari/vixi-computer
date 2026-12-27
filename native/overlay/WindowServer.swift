@@ -61,6 +61,27 @@ struct Glance: Equatable {
   }
 }
 
+/// A window's own level and app, and what lies over it, from the back to the front.
+struct Order {
+  struct Window {
+    let id: UInt32
+    let frame: NSRect
+    let layer: Int
+    let pid: Int32
+  }
+  var window: Window?
+  var above: [Window] = []
+}
+
+/// All that says where the panels of a window belong, and whether they are there.
+struct Look {
+  let glances: [UInt32: Glance]
+  /// The rest is missing when the window is not in.
+  var spaces: [UInt32: Set<UInt64>] = [:]
+  var isHere = false
+  var order: Order?
+}
+
 enum WindowServer {
   /// Read something of the window that an answer has got to.
   private typealias ReadNumber = @convention(c) (CFTypeRef) -> UInt64
@@ -112,11 +133,19 @@ enum WindowServer {
   private static let attributes = symbol("SLSWindowIteratorGetAttributes", as: ReadNumber.self)
   private static let tags = symbol("SLSWindowIteratorGetTags", as: ReadNumber.self)
   private static let kindsOfSpaces = symbol("SLSWindowIteratorGetSpaceTypeMask", as: ReadNumber.self)
+  private static let level = symbol("SLSWindowIteratorGetLevel", as: (@convention(c) (CFTypeRef) -> Int32).self)
+  private static let owner = symbol("SLSWindowIteratorGetPID", as: (@convention(c) (CFTypeRef) -> Int32).self)
+  private static let countAll = symbol(
+    "SLSGetOnScreenWindowCount", as: (@convention(c) (Int32, Int32, UnsafeMutablePointer<Int32>) -> Int32).self)
+  private static let listAll = symbol(
+    "SLSGetOnScreenWindowList",
+    as: (@convention(c) (Int32, Int32, Int32, UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<Int32>) -> Int32).self)
 
   /// Whether it can say all that a panel needs to stay with its window wherever that goes.
   static let isKnown =
     query != nil && answer != nil && next != nil && number != nil && bounds != nil && screenRect != nil && alpha != nil
-    && attributes != nil && tags != nil && kindsOfSpaces != nil && spacesOf != nil && move != nil
+    && attributes != nil && tags != nil && kindsOfSpaces != nil && level != nil && owner != nil && countAll != nil
+    && listAll != nil && spacesOf != nil && move != nil
 
   // MARK: Asking
 
@@ -126,13 +155,59 @@ enum WindowServer {
   /// between two answers everything may be different.
   static func glances(_ windows: [UInt32]) -> [UInt32: Glance] { glances(windows, on: connection) }
 
-  /// The main thread does not wait, where macOS allows that, and is told.
-  static func glances(_ windows: [UInt32], _ tell: @escaping ([UInt32: Glance]) -> Void) {
-    guard isKnown, second != connection else { return tell(glances(windows)) }
+  static func look(at window: UInt32, _ panels: [UInt32], withOrder: Bool) -> Look {
+    look(at: window, panels, withOrder: withOrder, on: connection)
+  }
+
+  /// The main thread does not wait, where macOS allows that, and is told. `withOrder` is not for a window that moves: asked
+  /// from another thread, that question has kept AppKit from moving a panel for half a second.
+  static func look(at window: UInt32, _ panels: [UInt32], withOrder: Bool, _ tell: @escaping (Look) -> Void) {
+    guard isKnown, second != connection else { return tell(look(at: window, panels, withOrder: withOrder)) }
     questions.async {
-      let now = glances(windows, on: second)
+      let now = look(at: window, panels, withOrder: withOrder, on: second)
       DispatchQueue.main.async { tell(now) }
     }
+  }
+  private static func look(at window: UInt32, _ panels: [UInt32], withOrder: Bool, on connection: Int32) -> Look {
+    var look = Look(glances: glances([window] + panels, on: connection))
+    // Nothing else counts when the border has to go, and it has to go now.
+    guard let now = look.glances[window], now.isIn, !now.isTaken else { return look }
+    for one in [window] + panels { look.spaces[one] = spaces(of: one, on: connection) }
+    look.isHere = isHere(window, on: look.spaces[window]!, connection)
+    if withOrder { look.order = order(of: window, isHere: look.isHere, on: connection) }
+    return look
+  }
+
+  static func order(of window: UInt32, isHere: Bool) -> Order { order(of: window, isHere: isHere, on: connection) }
+
+  /// There is a list only of the Space that the user is in. Read on another thread, the public one keeps AppKit waiting more
+  /// often, and it takes longer.
+  private static func order(of window: UInt32, isHere: Bool, on connection: Int32) -> Order {
+    guard isKnown else {
+      let list = isHere ? CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], window) as? [[String: Any]] ?? [] : []
+      let all = ([WindowInfo(window)] + list.reversed().map(WindowInfo.init)).map { info in
+        info.map { Order.Window(id: $0.id, frame: $0.frame, layer: $0.layer, pid: $0.pid) }
+      }
+      return Order(window: all[0], above: all.dropFirst().compactMap { $0 })
+    }
+    var above: [UInt32] = []
+    if isHere {
+      var count: Int32 = 0
+      _ = countAll!(connection, 0, &count)
+      // Another one may open between the two questions.
+      var all = [UInt32](repeating: 0, count: Int(count) + 16)
+      _ = listAll!(connection, 0, Int32(all.count), &all, &count)
+      above = all.prefix(Int(count)).firstIndex(of: window).map { Array(all[..<$0]) } ?? []
+    }
+    var found: [UInt32: Order.Window] = [:]
+    each(of: [window] + above, on: connection) {
+      let id = number!($0)
+      found[id] = Order.Window(
+        id: id, frame: WindowInfo.flip(bounds!($0)), layer: Int(level!($0)), pid: owner!($0))
+    }
+    // Some of the system's are only a point high or wide.
+    let seen = above.reversed().compactMap { found[$0] }.filter { $0.frame.width > 1 && $0.frame.height > 1 }
+    return Order(window: found[window], above: seen)
   }
   private static let questions = DispatchQueue(label: "questions", qos: .userInteractive, attributes: .concurrent)
 
@@ -144,17 +219,22 @@ enum WindowServer {
       }
       return all
     }
-    guard let result = query!(connection, windows as CFArray, Int32(windows.count))?.takeRetainedValue(),
-      let window = answer!(result)?.takeRetainedValue()
-    else { return all }
-    while next!(window) {
-      let kinds = kindsOfSpaces!(window)
-      all[number!(window)] = Glance(
-        frame: WindowInfo.flip(bounds!(window)), drawn: WindowInfo.flip(screenRect!(window)), alpha: alpha!(window),
-        isIn: attributes!(window) & 2 != 0, isTaken: kinds == 0 || kinds & 1 << 3 != 0,
-        isMinimized: tags!(window) & 1 << 60 != 0)
+    each(of: windows, on: connection) {
+      let kinds = kindsOfSpaces!($0)
+      all[number!($0)] = Glance(
+        frame: WindowInfo.flip(bounds!($0)), drawn: WindowInfo.flip(screenRect!($0)), alpha: alpha!($0),
+        isIn: attributes!($0) & 2 != 0, isTaken: kinds == 0 || kinds & 1 << 3 != 0,
+        isMinimized: tags!($0) & 1 << 60 != 0)
     }
     return all
+  }
+
+  /// All in the same moment.
+  private static func each(of windows: [UInt32], on connection: Int32, _ read: (CFTypeRef) -> Void) {
+    guard let result = query!(connection, windows as CFArray, Int32(windows.count))?.takeRetainedValue(),
+      let window = answer!(result)?.takeRetainedValue()
+    else { return }
+    while next!(window) { read(window) }
   }
 
   /// Not just out of sight: its app may be hidden, or the window minimized, and the agent goes on working in it.
@@ -167,14 +247,15 @@ enum WindowServer {
   }
 
   /// None while macOS takes the window somewhere. This knows it some milliseconds before a glance does.
-  static func spaces(of window: UInt32) -> Set<UInt64> {
+  static func spaces(of window: UInt32) -> Set<UInt64> { spaces(of: window, on: connection) }
+  private static func spaces(of window: UInt32, on connection: Int32) -> Set<UInt64> {
     let all = Int32(0xff)
     let spaces = spacesOf?(connection, all, [window] as CFArray)?.takeRetainedValue() as? [UInt64] ?? []
     return spaces.contains { kind?(connection, $0) == 3 } ? [] : Set(spaces)
   }
 
   /// Whether the user is on the Space of a window that is on these.
-  static func isHere(_ window: UInt32, on spaces: Set<UInt64>) -> Bool {
+  private static func isHere(_ window: UInt32, on spaces: Set<UInt64>, _ connection: Int32) -> Bool {
     guard let displayOf, let current, let display = displayOf(connection, window)?.takeRetainedValue() else { return true }
     return spaces.contains(current(connection, display))
   }
