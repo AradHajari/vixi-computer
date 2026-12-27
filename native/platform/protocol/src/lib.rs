@@ -236,6 +236,10 @@ pub struct OverlayStrings {
     pub resume: String,
     #[serde(default = "default_dismiss")]
     pub dismiss: String,
+    #[serde(default = "default_show")]
+    pub show: String,
+    #[serde(default = "default_float_off")]
+    pub float_off: String,
     #[serde(default = "default_working")]
     pub working: String,
     #[serde(default = "default_still_working")]
@@ -254,6 +258,8 @@ fn default_handback() -> String { "Hand back to Vixi".into() }
 fn default_stopped() -> String { "Vixi stopped".into() }
 fn default_resume() -> String { "Let Vixi continue".into() }
 fn default_dismiss() -> String { "Dismiss".into() }
+fn default_show() -> String { "Show it".into() }
+fn default_float_off() -> String { "Turn off floating previews".into() }
 fn default_working() -> String { "Working…".into() }
 fn default_still_working() -> String { "Still working…".into() }
 fn default_continue() -> String { "Continue".into() }
@@ -269,6 +275,8 @@ impl Default for OverlayStrings {
             stopped: default_stopped(),
             resume: default_resume(),
             dismiss: default_dismiss(),
+            show: default_show(),
+            float_off: default_float_off(),
             working: default_working(),
             still_working: default_still_working(),
             cont: default_continue(),
@@ -301,6 +309,41 @@ pub struct CursorMessage {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FloatMessage {
+    pub from: u32,
+    pub is_watched: bool,
+    pub view: String,
+    pub kind: String,
+    pub title: String,
+    pub at: f64,
+    pub place: u32,
+    pub count: u32,
+    pub is_in_front: Option<bool>,
+    pub pid: Option<u32>,
+    pub window_id: Option<u64>,
+    pub picture: Option<FloatPicture>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FloatPicture {
+    pub data: String,
+    pub corner: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum OverlayCommand {
+    Float {
+        chat: String,
+        id: Option<u64>,
+        #[serde(flatten)]
+        message: Option<FloatMessage>,
+    },
+    Window(RawOverlayCommand),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RawOverlayCommand {
     pub op: String,
     pub window_id: Option<u64>,
@@ -317,6 +360,8 @@ pub struct RawOverlayCommand {
 #[derive(Debug, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum OverlayEvent {
+    Float { id: u64, wants: bool },
+    FloatButton { chat: String, action: &'static str },
     Cursor {
         id: u64,
         ms: u32,
@@ -336,6 +381,24 @@ pub enum OverlayEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_can_offer_a_picture_or_withdraw_a_chat() {
+        let offer: OverlayCommand = serde_json::from_str(r#"{
+            "op":"float","id":1,"chat":"a","from":77,"isWatched":false,
+            "view":"v","kind":"window","title":"Notebook","at":1,"place":1,"count":1,
+            "windowId":42,"picture":{"data":"AA==","corner":0.01}
+        }"#).unwrap();
+        assert!(matches!(offer, OverlayCommand::Float {
+            id: Some(1), message: Some(FloatMessage { window_id: Some(42), picture: Some(_), .. }), ..
+        }));
+        let end: OverlayCommand = serde_json::from_str(r#"{"op":"float","chat":"a"}"#).unwrap();
+        assert!(matches!(end, OverlayCommand::Float { message: None, .. }));
+        let event = OverlayEvent::FloatButton { chat: "a".into(), action: "off" };
+        assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!({
+            "event": "float_button", "chat": "a", "action": "off"
+        }));
+    }
 
     #[test]
     fn deserializes_camel_case_helper_ops() {

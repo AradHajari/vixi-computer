@@ -1,0 +1,644 @@
+//! The non-activating preview card. Layout uses DIPs; window positions use physical pixels.
+use std::mem::size_of;
+use std::time::Instant;
+
+use crate::gfx::{rgba, with_alpha, Gfx};
+use crate::WM_MOUSELEAVE;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use vixi_protocol::{FloatMessage, FloatPicture, OverlayStrings};
+use windows::core::{w, Result, HSTRING, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::{
+    ID2D1Bitmap, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapInterpolationModeFant, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const HEADER: f32 = 36.;
+const PEEK: f32 = 6.;
+const MARGIN: f32 = 20.;
+const RADIUS: f32 = 16.;
+const PREFS: PCWSTR = w!("Software\\Vixi\\Computer");
+const CORNER: PCWSTR = w!("FloatingCorner");
+
+fn setting(key: PCWSTR, name: PCWSTR, default: u32) -> u32 {
+    let mut value = default;
+    unsafe {
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut 4),
+        );
+    }
+    value
+}
+
+fn dark() -> bool {
+    setting(
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+        w!("AppsUseLightTheme"),
+        1,
+    ) == 0
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: x,
+        top: y,
+        right: x + w,
+        bottom: y + h,
+    }
+}
+
+fn rounded(rect: D2D_RECT_F, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
+
+fn fitted(width: u32, height: u32) -> (f32, f32) {
+    let scale = (360. / width as f32).min(300. / height as f32);
+    (
+        (width as f32 * scale).round().max(1.),
+        (height as f32 * scale).round().max(1.),
+    )
+}
+
+struct Card {
+    bitmap: ID2D1Bitmap,
+    width: f32,
+    height: f32,
+    corner: f32,
+    top: f32,
+    title: String,
+    count: String,
+}
+
+impl Card {
+    fn decode(
+        wic: &IWICImagingFactory,
+        gfx: &Gfx,
+        picture: FloatPicture,
+        message: &FloatMessage,
+    ) -> Option<Self> {
+        let data = STANDARD.decode(picture.data).ok()?;
+        let (mut w, mut h) = (0, 0);
+        unsafe {
+            let stream = wic.CreateStream().ok()?;
+            stream.InitializeFromMemory(&data).ok()?;
+            let decoder = wic
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            frame.GetSize(&mut w, &mut h).ok()?;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let (width, height) = fitted(w, h);
+            // Decode at up to two pixels per point, independent of the real window's scale.
+            let scale = (width * 2. / w as f32).min(1.);
+            let scaler = wic.CreateBitmapScaler().ok()?;
+            scaler
+                .Initialize(
+                    &frame,
+                    (w as f32 * scale).round().max(1.) as u32,
+                    (h as f32 * scale).round().max(1.) as u32,
+                    WICBitmapInterpolationModeFant,
+                )
+                .ok()?;
+            let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &scaler).ok()?;
+            let bitmap = gfx.rt.CreateBitmapFromWicBitmap(&source, None).ok()?;
+            Some(Self {
+                bitmap,
+                width,
+                height,
+                corner: picture.corner.unwrap_or_default() * width,
+                top: message.count.saturating_sub(1).min(2) as f32 * PEEK,
+                title: message.title.clone(),
+                count: if message.count > 1 {
+                    format!("{}/{}", message.place, message.count)
+                } else {
+                    String::new()
+                },
+            })
+        }
+    }
+    fn size(&self) -> (f32, f32) {
+        (self.width.max(220.), self.height + HEADER + self.top)
+    }
+
+    fn draw(
+        &self,
+        g: &Gfx,
+        icon: Option<&ID2D1Bitmap>,
+        dark: bool,
+        hover: bool,
+        rtl: bool,
+    ) -> Result<()> {
+        let (w, h) = self.size();
+        let bg = if dark {
+            rgba(28, 28, 30, 1.)
+        } else {
+            rgba(255, 255, 255, 1.)
+        };
+        let fg = if dark {
+            rgba(247, 247, 249, 1.)
+        } else {
+            rgba(24, 24, 27, 1.)
+        };
+        let muted = with_alpha(fg, 0.65);
+        let bar = self.top;
+        let x = |left: f32, width: f32| if rtl { w - left - width } else { left };
+        let border = g.brush(with_alpha(fg, 0.12))?;
+        unsafe {
+            for i in (1..=2).rev() {
+                let n = i as f32;
+                if bar < n * PEEK {
+                    continue;
+                }
+                let r = rounded(
+                    rect(n * 14. + 0.5, bar - n * PEEK + 0.5, w - n * 28. - 1., 59.),
+                    RADIUS,
+                );
+                g.rt.FillRoundedRectangle(
+                    &r,
+                    &g.brush(with_alpha(bg, if i == 1 { 0.9 } else { 0.7 }))?,
+                );
+                g.rt.DrawRoundedRectangle(&r, &border, 1., None);
+            }
+            let card = rounded(rect(0.5, bar + 0.5, w - 1., h - bar - 1.), RADIUS);
+            g.rt.FillRoundedRectangle(&card, &g.brush(bg)?);
+            let left = (w - self.width) * 0.5;
+            let top = bar + HEADER;
+            let size = self.bitmap.GetSize();
+            let properties = D2D1_BRUSH_PROPERTIES {
+                opacity: 1.,
+                transform: Matrix3x2 {
+                    M11: self.width / size.width,
+                    M22: self.height / size.height,
+                    M31: left,
+                    M32: top,
+                    ..Default::default()
+                },
+            };
+            let photo =
+                g.rt.CreateBitmapBrush(&self.bitmap, None, Some(&properties))?;
+            // The image's own corners at the top, the card's corners at the bottom.
+            let bottom = (RADIUS - left).max(self.corner);
+            let split = (top + self.height * 0.5).floor();
+            for (y, end, radius) in [(top, split, self.corner), (split, h, bottom)] {
+                g.rt.PushAxisAlignedClip(
+                    &rect(0., y, w, end - y),
+                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
+                );
+                g.rt.FillRoundedRectangle(
+                    &rounded(rect(left, top, self.width, self.height), radius),
+                    &photo,
+                );
+                g.rt.PopAxisAlignedClip();
+            }
+            g.rt.DrawRoundedRectangle(&card, &border, 1., None);
+            let cx = x(11., 16.);
+            if let Some(icon) = icon {
+                g.rt.DrawBitmap(
+                    icon,
+                    Some(&rect(cx, bar + 10., 16., 16.)),
+                    1.,
+                    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                    None,
+                );
+            } else {
+                globe(g, cx + 8., bar + 18., muted)?;
+            }
+            let mut end = w - 30.;
+            let close = x(end, 24.);
+            if hover {
+                g.rt.FillRoundedRectangle(
+                    &rounded(rect(close, bar + 6., 24., 24.), 7.),
+                    &g.brush(with_alpha(fg, 0.08))?,
+                );
+            }
+            let pen = g.brush(muted)?;
+            for dy in [-4., 4.] {
+                g.rt.DrawLine(
+                    D2D_POINT_2F {
+                        x: close + 8.,
+                        y: bar + 18. - dy,
+                    },
+                    D2D_POINT_2F {
+                        x: close + 16.,
+                        y: bar + 18. + dy,
+                    },
+                    &pen,
+                    1.4,
+                    &g.stroke_round,
+                );
+            }
+            if !self.count.is_empty() {
+                let width = g.measure_text(&self.count, &g.font_tag, 100., false).0;
+                end -= width + 4.;
+                g.draw_text(
+                    &self.count,
+                    &g.font_tag,
+                    rect(x(end, width), bar, width, HEADER),
+                    muted,
+                    false,
+                    false,
+                );
+            }
+            let width = (end - 42.).max(1.);
+            g.draw_text(
+                &self.title,
+                &g.font_medium,
+                rect(x(34., width), bar, width, HEADER),
+                fg,
+                rtl,
+                false,
+            );
+        }
+        Ok(())
+    }
+}
+
+fn globe(g: &Gfx, x: f32, y: f32, color: D2D1_COLOR_F) -> Result<()> {
+    let brush = g.brush(color)?;
+    unsafe {
+        for radius in [7., 3.] {
+            g.rt.DrawEllipse(
+                &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x, y },
+                    radiusX: radius,
+                    radiusY: 7.,
+                },
+                &brush,
+                1.2,
+                None,
+            );
+        }
+        g.rt.DrawLine(
+            D2D_POINT_2F { x: x - 7., y },
+            D2D_POINT_2F { x: x + 7., y },
+            &brush,
+            1.1,
+            None,
+        );
+    }
+    Ok(())
+}
+
+fn icon(wic: &IWICImagingFactory, gfx: &Gfx, hwnd: HWND) -> Option<ID2D1Bitmap> {
+    unsafe {
+        let mut raw = GetClassLongPtrW(hwnd, GCLP_HICONSM);
+        if raw == 0 {
+            let _ = SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                WPARAM(ICON_SMALL2 as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                30,
+                Some(&mut raw),
+            );
+        }
+        if raw == 0 {
+            return None;
+        }
+        let source = wic.CreateBitmapFromHICON(HICON(raw as *mut _)).ok()?;
+        gfx.rt.CreateBitmapFromWicBitmap(&source, None).ok()
+    }
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pub hwnd: HWND,
+    wic: Option<IWICImagingFactory>,
+    card: Option<Card>,
+    icon: Option<ID2D1Bitmap>,
+    source: Option<u64>,
+    dark: bool,
+    hover: bool,
+    dirty: bool,
+    work: RECT,
+    scale: f32,
+    pos: POINT,
+    corner: u32,
+    dragging: Option<POINT>,
+    fade: Option<Instant>,
+    glide: Option<(Instant, POINT)>,
+}
+
+impl Panel {
+    fn create(&mut self) -> Result<()> {
+        if self.hwnd.0.is_null() {
+            unsafe {
+                self.wic = Some(CoCreateInstance(
+                    &CLSID_WICImagingFactory,
+                    None,
+                    CLSCTX_INPROC_SERVER,
+                )?);
+                self.hwnd = CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+                    w!("VixiPreview"),
+                    w!("Vixi Preview"),
+                    WS_POPUP,
+                    0,
+                    0,
+                    1,
+                    1,
+                    None,
+                    None,
+                    GetModuleHandleW(None)?,
+                    None,
+                )?;
+            }
+            self.corner = setting(PREFS, CORNER, 1);
+        }
+        Ok(())
+    }
+
+    fn screen(&mut self, monitor: HMONITOR) {
+        unsafe {
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                self.work = info.rcWork;
+            }
+            let (mut x, mut y) = (96, 96);
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            self.scale = x as f32 / 96.;
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        picture: FloatPicture,
+        message: &FloatMessage,
+        gfx: &Gfx,
+        strings: &OverlayStrings,
+        reduced: bool,
+    ) {
+        if self.create().is_err() {
+            return;
+        }
+        let Some(card) = Card::decode(self.wic.as_ref().unwrap(), gfx, picture, message) else {
+            return;
+        };
+        let first = self.card.is_none();
+        let target = message.window_id.map(|id| HWND(id as *mut _));
+        if first {
+            self.dark = dark();
+            let near = target.unwrap_or_else(|| unsafe { GetForegroundWindow() });
+            self.screen(unsafe { MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST) });
+            self.fade = (!reduced).then(Instant::now);
+        }
+        if message.window_id != self.source {
+            self.source = message.window_id;
+            self.icon = target.and_then(|h| icon(self.wic.as_ref()?, gfx, h));
+        }
+        self.card = Some(card);
+        self.dirty = true;
+        self.tick(gfx, strings);
+        if first {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if self.card.take().is_some() {
+            unsafe {
+                if GetCapture() == self.hwnd {
+                    let _ = ReleaseCapture();
+                }
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.dragging = None;
+            self.glide = None;
+            self.fade = None;
+            self.hover = false;
+        }
+    }
+
+    fn anchor(&self, w: i32, h: i32) -> POINT {
+        let margin = (MARGIN * self.scale).round() as i32;
+        POINT {
+            x: if self.corner & 1 != 0 {
+                self.work.right - w - margin
+            } else {
+                self.work.left + margin
+            },
+            y: if self.corner & 2 != 0 {
+                self.work.top + margin
+            } else {
+                self.work.bottom - h - margin
+            },
+        }
+    }
+
+    pub fn tick(&mut self, gfx: &Gfx, strings: &OverlayStrings) {
+        let Some(card) = &self.card else { return };
+        if self.dragging.is_some() && unsafe { GetCapture() } != self.hwnd {
+            self.dragging = None;
+            self.dirty = true;
+        }
+        if !self.dirty && self.fade.is_none() && self.glide.is_none() {
+            return;
+        }
+        self.dirty = false;
+        let (w, h) = card.size();
+        let (width, height) = (
+            (w * self.scale).round() as i32,
+            (h * self.scale).round() as i32,
+        );
+        if self.dragging.is_none() {
+            self.pos = self.anchor(width, height);
+            if let Some((start, from)) = self.glide {
+                let t = (start.elapsed().as_secs_f32() / 0.22).min(1.);
+                let ease = (1. - t).powi(3);
+                self.pos.x += ((from.x - self.pos.x) as f32 * ease).round() as i32;
+                self.pos.y += ((from.y - self.pos.y) as f32 * ease).round() as i32;
+                if t >= 1. {
+                    self.glide = None;
+                }
+            }
+        }
+        let opacity = self
+            .fade
+            .map_or(1., |start| (start.elapsed().as_secs_f32() / 0.16).min(1.));
+        if opacity >= 1. {
+            self.fade = None;
+        }
+        gfx.render_with_alpha(
+            self.hwnd,
+            self.pos.x,
+            self.pos.y,
+            width,
+            height,
+            (255. * opacity) as u8,
+            |g| unsafe {
+                g.rt.SetDpi(self.scale * 96., self.scale * 96.);
+                let _ = card.draw(g, self.icon.as_ref(), self.dark, self.hover, strings.rtl);
+                g.rt.SetDpi(96., 96.);
+            },
+        );
+    }
+
+    pub fn input(
+        &mut self,
+        msg: u32,
+        param: LPARAM,
+        strings: &OverlayStrings,
+        reduced: bool,
+    ) -> Option<&'static str> {
+        let card = self.card.as_ref()?;
+        let x = (param.0 as i16) as f32 / self.scale;
+        let y = ((param.0 >> 16) as i16) as f32 / self.scale - card.top;
+        let edge = if strings.rtl { x } else { card.size().0 - x };
+        let close = (6. ..30.).contains(&edge) && (6. ..30.).contains(&y);
+        unsafe {
+            match msg {
+                WM_SETTINGCHANGE => {
+                    self.dark = dark();
+                    self.dirty = true;
+                }
+                WM_DPICHANGED | WM_DISPLAYCHANGE => {
+                    self.screen(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST));
+                    self.dirty = true;
+                }
+                WM_LBUTTONDOWN if !close && (0. ..HEADER).contains(&y) => {
+                    self.dragging = Some(POINT {
+                        x: (x * self.scale) as i32,
+                        y: ((y + card.top) * self.scale) as i32,
+                    });
+                    self.glide = None;
+                    SetCapture(self.hwnd);
+                }
+                WM_MOUSEMOVE => {
+                    if let Some(offset) = self.dragging {
+                        let mut pt = POINT::default();
+                        if GetCursorPos(&mut pt).is_ok() {
+                            self.pos = POINT {
+                                x: pt.x - offset.x,
+                                y: pt.y - offset.y,
+                            };
+                            self.dirty = true;
+                        }
+                    }
+                    if self.hover != close {
+                        self.hover = close;
+                        self.dirty = true;
+                        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: self.hwnd,
+                            dwHoverTime: 0,
+                        });
+                    }
+                }
+                WM_MOUSELEAVE => {
+                    self.hover = false;
+                    self.dirty = true;
+                }
+                WM_LBUTTONUP if self.dragging.take().is_some() => {
+                    let _ = ReleaseCapture();
+                    let mut r = RECT::default();
+                    GetWindowRect(self.hwnd, &mut r).ok()?;
+                    self.screen(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST));
+                    self.corner = u32::from(r.left + r.right > self.work.left + self.work.right)
+                        | (u32::from(r.top + r.bottom < self.work.top + self.work.bottom) << 1);
+                    let _ = RegSetKeyValueW(
+                        HKEY_CURRENT_USER,
+                        PREFS,
+                        CORNER,
+                        REG_DWORD.0,
+                        Some((&self.corner as *const u32).cast()),
+                        4,
+                    );
+                    self.glide = (!reduced).then(|| (Instant::now(), self.pos));
+                    self.dirty = true;
+                }
+                WM_LBUTTONUP if close => return Some("close"),
+                WM_LBUTTONUP if y >= HEADER => return Some("open"),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if !self.hwnd.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+pub fn menu(hwnd: HWND, strings: &OverlayStrings) -> Option<&'static str> {
+    unsafe {
+        let mut pt = POINT::default();
+        GetCursorPos(&mut pt).ok()?;
+        let menu = CreatePopupMenu().ok()?;
+        for (i, label) in [&strings.show, &strings.dismiss, &strings.float_off]
+            .iter()
+            .enumerate()
+        {
+            let _ = AppendMenuW(menu, MF_STRING, i + 1, &HSTRING::from(label.as_str()));
+        }
+        let item = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        )
+        .0;
+        let _ = DestroyMenu(menu);
+        match item {
+            1 => Some("open"),
+            2 => Some("close"),
+            3 => Some("off"),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fits_wide_and_tall_pictures_without_stretching() {
+        assert_eq!(fitted(1600, 900), (360., 203.));
+        assert_eq!(fitted(600, 1200), (150., 300.));
+    }
+}

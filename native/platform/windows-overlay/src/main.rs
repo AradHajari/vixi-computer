@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod gfx;
+mod floating;
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -9,7 +10,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use vixi_protocol::{CursorAction, CursorMessage, OverlayEvent, OverlayState, OverlayStrings, RawOverlayCommand};
+use vixi_protocol::{CursorAction, CursorMessage, OverlayCommand, OverlayEvent, OverlayState, OverlayStrings, RawOverlayCommand};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F};
@@ -19,7 +20,6 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, 
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -31,7 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
     GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_RBUTTONUP, WM_DPICHANGED, WM_DISPLAYCHANGE, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP, GW_OWNER, EVENT_OBJECT_HIDE, EVENT_OBJECT_CLOAKED,
     EVENT_SYSTEM_MINIMIZESTART, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
@@ -374,7 +375,8 @@ struct AppState {
     sessions: HashMap<u64, SessionOverlay>,
     hwnd_to_window: HashMap<usize, (u64, SurfaceKind)>,
     stdout: Arc<Mutex<io::Stdout>>,
-    cmd_rx: mpsc::Receiver<RawOverlayCommand>,
+    cmd_rx: mpsc::Receiver<OverlayCommand>,
+    floating: floating::Floating,
     reduced_motion: bool,
     last_reconcile: Instant,
 }
@@ -493,7 +495,7 @@ fn place_above_target(target: HWND, surfaces: &[HWND]) {
     unsafe {
         // Walk upward (GW_HWNDPREV) from `target`, skipping our own overlay HWNDs so we anchor
         // directly below the first external window above `target` (never against our own glass/bar).
-        let self_pid = GetCurrentProcessId();
+        let self_pid = std::process::id();
         let mut cur = target;
         let mut anchor = HWND_TOP;
         for _ in 0..64 {
@@ -683,6 +685,7 @@ impl AppState {
     }
 
     fn tick(&mut self) {
+        self.floating.tick(&self.gfx, &self.strings);
         let now = Instant::now();
         let reconcile = now.duration_since(self.last_reconcile) >= Duration::from_millis(80);
         if reconcile {
@@ -1140,11 +1143,42 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     if APP_PTR.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
+    if !matches!(msg, WM_VIXI_CMD | WM_VIXI_EOF | WM_TIMER | WM_MOUSEMOVE | WM_MOUSELEAVE |
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_SETTINGCHANGE | WM_DPICHANGED | WM_DISPLAYCHANGE) {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    if msg == WM_RBUTTONUP && (*APP_PTR).floating.owns(hwnd) {
+        // TrackPopupMenu runs a nested message loop. Do not borrow AppState across it.
+        let strings = (*APP_PTR).strings.clone();
+        let chat = (*APP_PTR).floating.current.clone();
+        if let Some(action) = floating::menu(hwnd, &strings) {
+            let app = &mut *APP_PTR;
+            if app.floating.current == chat {
+                if let Some(event) = app.floating.action(action) { emit_event(&app.stdout, &event); }
+            }
+        }
+        return LRESULT(0);
+    }
     let app = &mut *APP_PTR;
+    if msg == WM_SETTINGCHANGE {
+        app.reduced_motion = is_reduced_motion();
+    }
+    if app.floating.owns(hwnd) && msg != WM_TIMER {
+        if let Some(event) = app.floating.input(msg, lparam, &app.strings, app.reduced_motion) {
+            emit_event(&app.stdout, &event);
+        }
+        return LRESULT(0);
+    }
     match msg {
         WM_VIXI_CMD => {
             while let Ok(cmd) = app.cmd_rx.try_recv() {
-                app.handle_cmd(cmd);
+                match cmd {
+                    OverlayCommand::Window(cmd) => app.handle_cmd(cmd),
+                    OverlayCommand::Float { chat, id, message } => {
+                        let wants = app.floating.hear(chat, message, &app.gfx, &app.strings, app.reduced_motion);
+                        if let Some(id) = id { emit_event(&app.stdout, &OverlayEvent::Float { id, wants }); }
+                    }
+                }
             }
             app.tick();
             return LRESULT(0);
@@ -1258,7 +1292,7 @@ fn main() {
     }
 
     let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
-    for class_name in [w!("VixiOverlayGlass"), w!("VixiOverlayBar"), w!("VixiOverlayHost")] {
+    for class_name in [w!("VixiOverlayGlass"), w!("VixiOverlayBar"), w!("VixiOverlayHost"), w!("VixiPreview")] {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: hinst.into(),
@@ -1274,7 +1308,7 @@ fn main() {
         Err(_) => return,
     };
 
-    let (cmd_tx, cmd_rx) = mpsc::channel::<RawOverlayCommand>();
+    let (cmd_tx, cmd_rx) = mpsc::channel::<OverlayCommand>();
     let host_raw = host.0 as usize;
     thread::Builder::new()
         .name("vixi-overlay-stdin".into())
@@ -1285,7 +1319,7 @@ fn main() {
                 if line.trim().is_empty() {
                     continue;
                 }
-                if let Ok(cmd) = serde_json::from_str::<RawOverlayCommand>(&line) {
+                if let Ok(cmd) = serde_json::from_str::<OverlayCommand>(&line) {
                     if cmd_tx.send(cmd).is_ok() {
                         unsafe {
                             let _ = PostMessageW(
@@ -1305,6 +1339,7 @@ fn main() {
         .expect("spawn stdin reader");
 
     let mut state = Box::new(AppState {
+        floating: floating::Floating::default(),
         desktops: unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok(),
         gfx,
         strings: OverlayStrings::default(),

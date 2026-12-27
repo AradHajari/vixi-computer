@@ -230,6 +230,13 @@ impl Gfx {
     where
         F: FnOnce(&Gfx),
     {
+        self.render_with_alpha(hwnd, x, y, width, height, 255, draw);
+    }
+
+    pub fn render_with_alpha<F>(&self, hwnd: HWND, x: i32, y: i32, width: i32, height: i32, alpha: u8, draw: F)
+    where
+        F: FnOnce(&Gfx),
+    {
         if width <= 0 || height <= 0 {
             return;
         }
@@ -266,7 +273,7 @@ impl Gfx {
                     let blend = BLENDFUNCTION {
                         BlendOp: AC_SRC_OVER as u8,
                         BlendFlags: 0,
-                        SourceConstantAlpha: 255,
+                        SourceConstantAlpha: alpha,
                         AlphaFormat: AC_SRC_ALPHA as u8,
                     };
                     let _ = UpdateLayeredWindow(
