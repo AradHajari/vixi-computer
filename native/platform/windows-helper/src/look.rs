@@ -20,7 +20,7 @@ use windows::Graphics::Imaging::{
     BitmapTypedValue,
 };
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUNDSMALL,
     DWM_WINDOW_CORNER_PREFERENCE,
@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST}
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    EnumThreadWindows, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
     GW_HWNDPREV, GW_OWNER,
 };
 use xxhash_rust::xxh3::xxh3_64_with_seed;
@@ -213,6 +213,35 @@ fn visible(hwnd: HWND) -> bool {
     unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !is_cloaked(hwnd) }
 }
 
+fn menu(class: &str) -> bool {
+    class == "#32768" || class.starts_with("WindowsForms10.Window.20808.")
+}
+
+// A WinForms context menu can have no owner, even though it is open on a
+// background document. Never guess between two documents on the same thread.
+fn unambiguous_menu(hwnd: HWND, target: HWND) -> bool {
+    unsafe extern "system" fn check(other: HWND, arg: LPARAM) -> BOOL {
+        let target = HWND(arg.0 as *mut _);
+        if other == target
+            || !IsWindowVisible(other).as_bool()
+            || GetWindow(other, GW_OWNER).ok() == Some(target)
+        {
+            return BOOL(1);
+        }
+        let class = window_class(other);
+        BOOL::from(menu(&class) || class == "SysShadow")
+    }
+    if !menu(&window_class(hwnd)) {
+        return false;
+    }
+    unsafe {
+        let thread = GetWindowThreadProcessId(hwnd, None);
+        thread != 0
+            && thread == GetWindowThreadProcessId(target, None)
+            && EnumThreadWindows(thread, Some(check), LPARAM(target.0 as isize)).as_bool()
+    }
+}
+
 fn belongs(hwnd: HWND, target: HWND, pid: u32, overlay: Option<u32>) -> bool {
     let Some(owner) = window_pid(hwnd) else {
         return false;
@@ -233,14 +262,7 @@ fn belongs(hwnd: HWND, target: HWND, pid: u32, overlay: Option<u32>) -> bool {
         }
         parent = next;
     }
-    // Only a genuinely ownerless menu can use the active document as a hint.
-    // A menu owned by another document must stay with that document.
-    if parent != hwnd || unsafe { GetForegroundWindow() } != target {
-        return false;
-    }
-    let class = window_class(hwnd);
-    (class == "#32768" || class.starts_with("WindowsForms10.Window.20808."))
-        && unsafe { GetWindowThreadProcessId(hwnd, None) == GetWindowThreadProcessId(target, None) }
+    parent == hwnd && unambiguous_menu(hwnd, target)
 }
 
 fn stack(hwnd: HWND, pid: u32, overlay: Option<u32>) -> Option<Vec<Part>> {

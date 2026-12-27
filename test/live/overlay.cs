@@ -184,6 +184,20 @@ sealed class Check : Form {
         return last;
     }
 
+    static void ContextMenuOf(Check form, Json bare, bool expected) {
+        using (var menu=new ContextMenuStrip { AutoClose=false }) {
+            menu.Items.Add("Window menu");
+            menu.Items.Add("Save a copy");
+            menu.Show(form,new Point(50,75));
+            Wait(300);
+            var frame=Look(Process.GetCurrentProcess().Id,target,expected ? "context.png" : "ambiguous.png",false);
+            Test(expected ? "background context menu is included" : "ambiguous context menu is excluded",
+                menu.Visible && GetForegroundWindow()!=target && frame.ContainsKey("hash") && bare.ContainsKey("hash")
+                && frame["hash"].Equals(bare["hash"])!=expected);
+            menu.Close();
+        }
+    }
+
     static void Use() {
         Say(new { op="set", windowId=target.ToInt64(), state="active", app="Notebook" });
         Say(new { op="cursor", windowId=target.ToInt64(), cursor=new { action="move",
@@ -339,7 +353,9 @@ sealed class Check : Form {
                     Wait(350);
                     var covered=Look(Process.GetCurrentProcess().Id,target,"covered.png",false);
                     Test("another document of this process is excluded", covered.ContainsKey("hash") && covered["hash"].Equals(bare["hash"]));
+                    ContextMenuOf(document,bare,false);
                 }
+                ContextMenuOf(form,bare,true);
                 pixels=new Thread(WatchPixels) { IsBackground=true };
                 pixels.Start();
                 Wait(150);
