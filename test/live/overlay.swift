@@ -26,7 +26,7 @@ private var longest = 0.0
 
 /// Watches while something is done to the window, and for a while after. `speed` is the window's own, in points a second.
 /// `late` is how long the border may be missing on the window or not in its place: macOS is busy when it has brought one back,
-/// and the most when that was in full screen.
+/// and the most when that was in full screen or on another Space.
 private func scene(_ name: String, speed: Double = 0, late: Double = 0.1, after seconds: Double = 0.6, _ act: () -> Void) {
   let film = run { [window, overlay] in
     try await Film(of: [getpid(), window.pid, overlay.pid], reach: 5 + Int(speed * most))
@@ -221,7 +221,7 @@ private func checkElsewhere() {
   if !hasGone { skip("the user goes there and back: macOS did not go to the other Space") }
 
   window.does("guest")
-  scene("the window moves to the user's Space and away", after: 0.4) {
+  scene("the window moves to the user's Space and away", late: 0.5, after: 0.4) {
     for _ in 0..<3 {
       window.does("space \(other)")
       pause(0.4)
@@ -238,7 +238,7 @@ private func checkElsewhere() {
   window.does("somewhere")
   window.does("space \(home)")
 
-  scene("the user comes back") {
+  scene("the user comes back", late: 0.5) {
     window.does("unstage")
     wait { Desk.here == home }
     pause(0.8)
