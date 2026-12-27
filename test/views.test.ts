@@ -380,6 +380,33 @@ describe("a private file in one", () => {
     expect(views.isPrivate(id)).toBe(false);
   });
 
+  it("is in no small picture that comes after a check has found it", async () => {
+    const { call, list, set, open, views } = editor();
+    const session = new PreviewSession([
+      { views: async () => list(), look: (id, wish) => views.look("t1", id, wish) },
+    ]);
+    const { end } = session.begin("1", true);
+    await call("computer_observe", { app: "Notes" });
+    end();
+    const { id } = list()[0]!;
+    // One question for each round of the small pictures. Between them nobody looks.
+    const small = async () => {
+      const answer = session.look({ viewer: "v", card: 1, view: id, small: true });
+      await vi.advanceTimersByTimeAsync(500);
+      return answer;
+    };
+    expect((await small()).picture?.data).toBe("one");
+    await vi.advanceTimersByTimeAsync(700);
+    open("credentials.json");
+    set({ picture: "two" });
+    // The check in the background finds it only after this one.
+    expect(await small()).toMatchObject({ state: "live" });
+    expect(views.isPrivate(id)).toBe(true);
+    const next = await small();
+    expect(next).toMatchObject({ state: "private" });
+    expect(next.picture).toBeUndefined();
+  });
+
   it("ends every look that is under way as soon as it is found", async () => {
     const { call, look, list, set, open } = editor();
     await call("computer_observe", { app: "Notes" });
