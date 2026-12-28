@@ -193,6 +193,33 @@ describe("dialogs", () => {
     }
   });
 
+  it("types nothing into another app's window that has the number of an untitled dialog by then", async () => {
+    const other = { pid: 200, window_id: 19, title: "Calculator", layer: 0 };
+    let windows: Array<typeof main> = [main];
+    const { call, of } = world({
+      engine: {
+        focus: async ({ windowId }) => {
+          if (windowId !== 11 || windows[1]?.title !== "") return { password: false, here: true };
+          // Another agent looks, once the dialog has gone.
+          windows = [main, other];
+          await call("computer_list", {}, { threadId: "t2" });
+          return {};
+        },
+      },
+      tools: {
+        list_windows: () => answer({ windows }),
+        run_steps: () => {
+          if (windows.length === 1) windows = [main, { ...dialog, layer: 0, title: "" }];
+          return answer({ steps: [] });
+        },
+      },
+    });
+    const steps = [click({ name: "Save" }), { tool: "type", text: "milk" }];
+    const acted = await call("computer_act", { app: "Notes", steps });
+    expect(stepsIn(of("run_steps"))).toEqual([11, 11]);
+    expect(screen(acted)).not.toContain("Calculator");
+  });
+
   it("leaves the keyboard with a dialog that a step opened", async () => {
     let open = false;
     const keyWindows: number[] = [];

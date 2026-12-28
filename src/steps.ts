@@ -359,6 +359,8 @@ class Trail {
       ) {
         continue;
       }
+      // By the time the app has answered, its number may be another one's.
+      this.known(window.windowId);
       if (!window.title && current && (await this.hasKeyboard(current))) continue;
       this.shown.add(window.windowId);
       this.stack.push(window.windowId);
