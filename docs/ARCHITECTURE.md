@@ -171,10 +171,10 @@ The [cursor](../src/pointer.ts) glides for 260–450 ms. The daemon waits the re
 (up to 800 ms) before sending input. Reduce Motion makes it jump. Untargeted typing uses the
 focused control's location when available.
 
-The overlay sits directly above its window, so covering the window hides both. Buttons leave
-keyboard focus alone. Minimized windows, fully covered windows and windows on other Spaces
-skip the wait unless someone watches [live](#9-live-preview). Work continues after an overlay crash or
-1.5 seconds without a reply.
+The overlay sits above its window and below any other that covers it. One that comes over it can
+have the border on it for a single frame. Buttons leave keyboard focus alone. Minimized windows,
+fully covered windows and windows on other Spaces skip the wait unless someone watches
+[live](#9-live-preview). Work continues after an overlay crash or 1.5 seconds without a reply.
 
 No panel is seen without its window. On macOS the [window server](../native/overlay/WindowServer.swift)
 tells the overlay when a window moves, is raised, hides or closes, and when it comes to a Space or

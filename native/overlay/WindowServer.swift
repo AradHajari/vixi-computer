@@ -239,10 +239,10 @@ enum WindowServer {
     }
     let seen = above.reversed().compactMap { found[$0] }.filter { !$0.isTiny }
     let group = Set(associated?(connection, window)?.takeRetainedValue() as? [UInt32] ?? [])
-    let level = found[window]?.layer
+    let layer = found[window]?.layer
     let subLevels = group.union([window]).map { ($0, subLevel?(connection, $0) ?? 0) }
     return Order(
-      window: found[window], above: seen, attached: group, all: all.filter { found[$0]?.layer == level },
+      window: found[window], above: seen, attached: group, all: all.filter { found[$0]?.layer == layer },
       subLevels: Dictionary(uniqueKeysWithValues: subLevels))
   }
   private static let questions = DispatchQueue(label: "questions", qos: .userInteractive, attributes: .concurrent)
