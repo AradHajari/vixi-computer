@@ -31,11 +31,11 @@ interface Call {
 }
 
 interface Window extends Place {
+  readonly appId: string;
   readonly name: string;
 }
 
-interface Hold extends Place {
-  app: string;
+interface Hold extends Window {
   state: OverlayState;
   /** The agents using the window, with their calls running on it: it neither idles nor lets go while there are any. */
   readonly calls: Map<string, Set<Call>>;
@@ -67,21 +67,17 @@ export class WindowControl {
   }
 
   /** A call starts on the window: the outline and bar appear, or wake up. */
-  enter({ windowId, pid, name: app }: Window, call: Call): void {
+  enter({ windowId, pid, appId, name }: Window, call: Call): void {
     if (this.holds.has(windowId) && this.holds.get(windowId)!.pid !== pid) this.release(windowId);
-    const fresh: Hold = {
-      windowId,
-      pid,
-      app,
+    const hold: Hold = this.holds.get(windowId) ?? {
+      ...{ windowId, pid, appId, name },
       state: "idle",
       calls: new Map(),
       used: new Map(),
     };
-    const hold = this.holds.get(windowId) ?? fresh;
     // The window used last is the last one.
     this.holds.delete(windowId);
     this.holds.set(windowId, hold);
-    hold.app = app;
     const { threadId } = call.caller;
     hold.calls.set(threadId, (hold.calls.get(threadId) ?? new Set()).add(call));
     this.use(hold, call);
@@ -136,6 +132,7 @@ export class WindowControl {
     for (const hold of this.holds.values()) {
       if (threadId === undefined) this.release(hold.windowId);
       else if (hold.calls.delete(threadId) && !this.refusal(hold.windowId)) {
+        hold.used.delete(threadId);
         if (hold.calls.size === 0) this.release(hold.windowId);
         else this.schedule(hold);
       }
@@ -160,22 +157,22 @@ export class WindowControl {
     });
   }
 
-  /** The process whose window is held under this id. */
-  pidOf(windowId: number): number | undefined {
-    return this.holds.get(windowId)?.pid;
+  /** The window that is held under this id. */
+  held(windowId: number): Window | undefined {
+    return this.holds.get(windowId);
   }
 
   /** The overlay process died, and the next one knows nothing. */
   redraw(): void {
     for (const hold of this.holds.values()) {
-      this.overlay.set(hold.windowId, hold.state, hold.app);
+      this.overlay.set(hold.windowId, hold.state, hold.name);
       this.onGap(hold, false);
     }
   }
 
   private become(hold: Hold, state: OverlayState): void {
     hold.state = state;
-    this.overlay.set(hold.windowId, state, hold.app);
+    this.overlay.set(hold.windowId, state, hold.name);
   }
 
   private schedule(hold: Hold): void {

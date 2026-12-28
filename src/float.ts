@@ -154,7 +154,7 @@ export function floatFor(
       if ((now.isOver || answer.isClosed) && started === starts) return;
       ({ wants } = answer);
       const { isPast } = answer;
-      if (picture && !isPast) shown = now.view!.id;
+      if (picture && wants && !isPast) shown = now.view!.id;
       else if (mustClear) shown = undefined;
       has = wants && isSame && !isPast ? { version: look.version, seen: look.seen } : {};
       if (!wants || isPast) await sleep(wants ? TICK_MS : REST_MS);

@@ -181,6 +181,12 @@ describe("the windows of an agent's live preview", () => {
     };
     const w = desktop({ tools, engine: { platform: "darwin", foreground } });
     await w.call("computer_observe", { app: "Notes" });
+    // Closed and opened again while the list is made: it is not the one the user meant.
+    w.press(press("takeover"));
+    w.press({ event: "window_closed", windowId: 11 });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(order).toEqual([]);
+    await w.call("computer_observe", { app: "Notes" });
     w.press(press("takeover"));
     await vi.advanceTimersByTimeAsync(100);
     expect(order.splice(0)).toEqual(["let forward", "app", "window 11 true", "keep behind"]);
@@ -367,10 +373,13 @@ describe("the windows of an agent's live preview", () => {
     w.press({ event: "button", windowId: 13, action: "stop" });
     windows = [page, { ...bar, title: "" }];
     await w.call("computer_list");
-    expect(w.list()).toMatchObject([{ title: "Groceries" }]);
+    expect(w.list()).toMatchObject([{ title: "Groceries", state: "held" }]);
     expect(await w.call("computer_act", { window_id: 11, steps })).toMatchObject({
       code: "user_stopped",
     });
+    // The overlay hears when it is closed, though it is in no list.
+    w.press({ event: "window_closed", windowId: 13 });
+    expect(w.list()).toMatchObject([{ title: "Groceries", state: "live" }]);
   });
 
   it("take no click that waited for another agent's when they were closed", async () => {
@@ -463,6 +472,61 @@ describe("the windows of an agent's live preview", () => {
     expect(w.byHand).toEqual(["11 a"]);
   });
 
+  it("leave no picture when the user has stopped the agent in them first", async () => {
+    for (const isStopped of [false, true]) {
+      const w = reopening();
+      w.set({ during: () => new Promise((resolve) => setTimeout(resolve, 20)) });
+      await w.call("computer_observe", { app: "Notes" });
+      const session = new PreviewSession([
+        { views: async () => w.views.list("t1"), look: (id, wish) => w.views.look("t1", id, wish) },
+      ]);
+      session.begin("1", true);
+      const { id } = w.list()[0]!;
+      const first = session.look({ viewer: "v", card: 1 });
+      await vi.advanceTimersByTimeAsync(100);
+      const { version, seen, picture } = await first;
+      expect(picture?.data).toBe("one");
+      const next = session.look({ viewer: "v", card: 1, version, seen, has: [id] });
+      // Both before anybody has asked again what there is.
+      if (isStopped) w.press({ event: "button", windowId: 11, action: "stop" });
+      w.press({ event: "window_closed", windowId: 11 });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect((await next).closed ?? []).toEqual(isStopped ? [] : [id]);
+    }
+  });
+
+  it("take no key from a call that began with another app's window under their number", async () => {
+    const press = vi.fn(async () => undefined);
+    const w = reopening({ press });
+    await w.call("computer_observe", { app: "Notes" });
+    const { id } = w.list()[0]!;
+    press.mockImplementationOnce(async () => (w.replace(), void (await w.call("computer_list"))));
+    const key = { tool: "press", key: "a", window_id: 11 };
+    const acted = w.call("computer_act", { window_id: 11, steps: [key, key] });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ status: "error", completedCount: 1 });
+    expect(press).toHaveBeenCalledTimes(1);
+    // Nor is that one the agent's now.
+    expect(w.views.list("t1")).toEqual({ views: [], closed: [id] });
+  });
+
+  it("take no key that was on its way to them when they became a toolbar", async () => {
+    const seen = { layer: 0, pid: 100, space_ids: [1], is_on_screen: true };
+    const bounds = { x: 0, y: 40, width: 1200, height: 800 };
+    const page = { ...seen, window_id: 11, title: "Groceries", bounds };
+    let bar = { ...seen, window_id: 13, title: "Search", bounds: { ...bounds, height: 60 } };
+    const list_windows = () => answer({ windows: [page, bar] });
+    const w = desktop({ glideMs: 500, tools: { list_windows } });
+    const steps = [{ tool: "press", key: "a" }];
+    const acted = w.call("computer_act", { window_id: 13, steps });
+    await vi.advanceTimersByTimeAsync(100);
+    bar = { ...bar, title: "" };
+    await w.call("computer_list");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(JSON.stringify(await acted)).toContain("the window is gone");
+    expect(w.byHand).toEqual([]);
+  });
+
   it.each(["the overlay", "the list", "the camera"])(
     "leave nothing behind when it is %s that says they are closed",
     async (who) => {
@@ -471,6 +535,8 @@ describe("the windows of an agent's live preview", () => {
       await w.call("computer_observe", { app: "Calculator" }, { threadId: "t2" });
       await settle();
       const { id } = w.list()[0]!;
+      // The user had it: then no picture of it may stay either.
+      const closed = who === "the camera" ? [id] : [];
       if (who === "the overlay") w.press({ event: "window_closed", windowId: 11 });
       else if (who === "the list") await w.leave();
       else {
@@ -483,8 +549,8 @@ describe("the windows of an agent's live preview", () => {
         result: who === "the camera" ? { continued: true } : { window_closed: true },
       });
       // Nor does another view of it come up, though the last list still has it.
-      expect(w.views.list("t1")).toEqual({ views: [], closed: [id] });
-      expect(w.views.list("t1")).toEqual({ views: [], closed: [id] });
+      expect(w.views.list("t1")).toEqual({ views: [], closed });
+      expect(w.views.list("t1")).toEqual({ views: [], closed });
       expect(w.engine.leases.heldBy("t1")).toEqual([]);
       expect(w.log.at(-1)).toBe(who === "the camera" ? "remove 11" : "banner off");
       expect(w.log).toContain("remove 11");

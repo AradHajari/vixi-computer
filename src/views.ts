@@ -241,7 +241,8 @@ export class Views {
   private end(windowId: number, isClosed: boolean): void {
     const known = this.known.get(windowId);
     this.known.delete(windowId);
-    if (!known || !isClosed) return;
+    // Of one that the user had, or that was private, no picture may stay, though it has been closed.
+    if (!known || !isClosed || known.isPrivate || this.isHeld(windowId)) return;
     this.closed.add(known.id);
     // Nobody asks for those from long ago.
     if (this.closed.size > MOST_CLOSED) this.closed.delete(this.closed.values().next().value!);
@@ -318,9 +319,12 @@ export class Views {
     return state;
   }
 
+  private isHeld(windowId: number): boolean {
+    return this.desk.refusal(windowId) !== undefined || this.handoffs.waitingFor(windowId);
+  }
+
   private stateOf(window: AppWindow): View["state"] {
-    const { windowId } = window;
-    if (this.desk.control.refusal(windowId) || this.handoffs.waitingFor(windowId)) return "held";
+    if (this.isHeld(window.windowId)) return "held";
     try {
       this.reloadBlocked();
     } catch {

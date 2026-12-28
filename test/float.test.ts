@@ -294,7 +294,10 @@ it("puts the next picture in the place of the last one, which has to go, at once
   ]);
 });
 
-it("says that a picture has to go also when the agent has been in a third view since", async () => {
+it.each([
+  ["comes too late", { wants: true, isPast: true }],
+  ["is not wanted any more", { wants: false }],
+] as const)("says that a picture has to go also when the one after it %s", async (_, late) => {
   const { start, said, set } = server();
   const of = (id: string, at: number, state: View["state"] = "live") =>
     ({ id, at, state, kind: "window", title: id }) as const;
@@ -302,8 +305,8 @@ it("says that a picture has to go also when the agent has been in a third view s
   set({ answer: { wants: true } });
   start();
   await vi.advanceTimersByTimeAsync(600);
-  // Its first picture is too late, and it is the one before that is still there.
-  set({ answer: { wants: true, isPast: true }, views: [of("w", now), of("x", now + 1)] });
+  // The overlay does not take its first picture, and it is the one before that is still there.
+  set({ answer: late, views: [of("w", now), of("x", now + 1)] });
   await vi.advanceTimersByTimeAsync(600);
   expect(said.at(-1)).toMatchObject({ view: { id: "x" }, mustClear: false });
   set({ views: [of("w", now, "held"), of("x", now + 1), of("y", now + 2)] });

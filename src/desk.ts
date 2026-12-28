@@ -420,7 +420,7 @@ export class Desk {
   forget(window: Pick<AppWindow, "windowId" | "pid" | "appId">): void {
     const { windowId, pid, appId } = window;
     this.tellEnd(windowId, true);
-    if (this.control.pidOf(windowId) === pid) this.control.release(windowId);
+    if (this.control.held(windowId)?.pid === pid) this.control.release(windowId);
     for (const memory of this.memories.values())
       memory.keep((one) => one.windowId !== windowId || one.pid !== pid);
     this.pointer.keep((id) => id !== windowId);
@@ -510,11 +510,15 @@ export class Desk {
     this.keepBehind(run, app);
   }
 
+  /** Why no call may touch a window now, if so. In full screen its toolbar is a window too: that belongs to it. */
+  refusal(windowId: number): ReturnType<WindowControl["refusal"]> {
+    const all = [windowId, ...this.windows.stripsOf(windowId)];
+    return all.map((id) => this.control.refusal(id)).find(Boolean);
+  }
+
   /** Whether the user has some window, or for writes another agent. */
   private checkFree(run: Run, { appId, windowId }: AppWindow, write: boolean): void {
-    const refusal = [windowId, ...this.windows.stripsOf(windowId)]
-      .map((id) => this.control.refusal(id))
-      .find(Boolean);
+    const refusal = this.refusal(windowId);
     if (refusal) throw new Refused(refusal);
     if (!write || this.leases.isFree(leaseKey(appId, windowId), run.caller.threadId)) return;
     throw new Refused(
@@ -544,7 +548,7 @@ export class Desk {
         this.keepBehind(run, { appId, pid });
       }
       run.held.add(windowId);
-      this.control.enter({ windowId, pid, name }, run);
+      this.control.enter({ windowId, pid, appId, name }, run);
     }
   }
 
@@ -663,29 +667,30 @@ export class Desk {
 
   /** The user wants the window: its app, which is kept behind theirs, may come to the front and stay there. */
   async bringForward(windowId: number): Promise<void> {
-    const wanted = this.windows.itself(windowId);
-    if (!wanted) return;
+    const window = this.windows.itself(windowId);
+    if (!window) return;
+    const turn = new AbortController();
+    const unwatch = this.windows.closings.watch(window, () => turn.abort());
     // Before the app may come: a listing can take long. One that fails says nothing against the window.
     await Promise.race([this.windows.list().catch(() => undefined), pause(RAISE_MS)]);
-    const window = this.windows.itself(windowId);
-    if (window?.pid !== wanted.pid) return;
-    // One that is out of sight counts as closed for whoever had looked at it. It is still the one the user wants.
-    const target = { ...window, closings: this.windows.closings.count };
-    const hold = await this.hooks.letForward(false).catch(() => undefined);
-    const turn = new AbortController();
-    // If it does not come, it stays where it is, and the user can still click on it.
-    const raised = this.putInFront(target, turn.signal).catch(() => undefined);
-    await Promise.race([raised, pause(FORWARD_MS)]);
-    turn.abort();
-    await hold?.end().catch(() => undefined);
+    if (!turn.signal.aborted) {
+      const hold = await this.hooks.letForward(false).catch(() => undefined);
+      // If it does not come, it stays where it is, and the user can still click on it.
+      const raised = this.putInFront(window, turn.signal).catch(() => undefined);
+      await Promise.race([raised, pause(FORWARD_MS)]);
+      turn.abort();
+      await hold?.end().catch(() => undefined);
+    }
+    unwatch();
   }
 
   private async putInFront(window: AppWindow, signal: AbortSignal): Promise<void> {
-    // The app may be long in coming, and the window have been closed by then.
-    const beforeSend = async () => (signal.throwIfAborted(), this.checkStillOpen(window));
-    const raise = () => this.system("bring_to_front", windowArgs(window), { signal, beforeSend });
+    const raise = async () => {
+      signal.throwIfAborted();
+      await this.system("bring_to_front", windowArgs(window), { signal });
+    };
     const restore = async () => {
-      await beforeSend();
+      signal.throwIfAborted();
       await this.hooks.restore({ pid: window.pid, windowId: window.windowId, only: true });
     };
     // On Windows the driver can reset the system's last input time: only when the call that also gives the focus back fails.

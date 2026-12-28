@@ -500,6 +500,8 @@ export class StepRunner {
       }).map((part) => ({ ...part, index: first + part.index, ways: 0 }));
     };
     const todo = tasksFrom(0);
+    /** The processes of the windows that steps name: one that has the number of such a window later is not meant. */
+    const pids = new Map(this.windowsOf(run, steps).map((id) => [id, windows.known(id)?.pid]));
     for (let at = 0; at < todo.length; at++) {
       const task = todo[at]!;
       const { index, step, ways } = task;
@@ -514,7 +516,13 @@ export class StepRunner {
       if (wanted !== undefined) trail.goTo(wanted);
       // The keyboard stays with a dialog that has opened since.
       else if (moves) await trail.update();
-      const target = enter(trail.top(step));
+      const top = trail.top(step);
+      const isAnother =
+        wanted !== undefined &&
+        pids.has(wanted) &&
+        top !== undefined &&
+        top.pid !== pids.get(wanted);
+      const target = isAnother ? undefined : enter(top);
       // Rewrite pixel clicks on spreadsheet cells before privacy inspection so rewritten clicks are checked once right before input.
       const isOnTop = target !== undefined && target.windowId === trail.top()?.windowId;
       const cell = isOnTop && (await this.cellUnder(run, target, step));
@@ -889,8 +897,8 @@ export class StepRunner {
     // been closed and opened again since the step began is another window.
     const now = () => {
       const current = desk.windows.known(window.windowId);
-      if (!current || current.pid !== window.pid || current.appId !== window.appId)
-        throw new WindowGone(window);
+      const isIt = current?.windowId === window.windowId && current.pid === window.pid;
+      if (!isIt) throw new WindowGone(window);
       const target = { ...current, closings: window.closings };
       desk.checkStillOpen(target);
       return target;

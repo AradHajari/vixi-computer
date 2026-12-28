@@ -96,6 +96,7 @@ export class ComputerEngine {
       options.camera,
       options.reloadBlocked,
     );
+    this.desk.onEnd.add((windowId, isClosed) => void (isClosed && this.stream.end(windowId)));
     this.desk.overlay.onEvent((event) => this.onOverlay(event));
   }
 
@@ -410,7 +411,8 @@ export class ComputerEngine {
     // A window with a dialog on it has not changed, and one that has closed is gone or no longer on the screen.
     const still = used.flatMap(({ windowId, pid, isShown }) => {
       const window = desk.windows.known(windowId);
-      return window && (window.isShown || !isShown) && pid !== top?.pid ? [window] : [];
+      const isIt = window?.pid === pid && window.windowId === windowId;
+      return isIt && (window.isShown || !isShown) && pid !== top?.pid ? [window] : [];
     });
     const busy = failure && desk.windows.known(busyWindow(failure.message));
     const windows = busy ? [busy] : [...still, ...opened];
@@ -512,7 +514,7 @@ export class ComputerEngine {
   // The user's buttons
 
   private onOverlay(event: OverlayEvent): void {
-    const { control, windows } = this.desk;
+    const { control } = this.desk;
     if (event.event === "disconnected") {
       control.redraw();
       return this.handoffs.redraw();
@@ -520,10 +522,8 @@ export class ComputerEngine {
     if (event.event === "float_button") return;
     const { windowId } = event;
     if (event.event === "window_closed") {
-      // The one that has its id by now is another.
-      const window = windows.itself(windowId);
-      const isIt = window && window.pid === control.pidOf(windowId);
-      return isIt ? this.desk.forget(window) : control.release(windowId);
+      const window = control.held(windowId);
+      return window && this.desk.forget(window);
     }
     switch (event.action) {
       case "stop":
@@ -546,8 +546,8 @@ export class ComputerEngine {
   // Live view
 
   private async captureWindow(windowId: number): Promise<CapturedFrame | undefined> {
-    const { windows, control } = this.desk;
-    const available = () => !control.refusal(windowId) && !this.handoffs.waitingFor(windowId);
+    const { windows } = this.desk;
+    const available = () => !this.desk.refusal(windowId) && !this.handoffs.waitingFor(windowId);
     if (!available()) return undefined;
     // Reload user blocklist before every stream capture so adding an app to blocked.json ends active streams immediately.
     this.reloadBlocked?.();

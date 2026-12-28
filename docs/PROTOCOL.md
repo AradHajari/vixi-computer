@@ -83,7 +83,7 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 The live preview lists windows on macOS and Windows. On Linux the list is empty. Types are in
 [session.ts](../src/preview/session.ts).
 
-- The answer is `{ views, closed }`. `closed` has the views whose windows were closed: whoever has their last
+- The answer is `{ views, closed }`. `closed` has the views whose windows were closed while they could be seen: whoever has their last
   picture may keep it until there is another. One in neither belongs to somebody else now.
 - A view is `{ id, kind: "window", title, at, state }`. `state` is `live`, `held` (Stop, Take over
   or a handoff) or `private` (blocked and protected apps). `at` is when the last call that used it

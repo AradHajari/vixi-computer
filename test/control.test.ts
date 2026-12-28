@@ -5,7 +5,7 @@ import { noOverlay } from "../src/overlay.ts";
 import { answer, result, settle, world } from "./helpers.ts";
 
 type Call = Parameters<WindowControl["leave"]>[1];
-const notes = { windowId: 11, pid: 1, name: "Notes" };
+const notes = { windowId: 11, pid: 1, appId: "com.apple.Notes", name: "Notes" };
 const save = { app: "Notes", steps: [{ tool: "click", name: "Save" }] };
 const two = { app: "Notes", steps: [...save.steps, ...save.steps] };
 const button = (action: "stop" | "takeover" | "handback" | "dismiss" | "handoff_continue") =>
