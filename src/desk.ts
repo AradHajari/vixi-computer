@@ -166,6 +166,8 @@ export class Desk {
   readonly windows: WindowDirectory;
   readonly hooks: ForegroundHooks;
   readonly memories = new Map<string, WindowMemory>();
+  /** When a window was last closed. */
+  private readonly closedAt = new Map<number, number>();
   private readonly gate: ForegroundGate;
   private readonly guard: FrontGuard | undefined;
   /** When cua-driver last sent background input to each process (its send-back window lasts ~2 s). */
@@ -265,6 +267,7 @@ export class Desk {
       await Promise.all(run.kept.values());
       await this.checkKeyboard(window);
       run.signal.throwIfAborted();
+      this.checkStillOpen(run, window);
       try {
         return await send();
       } catch (error) {
@@ -290,7 +293,12 @@ export class Desk {
     try {
       const result = await this.ask(threadId, tool, command, {
         signal: run.signal,
-        ...(input && { beforeSend: () => this.checkKeyboard(input) }),
+        ...(input && {
+          beforeSend: async () => {
+            await this.checkKeyboard(input);
+            this.checkStillOpen(run, input);
+          },
+        }),
       });
       if (run.signal.aborted) throw new DriverTransportError("aborted", "stopped");
       return result;
@@ -388,6 +396,7 @@ export class Desk {
 
   /** It has been closed. Its app may keep it, and open it again with something else in it. */
   forget(windowId: number): void {
+    this.closedAt.set(windowId, Date.now());
     for (const memory of this.memories.values()) memory.keep((one) => one.windowId !== windowId);
     this.pointer.keep((id) => id !== windowId);
     this.windows.forget(windowId);
@@ -395,15 +404,11 @@ export class Desk {
 
   /** Window ids are used again, and what was known of a closed window must not pass for the next one with its id. */
   private forgetClosed(): void {
-    // Of one that Vixi has, somebody tells when it is closed: until then it is only out of sight.
-    const now = (windowId: number) =>
-      this.control.isHeld(windowId)
-        ? this.windows.knownAnywhere(windowId)
-        : this.windows.known(windowId);
+    // One that is out of sight may be closed: when it is back, the agent has to look at it again.
     for (const memory of this.memories.values()) {
-      memory.keep(({ windowId, pid }) => now(windowId)?.pid === pid);
+      memory.keep(({ windowId, pid }) => this.windows.known(windowId)?.pid === pid);
     }
-    this.pointer.keep((windowId) => now(windowId) !== undefined);
+    this.pointer.keep((windowId) => this.windows.known(windowId) !== undefined);
     // Prune PID-keyed caches for processes that no longer have any live windows so PID reuse stays clean.
     const livePids = new Set(this.windows.listCached().map((w) => w.pid));
     if (livePids.size > 0) {
@@ -614,6 +619,14 @@ export class Desk {
         "another window of this app is in front. Wait until the user switches apps",
       );
     }
+  }
+
+  /** A call that began before the window was closed does not mean the one that may have its id now. */
+  checkStillOpen(run: Run, { windowId }: AppWindow): void {
+    if ((this.closedAt.get(windowId) ?? 0) < run.startedAt) return;
+    throw new Refused(
+      fail("stale_observation", `Window ${windowId} was closed meanwhile. List the windows again.`),
+    );
   }
 
   /** The user wants the window: its app, which is kept behind theirs, may come to the front and stay there. */

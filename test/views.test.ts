@@ -5,7 +5,7 @@ import { Floats, floatFor } from "../src/float.ts";
 import { noOverlay } from "../src/overlay.ts";
 import { type Look, PreviewSession } from "../src/preview/session.ts";
 import type { Camera } from "../src/views.ts";
-import { answer, settle, tempDir, world, type WorldOptions } from "./helpers.ts";
+import { answer, ELEMENTS, png, settle, tempDir, world, type WorldOptions } from "./helpers.ts";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => {
@@ -149,7 +149,7 @@ describe("the windows of an agent's live preview", () => {
   });
 
   it("are not taken for the same ones when their app opens them again", async () => {
-    // What a minimized window has in it stays known. A closed one may come back with something else, under its number.
+    // One that was only minimized looks the same to Vixi: a closed one may come back with something else, under its number.
     const byPixel = { window_id: 11, steps: [{ tool: "click", x: 200, y: 200 }] };
     for (const isClosed of [false, true]) {
       const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };
@@ -163,10 +163,39 @@ describe("the windows of an agent's live preview", () => {
       notes = { ...notes, is_on_screen: true, space_ids: [1] };
       const acted = w.call("computer_act", byPixel);
       await vi.advanceTimersByTimeAsync(5000);
-      expect(await acted).toMatchObject(
-        isClosed ? { code: "stale_observation" } : { status: "ok" },
-      );
+      expect(await acted).toMatchObject({ code: "stale_observation" });
     }
+  });
+
+  it("take no click that was on its way to them when they were closed", async () => {
+    let onCheck = () => {};
+    const frontmost = async () => (onCheck(), { pid: 500 });
+    const w = desktop({ engine: { platform: "darwin", foreground: { frontmost } } });
+    await w.call("computer_observe", { app: "Notes", screenshot: true });
+    onCheck = () => w.press({ event: "window_closed", windowId: 11 });
+    const steps = [{ tool: "click", x: 200, y: 200 }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ code: "stale_observation" });
+    expect([...w.of("click"), ...w.of("run_steps")]).toEqual([]);
+  });
+
+  it("are not known by a screenshot that was being made when they were closed", async () => {
+    const image = { mime: "image/png", data: png(1200, 800) };
+    const w = desktop({
+      tools: {
+        get_window_state: () => {
+          w.press({ event: "window_closed", windowId: 11 });
+          return answer({ snapshot_id: "s1", elements: ELEMENTS }, "", { image });
+        },
+      },
+    });
+    const looked = await w.call("computer_observe", { app: "Notes", screenshot: true });
+    expect(looked).toMatchObject({ code: "stale_observation" });
+    const steps = [{ tool: "click", x: 200, y: 200 }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ code: "stale_observation" });
   });
 
   it.each([
