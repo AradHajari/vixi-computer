@@ -1267,16 +1267,39 @@ fn render_glass(gfx: &Gfx, sess: &SessionOverlay, b: WinRect, now: Instant, redu
     });
 }
 
+// Like the Mac bar, drop the title and its extra gap if even a shortened title
+// would have less than 60 points. The buttons keep their measured widths.
+fn bar_layout(window: i32, buttons: f32, title: f32) -> (i32, Option<f32>) {
+    let limit = (window as f32 * 0.92).clamp(44.0, 560.0);
+    let controls = 16.0 + 20.0 + 12.0 + buttons + 8.0;
+    let room = limit - controls - 12.0;
+    if room < 60.0 {
+        return (controls.min(limit).round() as i32, None);
+    }
+    let width = title.min(room);
+    ((controls + 12.0 + width).round() as i32, Some(width))
+}
+
+#[test]
+fn narrow_bar_drops_the_title_and_closes_the_gap() {
+    assert_eq!(bar_layout(299, 148., 130.), (204, None));
+    assert_eq!(bar_layout(300, 148., 130.), (276, Some(60.)));
+    assert_eq!(bar_layout(800, 148., 130.), (346, Some(130.)));
+    assert_eq!(bar_layout(200, 148., 130.), (184, None));
+}
+
 fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &OverlayStrings) {
     let expanded = !sess.compact || sess.bar_hovered;
     let bar_h = 44i32;
     let mut buttons: Vec<HitButton> = Vec::new();
     let title: &str;
     let bar_w: i32;
+    let title_width;
 
     if !expanded {
         title = "";
         bar_w = 44;
+        title_width = None;
     } else {
         let specs: Vec<(&str, &'static str, bool)> = match sess.state {
             OverlayState::Active | OverlayState::Idle => {
@@ -1308,9 +1331,7 @@ fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &Overla
             btn_total += w;
         }
         btn_total += ((measured_btns.len().saturating_sub(1)) as f32) * 6.0;
-        let desired = (16.0 + 20.0 + 12.0 + title_w + 12.0 + btn_total + 10.0).ceil();
-        let max_w = ((b.w as f32) * 0.92).min(560.0).max(44.0);
-        bar_w = desired.min(max_w).round() as i32;
+        (bar_w, title_width) = bar_layout(b.w, btn_total, title_w);
 
         // Place buttons from the right edge inward
         let mut cur_right = (bar_w as f32) - 8.0;
@@ -1344,7 +1365,6 @@ fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &Overla
 
     let hovered_btn = sess.hovered_btn;
     let btns_snapshot = sess.bar_buttons.clone();
-    let title_str = title.to_string();
     let rtl = strings.rtl;
 
     gfx.render_layered(sess.bar_hwnd, bx, by, bar_w, bar_h, |g| {
@@ -1368,19 +1388,15 @@ fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &Overla
             g.draw_vixi_logo(12.0, 12.0, 20.0);
             return;
         }
-        g.draw_vixi_logo(14.0, 12.0, 20.0);
-        let text_right = btns_snapshot
-            .first()
-            .map(|bt| bt.rect.left - 10.0)
-            .unwrap_or((bar_w as f32) - 12.0);
-        if text_right > 48.0 {
+        g.draw_vixi_logo(16.0, 12.0, 20.0);
+        if let Some(width) = title_width {
             g.draw_text(
-                &title_str,
+                title,
                 &g.font_semibold,
                 D2D_RECT_F {
-                    left: 44.0,
+                    left: 48.0,
                     top: 0.0,
-                    right: text_right,
+                    right: 48.0 + width,
                     bottom: bar_h as f32,
                 },
                 BrandColors::TEXT,
