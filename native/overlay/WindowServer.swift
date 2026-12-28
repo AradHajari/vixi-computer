@@ -255,8 +255,6 @@ enum WindowServer {
     return isMinimized
   }
 
-  static func isFullScreen(_ space: UInt64) -> Bool { kind?(connection, space) == 4 }
-
   /// None while macOS takes the window somewhere. This knows it some milliseconds before a glance does.
   static func spaces(of window: UInt32) -> Set<UInt64> { spaces(of: window, on: connection) }
   private static func spaces(of window: UInt32, on connection: Int32) -> Set<UInt64> {

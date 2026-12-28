@@ -53,7 +53,7 @@ final class Session {
     // How the live preview knows them (native/app/Look.swift).
     for panel in [glass, bar.panel, banner.panel] {
       panel.title = "vixi:\(id)"
-      panel.collectionBehavior = Self.behavior(on: [])
+      panel.collectionBehavior = Self.behavior
     }
     bar.onButton = { Event.button(window: id, action: $0).send() }
     banner.onContinue = { [weak self] in
@@ -67,14 +67,10 @@ final class Session {
     ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 26 ? 16 : 10
   }
 
-  /// A panel stays on the Space of its window when the user goes to another. One of another kind would go along.
-  private static func behavior(on spaces: Set<UInt64>) -> NSWindow.CollectionBehavior {
-    guard WindowServer.isKnown else { return [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle] }
-    // One that the user has assigned to all desktops is not with the full screen windows of other apps. A panel that joins
-    // all Spaces is, whatever it says, so it is taken to each of the desktops.
-    let isEverywhere = spaces.count > 1 && spaces.contains(where: WindowServer.isFullScreen)
-    return [isEverywhere ? .canJoinAllSpaces : .managed, .fullScreenAuxiliary, .ignoresCycle]
-  }
+  /// A panel stays on the Space of its window when the user goes to another, and is taken to each Space of a window that is on
+  /// several. One that joins all of them would also be with the full screen windows of other apps, where its window is not.
+  private static let behavior: NSWindow.CollectionBehavior =
+    [WindowServer.isKnown ? .managed : .moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
 
   func apply(_ strings: Strings) {
     cursor.strings = strings
@@ -261,7 +257,6 @@ final class Session {
       let isThere = isThere(panel, look)
       if !isThere {
         panel.alphaValue = 0
-        panel.collectionBehavior = Self.behavior(on: look.spaces[id] ?? [])
       }
       if !isThere || !isInOrder {
         panel.level = NSWindow.Level(order.window?.layer ?? 0)
