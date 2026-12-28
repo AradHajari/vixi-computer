@@ -176,9 +176,12 @@ interface Snapshot {
   readonly isNamed: boolean;
 }
 
+/** The id of a Mac app may end in ".app", and the same without it be another one. */
 const isCalled = ({ appId, name }: ComputerApp, wanted: unknown) =>
   typeof wanted === "string" &&
-  [appId, name].some((own) => plainName(own).toLowerCase() === plainName(wanted).toLowerCase());
+  [appId, name].some(
+    (own) => own.toLowerCase().replace(/\.exe$/, "") === plainName(wanted).toLowerCase(),
+  );
 
 export class WindowDirectory {
   /** Selectable windows of the last listing, blocked apps included (fullscreen toolbar strips excluded). */

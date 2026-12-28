@@ -7,7 +7,7 @@ import { answer, screen, world } from "./helpers.ts";
 
 const steps = [{ tool: "click", name: "Save" }];
 const bounds = { x: 100, y: 50, width: 600, height: 400 };
-const app = (name: string, bundle_id: string, pid: number, active = false) => ({
+const app = (name: string, bundle_id: string | undefined, pid: number, active = false) => ({
   ...{ name, bundle_id, pid, active },
   running: true,
 });
@@ -65,6 +65,8 @@ function desktop(platform: "darwin" | "win32" = "win32") {
 
 it("a click looks for new windows, and does not ask again which apps there are", async () => {
   const { act, call, count, now } = desktop();
+  // Most programs on Windows have no id, and are called what their file is.
+  now.apps = [app("notes.exe", undefined, 100), now.apps[1]!];
   await call("computer_observe", { app: "Notes" });
   for (const args of [{ window_id: 11 }, { app: "Notes" }, { app: "notes.exe" }]) {
     expect((await act(args)).status).toBe("ok");
@@ -137,7 +139,7 @@ describe.each([
     const { call, now } = made;
     await call("computer_observe", { app: "Notes" });
     const { apps } = now;
-    now.apps = [...apps, ...before] as typeof apps;
+    now.apps = [...apps, ...before];
     now.windows = [...now.windows, window(31, 300, "Tresor", "Mine")];
     await call("computer_observe", { window_id: 11 });
     await vi.advanceTimersByTimeAsync(11_000);
@@ -189,6 +191,18 @@ it("asks for an app that has no window each time, because it may have been start
   expect(await count("list_apps", () => observe("Later"))).toBe(0);
   // Once for all apps, and once for what this one may be called in another language.
   expect(await count("list_apps", () => observe("Nope"))).toBe(2);
+});
+
+it("does not take an app for one whose id only ends differently", async () => {
+  const { call, now } = desktop("darwin");
+  now.apps = [
+    app("Editor", "com.example.editor.app", 500),
+    app("Studio", "com.example.editor", 600),
+  ];
+  now.windows = [window(51, 500, "Editor", "First"), window(61, 600, "Studio", "Second")];
+  const seen = screen(await call("computer_observe", { app: "com.example.editor" }));
+  expect(seen).toContain("Second");
+  expect(seen).not.toContain("First");
 });
 
 it("finds an app by another of its names, though one that has ended was called so", async () => {
