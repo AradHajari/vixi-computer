@@ -371,10 +371,13 @@ fn icon(wic: &IWICImagingFactory, gfx: &Gfx, hwnd: HWND) -> Option<ID2D1Bitmap> 
         let class = |size| Some(GetClassLongPtrW(hwnd, size)).filter(|raw| *raw != 0);
         // A window's own icon comes before the one of its class. Some have only a big one.
         let raw = ask(ICON_SMALL2)
+            .or_else(|| ask(ICON_SMALL))
             .or_else(|| class(GCLP_HICONSM))
             .or_else(|| ask(ICON_BIG))
             .or_else(|| class(GCLP_HICON))?;
         let source = wic.CreateBitmapFromHICON(HICON(raw as *mut _)).ok()?;
+        // Direct2D takes no other kind of transparency.
+        let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, &source).ok()?;
         gfx.rt.CreateBitmapFromWicBitmap(&source, None).ok()
     }
 }

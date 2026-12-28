@@ -102,6 +102,8 @@ struct CursorAnim {
 
     action: CursorAction,
     label: String,
+    /// What the agent does without a place for it. The cursor says so again when it is back from one.
+    status: Option<(CursorAction, String)>,
     up: bool,
     click_at: Option<Instant>,
     second_click_at: Option<Instant>,
@@ -130,6 +132,7 @@ impl CursorAnim {
             move_linear: false,
             action: CursorAction::Move,
             label: String::new(),
+            status: None,
             up: false,
             click_at: None,
             second_click_at: None,
@@ -199,6 +202,7 @@ impl CursorAnim {
         self.up = msg.up;
 
         let Some(pt) = msg.at else {
+            self.status = Some((self.action, self.label.clone()));
             self.resting = true;
             let (cx, cy) = self.current_pos(now);
             let dist = (rx - cx).hypot(ry - cy);
@@ -284,6 +288,24 @@ impl CursorAnim {
         (secs * 1000.0).round() as u32
     }
 
+    fn hide(&mut self, now: Instant, reduced_motion: bool) {
+        self.status = None;
+        self.click_at = None;
+        self.second_click_at = None;
+        self.drag_to = None;
+        self.drag_start_at = None;
+        self.return_at = None;
+        self.hide_at = None;
+        if !self.shown {
+            return;
+        }
+        self.opacity = self.current_opacity(now);
+        self.target_opacity = 0.0;
+        self.fade_start = now;
+        self.fade_dur = if reduced_motion { 0.1 } else { 0.25 };
+        self.shown = false;
+    }
+
     fn tick(&mut self, now: Instant, w: f32, h: f32, working: &str, reduced_motion: bool) -> bool {
         let mut animating = false;
         if let Some(ds) = self.drag_start_at {
@@ -321,9 +343,10 @@ impl CursorAnim {
                 self.move_start = now;
                 self.move_dur = secs;
                 self.move_linear = false;
-                if self.label.is_empty() {
-                    self.label = working.to_string();
-                }
+                (self.action, self.label) = self
+                    .status
+                    .clone()
+                    .unwrap_or((CursorAction::Move, working.to_string()));
                 if !matches!(self.action, CursorAction::Type | CursorAction::Scroll) {
                     self.action = CursorAction::Move;
                 }
@@ -333,12 +356,7 @@ impl CursorAnim {
         }
         if let Some(hide) = self.hide_at {
             if now >= hide {
-                self.hide_at = None;
-                self.opacity = self.current_opacity(now);
-                self.target_opacity = 0.0;
-                self.fade_start = now;
-                self.fade_dur = if reduced_motion { 0.1 } else { 0.25 };
-                self.shown = false;
+                self.hide(now, reduced_motion);
             }
             animating = true;
         }
@@ -682,9 +700,13 @@ impl AppState {
                 let Some(wid) = cmd.window_id else { return };
                 let state = cmd.state.unwrap_or(OverlayState::Active);
                 let app = cmd.app.unwrap_or_default();
+                let reduced_motion = self.reduced_motion;
                 let sess = self.ensure_session(wid, &app);
                 sess.app = app;
                 sess.state = state;
+                if state != OverlayState::Active {
+                    sess.cursor.hide(Instant::now(), reduced_motion);
+                }
                 sess.compact = state == OverlayState::Idle;
                 sess.compact_at = if state == OverlayState::Active {
                     Some(Instant::now() + COMPACT_AFTER)
@@ -704,8 +726,11 @@ impl AppState {
                         w: 0,
                         h: 0,
                     });
-                    let visible =
-                        b.w > 0 && b.h > 0 && on_desktop(&self.desktops, sess.target_hwnd);
+                    // Not while the user has the window, or Vixi was stopped.
+                    let visible = matches!(sess.state, OverlayState::Active | OverlayState::Idle)
+                        && b.w > 0
+                        && b.h > 0
+                        && on_desktop(&self.desktops, sess.target_hwnd);
                     let ms = if visible {
                         sess.cursor
                             .show(cur, b.w as f32, b.h as f32, self.reduced_motion)
@@ -969,6 +994,33 @@ fn label_origin(
         .into_iter()
         .find(|x| *x >= 4.0 && x + width + 4.0 <= w)?;
     (height + 8.0 <= h).then(|| (x, y.clamp(4.0, h - height - 4.0)))
+}
+
+#[test]
+fn cursor_goes_when_the_user_takes_over_and_says_what_the_agent_does_after_a_click() {
+    let message = |label: &str, at| CursorMessage {
+        action: CursorAction::Click,
+        label: label.into(),
+        at,
+        to: None,
+        up: false,
+        live: false,
+        ms: 0.0,
+    };
+    let point = vixi_protocol::Point { x: 40.0, y: 40.0 };
+    let later = Instant::now() + Duration::from_secs(2);
+    let mut cursor = CursorAnim::new();
+    cursor.show(message("Clicking Save", Some(point)), 800.0, 600.0, false);
+    cursor.tick(later, 800.0, 600.0, "Working", false);
+    assert_eq!(cursor.label, "Working");
+    cursor.show(message("Reading", None), 800.0, 600.0, false);
+    cursor.show(message("Clicking Save", Some(point)), 800.0, 600.0, false);
+    assert_eq!(cursor.label, "Clicking Save");
+    cursor.tick(later, 800.0, 600.0, "Working", false);
+    assert_eq!(cursor.label, "Reading");
+    cursor.hide(later, false);
+    assert!(!cursor.shown);
+    assert_eq!(cursor.current_opacity(later + Duration::from_secs(1)), 0.0);
 }
 
 #[test]
