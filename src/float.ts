@@ -137,6 +137,11 @@ export function floatFor(
       const look = wants ? await session.look(ask) : undefined;
       const now = await session.glance();
       if (now.isOver && !hasSaid) return;
+      // What it shows has been closed, and the agent may be about to open something else. Without news it goes by itself.
+      if (!now.isOver && !now.view && shown && session.mayKeep(shown)) {
+        await sleep(TICK_MS);
+        continue;
+      }
       const isSame = look !== undefined && look.view === now.view?.id && card === now.card;
       ({ card } = now);
       const picture = isSame ? look.picture : undefined;

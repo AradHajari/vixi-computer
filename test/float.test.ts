@@ -153,7 +153,7 @@ function server() {
   let isBroken = false;
   const show = vi.fn(async () => undefined);
   const source: Source = {
-    views: async () => ({ views, closed: [] }),
+    views: async () => ({ views, closed }),
     look: vi.fn(async (_, { seen, ms }): Promise<Look> => {
       for (const end = Date.now() + ms; seen?.hash === picture && Date.now() < end;)
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -164,6 +164,7 @@ function server() {
     show,
   };
   const session = new PreviewSession([source]);
+  let closed: string[] = [];
   let answer: FloatAnswer = { wants: false };
   const said: Array<Parameters<Parameters<typeof floatFor>[1]>[0]> = [];
   const start = floatFor(session, async (now) => {
@@ -182,7 +183,14 @@ function server() {
     session,
     look: source.look,
     pictures: () => said.flatMap((now) => now.picture?.data ?? []),
-    set: (next: { answer?: FloatAnswer; picture?: string; views?: View[]; isBroken?: boolean }) => {
+    set: (next: {
+      answer?: FloatAnswer;
+      picture?: string;
+      views?: View[];
+      closed?: string[];
+      isBroken?: boolean;
+    }) => {
+      closed = next.closed ?? closed;
       isBroken = next.isBroken ?? isBroken;
       answer = next.answer ?? answer;
       picture = next.picture ?? picture;
@@ -301,6 +309,28 @@ it("says that a picture has to go also when the agent has been in a third view s
   set({ views: [of("w", now, "held"), of("x", now + 1), of("y", now + 2)] });
   await vi.advanceTimersByTimeAsync(600);
   expect(said.find(({ view }) => view?.id === "y")).toMatchObject({ mustClear: true });
+});
+
+it("is silent between a window that was closed and the next one", async () => {
+  const { start, said, end, set } = server();
+  set({ answer: { wants: true } });
+  start();
+  await vi.advanceTimersByTimeAsync(600);
+  set({ views: [], closed: ["w"] });
+  await vi.advanceTimersByTimeAsync(300);
+  const { length } = said;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(said).toHaveLength(length);
+  expect(said.every(({ view }) => view)).toBe(true);
+  set({ views: [{ id: "x", kind: "window", title: "Next", at: Date.now(), state: "live" }] });
+  await vi.advanceTimersByTimeAsync(600);
+  expect(said[length]).toMatchObject({ view: { id: "x" }, mustClear: false });
+  expect(said.slice(length).some((now) => now.picture)).toBe(true);
+  // It still says that the work is over.
+  set({ views: [], closed: ["w", "x"] });
+  end();
+  await vi.advanceTimersByTimeAsync(92_000);
+  expect(said.at(-1)).toMatchObject({ isOver: true });
 });
 
 it("has nothing to show while the user has the window, and ends with the work", async () => {

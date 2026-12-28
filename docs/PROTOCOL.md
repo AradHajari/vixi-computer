@@ -126,6 +126,8 @@ and, of a tab on top in its window, `bounds`: left, top, width and height on the
 - `isClosed` says that the user wants no window for this card. The server rests until the next call.
 - After `isOver`, a disconnect or 2 s of silence the window goes. The daemon passes on no picture of a
   window that the session has no longer, or in which something private has been found since.
+- When the agent has closed the last view, the server is silent until there is another: if that comes
+  within those 2 s, the floating window stays.
 - × hides it until the session's next `card`, the one after that of the view shown. `vixi-computer float off` leaves the file
   `no-floating-window` in Vixi's folder, and no window appears until `float on`.
 
