@@ -239,7 +239,15 @@ impl Floating {
 
     pub fn action(&mut self, action: &'static str) -> Option<OverlayEvent> {
         let (chat, card, view) = self.displayed()?;
-        if action != "open" {
+        if action == "open" {
+            // Give the real window time to come forward before any chat can float.
+            for chat in self.chats.values_mut() {
+                chat.eligible = None;
+            }
+            self.current = None;
+            self.shown = None;
+            self.panel.hide();
+        } else {
             self.chats.remove(&chat);
             self.check();
         }
@@ -530,7 +538,9 @@ mod tests {
             matches!(f.action("open"), Some(OverlayEvent::FloatButton { chat, card: 1, view, .. })
             if chat == "a" && view == "previous")
         );
-        f.choose(ready + QUIET);
         assert!(f.displayed().is_none());
+        assert!(f.current.is_none());
+        assert_eq!(f.chats.len(), 2);
+        assert!(f.chats.values().all(|chat| chat.eligible.is_none()));
     }
 }

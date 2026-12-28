@@ -5,6 +5,7 @@ mod desktop;
 mod floating;
 mod gfx;
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::mem::size_of;
@@ -403,6 +404,7 @@ fn ease_out_cubic(t: f32) -> f32 {
 
 struct SessionOverlay {
     target_hwnd: HWND,
+    location_hook: Option<HWINEVENTHOOK>,
     glass_hwnd: HWND,
     bar_hwnd: HWND,
     banner_hwnd: HWND,
@@ -446,7 +448,58 @@ enum SurfaceKind {
     Banner,
 }
 
-static mut APP_PTR: *mut AppState = std::ptr::null_mut();
+// The hooks and windows run on the UI thread. COM can pump messages even
+// inside a desktop check. Finish the current borrow, then read fresh bounds.
+struct Dispatch<T> {
+    state: RefCell<Option<T>>,
+    changed: Cell<bool>,
+}
+
+impl<T> Dispatch<T> {
+    const fn new() -> Self {
+        Self {
+            state: RefCell::new(None),
+            changed: Cell::new(false),
+        }
+    }
+
+    fn run<R>(&self, work: impl FnOnce(&mut T) -> R, tick: fn(&mut T)) -> Option<R> {
+        let Ok(mut slot) = self.state.try_borrow_mut() else {
+            self.changed.set(true);
+            return None;
+        };
+        let app = slot.as_mut()?;
+        let result = work(app);
+        while self.changed.replace(false) {
+            tick(app);
+        }
+        Some(result)
+    }
+}
+
+thread_local! {
+    static APP: Dispatch<AppState> = const { Dispatch::new() };
+}
+
+fn with_app<R>(work: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+    APP.with(|ui| ui.run(work, AppState::tick))
+}
+
+#[test]
+fn changes_during_work_run_one_more_tick() {
+    let ui = Dispatch::new();
+    ui.state.replace(Some(0));
+    let tick = |n: &mut i32| *n += 1;
+    ui.run(
+        |n| {
+            assert!(ui.run(tick, tick).is_none());
+            assert!(ui.run(tick, tick).is_none());
+            assert_eq!(*n, 0);
+        },
+        tick,
+    );
+    assert_eq!(ui.state.take(), Some(1));
+}
 
 fn emit_event(out: &Mutex<io::Stdout>, ev: &OverlayEvent) {
     if let Ok(line) = serde_json::to_string(ev) {
@@ -730,10 +783,24 @@ impl SessionOverlay {
     }
 }
 
+fn watch(event: u32, pid: u32, thread: u32) -> HWINEVENTHOOK {
+    unsafe {
+        SetWinEventHook(
+            event,
+            event,
+            None,
+            Some(window_changed),
+            pid,
+            thread,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    }
+}
+
 // DWM cloaks owned popups with their owner. A plain ShowWindow(SW_HIDE)
 // does not, so also withdraw them on the visibility event, before the next tick.
 unsafe extern "system" fn window_changed(
-    _: HWINEVENTHOOK,
+    hook: HWINEVENTHOOK,
     event: u32,
     hwnd: HWND,
     object: i32,
@@ -741,12 +808,17 @@ unsafe extern "system" fn window_changed(
     _: u32,
     _: u32,
 ) {
-    if object == 0 && !hwnd.0.is_null() && !APP_PTR.is_null() {
-        let app = &mut *APP_PTR;
+    if object != 0 || hwnd.0.is_null() {
+        return;
+    }
+    with_app(|app| {
         if let Some(session) = app.sessions.get_mut(&(hwnd.0 as u64)) {
             if event != EVENT_OBJECT_LOCATIONCHANGE {
                 session.hide();
-            } else if session.bounds.is_some() && session.reveal_at.is_none() {
+            } else if session.location_hook == Some(hook)
+                && session.bounds.is_some()
+                && session.reveal_at.is_none()
+            {
                 // Follow just this owner, without waiting for the next timer tick.
                 let Some(b) = query_bounds(hwnd).filter(|b| b.w > 0 && b.h > 0) else {
                     session.hide();
@@ -757,7 +829,7 @@ unsafe extern "system" fn window_changed(
                 session.paint(&app.gfx, &app.strings, b, now, app.reduced_motion);
             }
         }
-    }
+    });
 }
 
 fn on_desktop(desktops: &Option<IVirtualDesktopManager>, hwnd: HWND) -> bool {
@@ -862,6 +934,12 @@ impl AppState {
     fn ensure_session(&mut self, wid: u64, app: &str) -> &mut SessionOverlay {
         if !self.sessions.contains_key(&wid) {
             let target_hwnd = HWND(wid as usize as *mut _);
+            // Location events include every mouse move and caret blink. Never
+            // subscribe globally, even if the target has just disappeared.
+            let mut pid = 0;
+            let thread = unsafe { GetWindowThreadProcessId(target_hwnd, Some(&mut pid)) };
+            let location_hook =
+                (thread != 0 && pid != 0).then(|| watch(EVENT_OBJECT_LOCATIONCHANGE, pid, thread));
             // Owned popups inherit the target's DWM cloaking and minimize with it.
             let glass_hwnd = create_layered_window(w!("VixiOverlayGlass"), true, target_hwnd);
             let bar_hwnd =
@@ -876,6 +954,7 @@ impl AppState {
                 wid,
                 SessionOverlay {
                     target_hwnd,
+                    location_hook,
                     glass_hwnd,
                     bar_hwnd,
                     banner_hwnd,
@@ -918,6 +997,9 @@ impl AppState {
             self.hwnd_to_window.remove(&(sess.bar_hwnd.0 as usize));
             self.hwnd_to_window.remove(&(sess.banner_hwnd.0 as usize));
             unsafe {
+                if let Some(hook) = sess.location_hook {
+                    let _ = UnhookWinEvent(hook);
+                }
                 let _ = DestroyWindow(sess.glass_hwnd);
                 let _ = DestroyWindow(sess.bar_hwnd);
                 let _ = DestroyWindow(sess.banner_hwnd);
@@ -926,6 +1008,25 @@ impl AppState {
     }
 
     fn tick(&mut self) {
+        // A command notification can also arrive during a desktop check.
+        // Its command stays in the channel until the next tick.
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            match cmd {
+                OverlayCommand::Window(cmd) => self.handle_cmd(cmd),
+                OverlayCommand::Float { chat, id, message } => {
+                    let wants = self.floating.hear(
+                        chat,
+                        message,
+                        &self.gfx,
+                        &self.strings,
+                        self.reduced_motion,
+                    );
+                    if let Some(id) = id {
+                        emit_event(&self.stdout, &OverlayEvent::Float { id, wants });
+                    }
+                }
+            }
+        }
         self.floating.tick(&self.gfx, &self.strings);
         let now = Instant::now();
         let reconcile = now.duration_since(self.last_reconcile) >= Duration::from_millis(80);
@@ -1672,13 +1773,13 @@ unsafe extern "system" fn wnd_proc(
     if msg == WM_MOUSEACTIVATE {
         return LRESULT(MA_NOACTIVATE as isize);
     }
-    if APP_PTR.is_null() {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    if msg == WM_VIXI_EOF {
+        PostQuitMessage(0);
+        return LRESULT(0);
     }
     if !matches!(
         msg,
         WM_VIXI_CMD
-            | WM_VIXI_EOF
             | WM_TIMER
             | WM_MOUSEMOVE
             | WM_MOUSELEAVE
@@ -1691,30 +1792,43 @@ unsafe extern "system" fn wnd_proc(
     ) {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    if (*APP_PTR).floating.owns(hwnd)
-        && !(*APP_PTR).interactive
-        && matches!(
-            msg,
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
-        )
-    {
-        return LRESULT(0);
-    }
-    if msg == WM_RBUTTONUP && (*APP_PTR).floating.owns(hwnd) {
+    if msg == WM_RBUTTONUP {
         // TrackPopupMenu runs a nested message loop. Do not borrow AppState across it.
-        let strings = (*APP_PTR).strings.clone();
-        let shown = (*APP_PTR).floating.displayed();
+        let Some((strings, shown)) = with_app(|app| {
+            (app.interactive && app.floating.owns(hwnd))
+                .then(|| (app.strings.clone(), app.floating.displayed()))
+        })
+        .flatten() else {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        };
         if let Some(action) = floating::menu(hwnd, &strings) {
-            let app = &mut *APP_PTR;
-            if app.floating.displayed() == shown && app.interactive {
-                if let Some(event) = app.floating.action(action) {
-                    emit_click(&app.stdout, &event);
+            with_app(|app| {
+                if app.floating.displayed() == shown && app.interactive {
+                    if let Some(event) = app.floating.action(action) {
+                        emit_click(&app.stdout, &event);
+                    }
                 }
-            }
+            });
         }
         return LRESULT(0);
     }
-    let app = &mut *APP_PTR;
+    with_app(|app| handle_message(app, hwnd, msg, wparam, lparam))
+        .unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn handle_message(
+    app: &mut AppState,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if app.floating.owns(hwnd)
+        && !app.interactive
+        && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP)
+    {
+        return LRESULT(0);
+    }
     if msg == WM_SETTINGCHANGE {
         app.reduced_motion = is_reduced_motion();
     }
@@ -1727,36 +1841,11 @@ unsafe extern "system" fn wnd_proc(
         }
         return LRESULT(0);
     }
+    if msg == WM_VIXI_CMD || (msg == WM_TIMER && wparam.0 == TIMER_TICK) {
+        app.tick();
+        return LRESULT(0);
+    }
     match msg {
-        WM_VIXI_CMD => {
-            while let Ok(cmd) = app.cmd_rx.try_recv() {
-                match cmd {
-                    OverlayCommand::Window(cmd) => app.handle_cmd(cmd),
-                    OverlayCommand::Float { chat, id, message } => {
-                        let wants = app.floating.hear(
-                            chat,
-                            message,
-                            &app.gfx,
-                            &app.strings,
-                            app.reduced_motion,
-                        );
-                        if let Some(id) = id {
-                            emit_event(&app.stdout, &OverlayEvent::Float { id, wants });
-                        }
-                    }
-                }
-            }
-            app.tick();
-            return LRESULT(0);
-        }
-        WM_VIXI_EOF => {
-            PostQuitMessage(0);
-            return LRESULT(0);
-        }
-        WM_TIMER if wparam.0 == TIMER_TICK => {
-            app.tick();
-            return LRESULT(0);
-        }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
@@ -1921,7 +2010,7 @@ fn main() {
         })
         .expect("spawn stdin reader");
 
-    let mut state = Box::new(AppState {
+    let state = AppState {
         floating: floating::Floating::default(),
         desktops: unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok(),
         gfx,
@@ -1933,29 +2022,18 @@ fn main() {
         cmd_rx,
         reduced_motion: is_reduced_motion(),
         last_reconcile: Instant::now(),
-    });
+    };
+    APP.with(|ui| ui.state.replace(Some(state)));
     unsafe {
-        APP_PTR = &mut *state;
         SetTimer(host, TIMER_TICK, 16, None);
     }
 
     let hooks = [
-        EVENT_OBJECT_LOCATIONCHANGE,
         EVENT_OBJECT_HIDE,
         EVENT_OBJECT_CLOAKED,
         EVENT_SYSTEM_MINIMIZESTART,
     ]
-    .map(|event| unsafe {
-        SetWinEventHook(
-            event,
-            event,
-            None,
-            Some(window_changed),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        )
-    });
+    .map(|event| watch(event, 0, 0));
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) }.as_bool() {
         unsafe {
@@ -1964,6 +2042,8 @@ fn main() {
         }
     }
 
+    // Detach before unhooking or destroying windows, which can also call us back.
+    let mut state = APP.with(|ui| ui.state.take()).unwrap();
     unsafe {
         for hook in hooks {
             let _ = UnhookWinEvent(hook);
@@ -1974,6 +2054,5 @@ fn main() {
             state.remove_session(id);
         }
         let _ = DestroyWindow(host);
-        APP_PTR = std::ptr::null_mut();
     }
 }

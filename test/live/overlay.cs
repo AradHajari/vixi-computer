@@ -305,7 +305,10 @@ sealed class Check : Form {
         PostMessage(panel,0x202,IntPtr.Zero,point);
         Wait(120);
         Test("click opens the card and view still shown", action=="open" && clicked=="a" && clickedCard==1);
-        Float(1900,null,"a",false,2);
+        Test("click hides the floating window at once", Panel(title)==IntPtr.Zero);
+        Float(2400,picture,"a",false,2);
+        Test("shown again after settling", Panel(title)!=IntPtr.Zero);
+        Float(2200,null,"b");
         Test("old picture expires", Panel(title)==IntPtr.Zero);
         Float(500,picture,"b");
         Test("new picture shown", Panel(title)!=IntPtr.Zero);
