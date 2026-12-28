@@ -3,13 +3,13 @@
 Vixi v2.1.0 uses newline-delimited JSON objects. `?` marks optional fields. Unix sockets use mode
 `0600` under `~/.vixi-computer` (`0700`).
 
-| Connection                               | Transport                                   | Limit and overflow behaviour                                                                                                                                               |
-| ---------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [MCP client → `vixi-computer mcp`](#mcp) | stdio                                       | Skip input lines over 4 MiB                                                                                                                                                |
-| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe               | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                                                        |
-| Daemon → cua-driver                      | MCP over stdio per session                  | Disconnect above 32 MiB unread output                                                                                                                                      |
-| [Daemon → overlay](#overlay)             | stdio                                       | End process above 65,536 UTF-16 code units per event (macOS Swift, Windows Direct2D `vixi-overlay.exe`, Linux GTK3 `vixi_linux_overlay.py`)                                |
-| [Daemon → native helper](#native-app)    | `app.sock` (macOS) or stdio (Windows/Linux) | 4 MiB per request including newline, 65,536 UTF-16 code units per reply line, 8 MiB for `look` (macOS `app.sock`, Windows `vixi-helper.exe`, Linux `vixi_linux_helper.py`) |
+| Connection                               | Transport                                   | Limit and overflow behaviour                                                                                                                           |
+| ---------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [MCP client → `vixi-computer mcp`](#mcp) | stdio                                       | Skip input lines over 4 MiB                                                                                                                            |
+| [Client → daemon](#daemon)               | `daemon.sock` or Windows pipe               | Disconnect above 4 MiB unread requests or 32 MiB per reply or event                                                                                    |
+| Daemon → cua-driver                      | MCP over stdio per session                  | Disconnect above 32 MiB unread output                                                                                                                  |
+| [Daemon → overlay](#overlay)             | stdio                                       | End process above 65,536 UTF-16 code units per event (macOS Swift, Windows Direct2D `vixi-overlay.exe`, Linux GTK3 `vixi_linux_overlay.py`)            |
+| [Daemon → native helper](#native-app)    | `app.sock` (macOS) or stdio (Windows/Linux) | Per reply line: 65,536 UTF-16 code units on macOS, 512 KiB on Windows, 8 MiB for `look` on both. macOS takes up to 4 MiB per request, newline included |
 
 ## MCP
 
@@ -57,8 +57,8 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 | `stop`               | `{ threadId? }`                          | `{ cancelled, released }`, all sessions if omitted                                    |
 | `views.list`         | `{ threadId }`                           | The session's windows, as [views](#views)                                             |
 | `views.look`         | `{ threadId, view, wish }`               | What one looks like. `wish` is `{ seen?, ms, px }`                                    |
-| `views.show`         | `{ threadId, view }`                     | Brings the real window to the front                                                   |
-| `float`              | [What a session is in](#floating-window) | `{ wants, opened?, isClosed? }`                                                       |
+| `views.show`         | `{ threadId, view }`                     | `{ ok: true }`. Brings the real window to the front                                   |
+| `float`              | [What a session is in](#floating-window) | `{ wants, isPast?, opened?, isClosed? }`                                              |
 | `stream.subscribe`   | `{ windowId, maxFps? }`                  | `{ streamId }`, 0.5–30 fps, default 8                                                 |
 | `stream.ack`         | `{ streamId, seq }`                      | `{ ok }`, false for unowned streams                                                   |
 | `stream.unsubscribe` | `{ streamId }`                           | `{ ok }`, same ownership check                                                        |
@@ -296,7 +296,7 @@ The picture is one snapshot of what belongs to the window: its sheets, popovers 
 windows, its app's menu on it and, from process `overlay`, the panels named `vixi:<windowId>`. Nothing
 else is in it, not even another window of the same app right over it. A sheet or menu that sticks out is
 cut off at the window's edge. On macOS it works on another Space and for a minimized window too,
-there without the overlay.
+there without the overlay. So it does for the windows of a hidden app.
 
 It is JPEG at quality 90 (`sharp: false`), scaled down to `px` pixels across, or at 70 or 40 if it is
 too large. Once the window has looked the same for 0.6 s, one PNG
