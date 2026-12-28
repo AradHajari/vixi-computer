@@ -139,6 +139,7 @@ it.each([
   ["the server says so", (close: () => void) => close(), { mustClear: true }],
   ["the user has just taken it", () => undefined, {}],
   ["it is from another reply", (close: () => void) => close(), { card: 2 }],
+  ["the work is over", (close: () => void) => close(), { isOver: true }],
 ])(
   "lets the last picture go when the next window has been closed and %s",
   async (_, before, more) => {
@@ -417,7 +418,7 @@ it("says what the agent is doing while the window is wanted", async () => {
 });
 
 it("keeps what has been closed for as long as the card in the chat does, or until there is something else", async () => {
-  const { start, said, end, set } = server();
+  const { start, said, session, end, set } = server();
   set({ answer: { wants: true } });
   start();
   await vi.advanceTimersByTimeAsync(600);
@@ -438,6 +439,11 @@ it("keeps what has been closed for as long as the card in the chat does, or unti
   await vi.advanceTimersByTimeAsync(9000);
   expect(said.at(-1)).not.toHaveProperty("kept");
   expect(said.at(-1)).not.toHaveProperty("view");
+  // By then it has gone, and nobody has to find out any more what may stay.
+  const look = vi.spyOn(session, "look");
+  set({ answer: { wants: false } });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(look.mock.calls.length).toBeLessThan(2);
   // It still says that the work is over.
   end();
   await vi.advanceTimersByTimeAsync(92_000);

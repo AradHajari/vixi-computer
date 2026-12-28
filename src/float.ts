@@ -92,8 +92,9 @@ export class Floats {
     const mayStay = last && !state.mustClear && this.mayStay(threadId, last);
     // The server may not know yet that it has been closed, and send a picture of it.
     const hasGone = view ? !window && this.views.hasClosed(view.id) : state.kept === last?.view;
-    if (mayStay && hasGone && last.card === card && !isClosed) {
-      const wants = await this.overlay.float(threadId, { ...last, isWatched });
+    if (mayStay && hasGone && last.card === card && !isOver && !isClosed) {
+      const message = { ...last, hasCard, isWatched, isLost: false };
+      const wants = await this.overlay.float(threadId, message);
       return { wants, ...answer, ...(picture ? { isPast: true } : {}) };
     }
     // Meanwhile the user may have taken the window.
@@ -183,7 +184,7 @@ export function floatFor(
       ({ wants } = answer);
       const { isPast } = answer;
       if (picture && wants && !isPast) shown = now.view!.id;
-      else if (mustClear) shown = undefined;
+      else if (mustClear || !(now.view || kept)) shown = undefined;
       has = wants && isSame && !isPast ? { version: look.version, seen: look.seen } : {};
       if (!wants || isPast || kept) await sleep(wants ? TICK_MS : REST_MS);
     }
