@@ -69,6 +69,13 @@ enum Desk {
     let displays = displays(connection)?.takeRetainedValue() as? [[String: Any]] ?? []
     return Set(displays.flatMap { ($0["Spaces"] as? [[String: Any]] ?? []).compactMap { $0["id64"] as? UInt64 } })
   }
+  /// The windows of a program that are on the screen, from the front to the back.
+  static func order(of program: pid_t) -> [(id: CGWindowID, size: CGSize)] {
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
+    return all.filter { $0[kCGWindowOwnerPID as String] as? pid_t == program }.map {
+      ($0[kCGWindowNumber as String] as! CGWindowID, CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! NSDictionary)!.size)
+    }
+  }
   static func move(_ windows: [CGWindowID], to space: UInt64) { move(connection, windows as CFArray, space) }
 }
 

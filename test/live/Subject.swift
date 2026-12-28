@@ -72,6 +72,10 @@ final class Subject {
       case "hide": app.hide(nil)
       case "show": app.unhideWithoutActivation()
       case "full": window.toggleFullScreen(nil)
+      case "toolbar":
+        window.toolbar = NSToolbar()
+        // In full screen too, where only such a window may lie over another.
+        secret.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
       case "sheet": window.beginSheet(sheet)
       case "unsheet": window.endSheet(sheet)
       case "stage":
@@ -85,6 +89,7 @@ final class Subject {
       // Next to a window in full screen there is room only for one that says so.
       case "guest": window.collectionBehavior = .fullScreenAuxiliary
       case "everywhere": window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+      case "desktops": window.collectionBehavior = .canJoinAllSpaces
       case "somewhere": window.collectionBehavior = .fullScreenPrimary
       case "front":
         app.activate(ignoringOtherApps: true)

@@ -176,6 +176,7 @@ private func checkInPlace() {
   }
   window.does("move 220 200")
   checkPixels()
+  checkParts()
   scene("sheet", late: 0.05) {
     window.does("sheet")
     pause(0.6)
@@ -192,6 +193,61 @@ private func checkInPlace() {
     scene(back, after: 0.9) { window.does(back) }
     checkPicture("after \(back)")
   }
+}
+
+/// The border and the bar are over what belongs to the window, and under any other that the user puts on top of it.
+private func checkOrder(_ name: String, over: CGSize? = nil, under: CGSize? = nil) {
+  let panels = overlay.panels(on: window).filter { Desk.seen($0).isVisible }
+  let place = { (id: CGWindowID) -> Int? in
+    let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
+    return all.firstIndex { $0[kCGWindowNumber as String] as? CGWindowID == id }
+  }
+  let part = { (size: CGSize) in Desk.order(of: window.pid).first { $0.size == size }.flatMap { place($0.id) } }
+  let isRight = wait(1) {
+    let ours = panels.compactMap(place)
+    guard ours.count == panels.count, ours.count >= 2, let its = place(window.id), ours.max()! < its else { return false }
+    let isOver = over.map { part($0).map { ours.max()! < $0 } ?? false } ?? true
+    let isUnder = under.map { part($0).map { $0 < ours.min()! } ?? false } ?? true
+    return isOver && isUnder
+  }
+  check(name, isRight)
+  if !isRight { print("     from the front: the overlay \(panels.compactMap(place)), the app \(Desk.order(of: window.pid).map { ($0.size, place($0.id) ?? -1) })") }
+}
+private let popover = CGSize(width: 200, height: 80)
+private let document = CGSize(width: 300, height: 160)
+
+private func checkParts() {
+  checkOrder("the border is over a popover", over: popover)
+  window.does("sheet")
+  pause(0.6)
+  checkOrder("the border is over a sheet", over: CGSize(width: 400, height: 200))
+  window.does("unsheet")
+  pause(0.6)
+  window.does("cover")
+  checkOrder("the border is under a smaller window of the same app", over: popover, under: document)
+  window.does("uncover")
+}
+
+/// What the user has, or has stopped, has no border from the start.
+private func checkQuietStart() {
+  for state in ["takeover", "stopped"] {
+    overlay.leave(window)
+    wait { overlay.panels(on: window).isEmpty }
+    let film = run { [window, overlay] in try await Film(of: [getpid(), window.pid, overlay.pid], reach: 5) }
+    pause(0.8)
+    overlay.say(["op": "set", "windowId": window.id, "state": state, "app": "Check"])
+    let hasBar = wait(2) { overlay.panels(on: window).contains { Desk.seen($0).isVisible } }
+    pause(0.6)
+    run { await film.stop() }
+    check(
+      "started in \(state): the bar is there, and no border on \(film.count) frames of film",
+      hasBar && film.count > 0 && film.hasWindow && !film.hasSeenBorder)
+  }
+  overlay.leave(window)
+  wait { overlay.panels(on: window).isEmpty }
+  overlay.use(window)
+  wait { overlay.panels(on: window).first.map { Desk.seen($0).isVisible } == true }
+  pause(0.4)
 }
 
 /// macOS takes all windows from their places.
@@ -262,7 +318,8 @@ private func checkElsewhere() {
   window.does("space \(home)")
   checkSpaces("moved away", [home], isHere: false)
   window.does("everywhere")
-  checkSpaces("on all Spaces", [home, other], isHere: true)
+  wait(1) { Desk.spaces(of: window.id).isSuperset(of: [home, other]) }
+  checkSpaces("on all Spaces", Desk.spaces(of: window.id).union([home, other]), isHere: true)
   window.does("somewhere")
   window.does("space \(home)")
 
@@ -273,6 +330,46 @@ private func checkElsewhere() {
     window.does("clean")
   }
   checkSpaces("back", [home], isHere: true)
+}
+
+/// The user has assigned the window to all desktops. The full screen windows of other apps have none of them on their Spaces.
+private func checkAllDesktops() {
+  let home = Desk.here
+  window.does("desktops")
+  if !wait(0.5, until: { Desk.spaces(of: window.id).count > 1 }) { skip("several desktops: there is only one here") }
+  defer {
+    window.does("somewhere")
+    window.does("space \(home)")
+    checkSpaces("on one desktop again", [home], isHere: true)
+  }
+  let desktops = Desk.spaces(of: window.id)
+  checkSpaces("on all desktops", desktops, isHere: true)
+  scene("on all desktops: move", speed: 375, late: 0.05) {
+    for step in 0..<30 {
+      window.does("move \(220 + step * 3) \(200 + step)")
+      pause(0.008)
+    }
+  }
+  window.does("move 220 200")
+  let other = Subject()
+  other.does("close")
+  defer { other.kill() }
+  scene("another app goes to full screen", after: 1) {
+    other.does("stage")
+    wait { Desk.here != home }
+  }
+  let full = Desk.here
+  guard full != home else { return skip("another app goes to full screen: it did not") }
+  check("on all desktops: neither the window nor the border is on the other app's Space", !desktops.contains(full))
+  checkSpaces("on all desktops, the user elsewhere", desktops, isHere: false)
+  startAgain("on all desktops, started from elsewhere", desktops)
+  scene("back from the other app's full screen", late: 0.5) {
+    other.does("unstage")
+    wait { Desk.here == home }
+    pause(0.8)
+    other.does("clean")
+  }
+  checkSpaces("on all desktops, the user back", desktops, isHere: true)
 }
 
 private func startAgain(_ name: String, _ spaces: Set<UInt64>) {
@@ -286,6 +383,7 @@ private func startAgain(_ name: String, _ spaces: Set<UInt64>) {
 private func checkFullScreen() {
   let home = Desk.here
   ui { [ground] in ground.orderFrontRegardless() }
+  window.does("toolbar")
   window.does("front")
   pause(0.3)
   scene("full screen", late: 0.5, after: 1) {
@@ -296,6 +394,14 @@ private func checkFullScreen() {
   guard other != home else { return skip("full screen: macOS refused") }
   checkSpaces("in full screen", [other], isHere: true)
   checkPicture("in full screen")
+  checkOrder("in full screen: the border is over the popover", over: popover)
+  let width = ui { NSScreen.screens[0].frame.width }
+  let toolbar = Desk.order(of: window.pid).map(\.size).first { $0.width == width && $0.height < 120 }
+  check("in full screen: the toolbar is a window of its own", toolbar != nil)
+  checkOrder("in full screen: the border is over the toolbar", over: toolbar)
+  window.does("cover")
+  checkOrder("in full screen: the border is under a smaller window of the same app", over: popover, under: document)
+  window.does("uncover")
   scene("the user leaves the full screen", after: 0.8) {
     // macOS goes to the Space of an ordinary window only.
     ui { [ground] in
@@ -348,8 +454,10 @@ Thread.detachNewThread {
   ui { [ground] in ground.orderFrontRegardless() }
   window.does("raise")
   checkInPlace()
+  checkQuietStart()
   checkMissionControl()
   checkElsewhere()
+  checkAllDesktops()
   checkFullScreen()
   checkEnd()
   overlay.end()
