@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import type { StreamFrame } from "./protocol.ts";
 
 export interface CapturedFrame {
+  readonly pid?: number;
   readonly mime: StreamFrame["mime"];
   /** base64 */
   readonly data: string;
@@ -34,6 +35,7 @@ interface Subscriber {
 
 interface WindowLoop {
   readonly windowId: number;
+  pid?: number;
   readonly subscribers: Map<string, Subscriber>;
   intervalMs: number;
   timer: unknown;
@@ -120,11 +122,19 @@ export class StreamHub {
   }
 
   ack(streamId: string, seq: number): void {
-    const sub = this.byStream.get(streamId)?.subscribers.get(streamId);
-    if (!sub || !Number.isInteger(seq)) return;
+    const loop = this.byStream.get(streamId);
+    const sub = loop?.subscribers.get(streamId);
+    if (!loop || !sub || !Number.isInteger(seq)) return;
     // Cap ack at the last sent sequence so future acks cannot bypass MAX_IN_FLIGHT.
     const clamped = Math.min(seq, sub.seq);
-    if (clamped > sub.acked) sub.acked = clamped;
+    if (clamped > sub.acked) {
+      const wasFull = sub.seq - sub.acked >= MAX_IN_FLIGHT;
+      sub.acked = clamped;
+      if (wasFull && sub.seq - sub.acked < MAX_IN_FLIGHT) {
+        loop.intervalMs = sub.minIntervalMs;
+        this.schedule(loop, 0);
+      }
+    }
   }
 
   /** After an action: capture soon, at full speed. */
@@ -136,9 +146,23 @@ export class StreamHub {
   }
 
   stopAll(): void {
-    for (const loop of this.loops.values()) {
-      for (const sub of loop.subscribers.values()) sub.sink.ended();
-      this.endLoop(loop);
+    for (const windowId of [...this.loops.keys()]) this.end(windowId);
+  }
+
+  /** Whoever watches the window hears that there are no more frames. */
+  end(windowId: number): void {
+    const loop = this.loops.get(windowId);
+    if (!loop) return;
+    const subs = [...loop.subscribers.values()];
+    for (const { streamId } of subs) this.byStream.delete(streamId);
+    loop.subscribers.clear();
+    this.stopLoop(loop);
+    for (const { sink } of subs) {
+      try {
+        sink.ended();
+      } catch {
+        // Isolate sink callback errors.
+      }
     }
   }
 
@@ -147,12 +171,6 @@ export class StreamHub {
     this.scheduler.clearTimeout(loop.timer);
     loop.timer = undefined;
     this.loops.delete(loop.windowId);
-  }
-
-  private endLoop(loop: WindowLoop): void {
-    for (const id of loop.subscribers.keys()) this.byStream.delete(id);
-    loop.subscribers.clear();
-    this.stopLoop(loop);
   }
 
   private schedule(loop: WindowLoop, ms: number): void {
@@ -173,11 +191,10 @@ export class StreamHub {
     }
     loop.running = false;
     if (loop.stopped) return;
-    if (!frame) {
-      for (const sub of loop.subscribers.values()) sub.sink.ended();
-      this.endLoop(loop);
-      return;
-    }
+    // A reused window number must never move a viewer into another process.
+    if (!frame || (loop.pid !== undefined && loop.pid !== frame.pid))
+      return this.end(loop.windowId);
+    if (frame.pid !== undefined) loop.pid = frame.pid;
     const now = this.now();
     const hash = frameHash(frame.data);
     const cursor = this.cursorFor(loop.windowId);
@@ -209,6 +226,7 @@ export class StreamHub {
         at: now,
       });
     }
+    if (loop.subscribers.size === 0 || loop.stopped) return;
     const fastest = Math.min(...[...loop.subscribers.values()].map((s) => s.minIntervalMs));
     loop.intervalMs = changed
       ? fastest

@@ -1,17 +1,23 @@
 // Runs the steps of computer_act, one after another and each in its window. Before a step acts, the cursor the user sees has
 // arrived at what it acts on.
+import type { Focus } from "./appClient.ts";
+import { isBridgeRef, isCalcWindow, isKritaWindow, tryBridgeStep } from "./bridges/index.ts";
 import type { Canvas } from "./canvas.ts";
 import { fail, num, windowArgs, type Args, type Desk, type Run } from "./desk.ts";
+import { linuxInputSafe } from "./driver/linux.ts";
 import {
   NOT_THERE,
   busyWindow,
   failureOf,
   isAddressRefused,
   isElsewhere,
+  isOutside,
   isIgnored,
+  isShort,
   isStale,
   isUnanswered,
   isTakenForHidden,
+  isUnverified,
   isUntyped,
   menuItems,
   missOf,
@@ -22,13 +28,31 @@ import {
 } from "./driver/results.ts";
 import { describeStep } from "./labels.ts";
 import { UserActiveError } from "./leases.ts";
-import { ADDRESS, contains, everyNode, isBlank, type Node } from "./outline.ts";
+import {
+  ADDRESS,
+  contains,
+  everyNode,
+  hasNew,
+  isBlank,
+  listAround,
+  isPressedAt,
+  middleOf,
+  type Node,
+} from "./outline.ts";
 import type { CursorMessage, WindowPoint } from "./overlay.ts";
 import { isPasswordField, spansFields, usesKeyboard, type RawElement } from "./passwords.ts";
 import { PenError, type Click, type KeyPress } from "./pen.ts";
-import { orStopped, pause } from "./presence.ts";
+import { pause } from "./presence.ts";
+import { kindOf } from "./private.ts";
 import { Refused } from "./protocol.ts";
-import { WindowGone, isUnread, type Reader } from "./reader.ts";
+import {
+  WindowGone,
+  checkReadable,
+  isAbortError,
+  isGone,
+  isUnread,
+  type Reader,
+} from "./reader.ts";
 import { isWithinReach, keysOf, rangeOf, type Step } from "./tools.ts";
 import { isDialog, type AppWindow } from "./windows.ts";
 
@@ -78,6 +102,8 @@ export interface StepsOutcome {
   readonly later: () => Promise<ReadonlyArray<AppWindow>>;
   /** The window under one that is closing, once it has closed. */
   readonly under: () => Promise<AppWindow | undefined>;
+  /** Original step indices sent without readback verification (`unverifiable` / `suspected_noop`). */
+  readonly unverified: ReadonlyArray<number>;
   readonly failure?: Failure & { readonly index: number };
 }
 
@@ -102,6 +128,10 @@ interface Circumstances {
   readonly still: () => Promise<boolean>;
   /** The window steps go to by now. */
   readonly latest: () => Promise<AppWindow | undefined>;
+  /** Not by the driver, even if that could do it. */
+  readonly byHand: boolean;
+  /** Marks the current original step as sent without readback verification. */
+  readonly markUnverified?: () => void;
 }
 
 /** By convention: a menu item that ends in an ellipsis, and the keys for Open, Print and Save. */
@@ -124,8 +154,24 @@ const NO_PIXELS =
   "this app takes clicks on x and y only in front. Use a ref, keys or a menu, or try again when they stop";
 
 const IS_REF = /^e\d+$/;
-const TAKES_TEXT = /^(text(field|area)|searchfield|combobox)$/;
+/** LibreOffice and its kin take no click from behind. The driver knows, and asks for the front. */
+const ONLY_IN_FRONT = /libreoffice|openoffice|collabora|soffice|scalc/i;
+const holdsShift = ({ modifiers }: Args) =>
+  Array.isArray(modifiers) && modifiers.some((key) => /^shift$/i.test(String(key)));
+/**
+ * Whether a click says where the next one, which holds Shift, starts from. Soon after a click of its own the driver presses once
+ * more, at no place in the window, and a page then forgets the start.
+ */
+const startsSpan = (step: Step, next: Step | undefined) =>
+  step.tool === "click" && next?.tool === "click" && holdsShift(next.args);
+/** Whether a step writes some text, alone or among other text. */
+const writes = ({ args }: Step, text: unknown) =>
+  String(args.text ?? args.value ?? "").includes(String(text));
+const TAKES_TEXT = /^(text(field|area|box)?|edit|entry|searchfield|combobox)$/;
 const MOST_TIMES = 50;
+/** How often a list is scrolled for something in it, and how far one notch of the wheel goes. */
+const MOST_SCROLLS = 10;
+const NOTCH = 60;
 /** The toolbars F6 may go through on its way to the address box. */
 const MOST_BARS = 12;
 /** One way to do a step may lead to the next, but not on and on. */
@@ -194,7 +240,9 @@ function partsOf(
 interface How {
   readonly last: boolean;
   readonly inForeground?: boolean;
+  readonly directForeground?: boolean;
   readonly byHand?: boolean;
+  readonly markUnverified?: () => void;
 }
 
 /** Follows the steps from window to window: a dialog on top of the window it belongs to, and back when it closes. */
@@ -207,41 +255,67 @@ class Trail {
   private pictured: number;
   /** The windows that were on the screen at the last look. */
   private readonly shown = new Set<number>();
+  /** Windows of the app that already existed when the trail began (never newly opened dialogs after a Space switch). */
+  private readonly initial = new Set<number>();
+  /** Whose each window was when the steps first had to do with it. */
+  private readonly owners = new Map<number, number>();
+  /** Whether the current top window was on screen at the last look (to detect Space switches). */
+  private topShown: boolean;
   private readonly desk: Desk;
 
-  constructor(desk: Desk, start: AppWindow) {
+  /** `named`: the windows that steps name. */
+  constructor(desk: Desk, start: AppWindow, named: ReadonlyArray<number>) {
     this.desk = desk;
+    this.owners.set(start.windowId, start.pid);
+    for (const id of named) this.known(id);
     this.pictured = start.windowId;
-    // Under a dialog is the app's main window.
-    const main = desk.windows.ofApp(start)[0] ?? start;
+    this.topShown = start.isShown;
+    // Only put the app's main window underneath `start` if it shares the same Space (not another Space's window).
+    const peers = desk.windows.ofApp(start);
+    const sameSpace = (w: AppWindow) =>
+      !start.spaceIds?.length ||
+      !w.spaceIds?.length ||
+      w.spaceIds.some((id) => start.spaceIds!.includes(id));
+    const main = peers.find((w) => sameSpace(w)) ?? start;
     this.stack = [...new Set([main.windowId, start.windowId])];
-    this.know(start);
+    this.know(start, true);
+  }
+
+  /** The window with a number, unless that is another app's by now: then the one that was meant is gone. */
+  known(windowId: number): AppWindow | undefined {
+    const window = this.desk.windows.known(windowId);
+    if (window && !this.owners.has(windowId)) this.owners.set(windowId, window.pid);
+    return window?.pid === this.owners.get(windowId) ? window : undefined;
   }
 
   /** The windows that have opened and are still there. */
   get left(): AppWindow[] {
-    const windows = [...this.opened].flatMap((id) => this.desk.windows.known(id) ?? []);
-    return windows.filter(({ isShown }) => isShown);
+    return [...this.opened].flatMap((id) => this.known(id) ?? []).filter(({ isShown }) => isShown);
   }
 
-  /** The window a step goes to when it does not say. */
-  top(step?: Step): AppWindow | undefined {
-    const { windows } = this.desk;
-    if (step && onPicture(step)) return windows.known(this.pictured);
-    return this.stack.flatMap((id) => windows.known(id) ?? []).at(-1);
+  /** The window a step goes to: the one it names and no other, or else the one that is on top. */
+  top(step?: Step, named?: number): AppWindow | undefined {
+    if (named !== undefined) return this.known(named);
+    if (step && onPicture(step)) return this.known(this.pictured);
+    return this.stack.flatMap((id) => this.known(id) ?? []).at(-1);
   }
 
   goTo(windowId: number): void {
     this.pictured = windowId;
     const at = this.stack.indexOf(windowId);
     this.stack = at < 0 ? [windowId] : this.stack.slice(0, at + 1);
-    const window = this.desk.windows.known(windowId);
-    if (at < 0 && window) this.know(window);
+    const window = this.known(windowId);
+    if (window) {
+      this.topShown = window.isShown;
+      if (at < 0) this.know(window, true);
+    }
   }
 
   /** An app's windows are not news. */
-  private know(window: AppWindow): void {
+  private know(window: AppWindow, seedInitial = false): void {
     for (const { windowId, isShown } of this.desk.windows.ofApp(window)) {
+      this.known(windowId);
+      if (seedInitial) this.initial.add(windowId);
       if (isShown) this.shown.add(windowId);
     }
   }
@@ -251,21 +325,49 @@ class Trail {
     const { windows } = this.desk;
     const before = this.stack.at(-1);
     const app = this.top();
-    await windows.list();
+    await windows.listWindows();
+    const appNow = app && this.known(app.windowId);
     // An app may keep a dialog it has closed off the screen, to show it again.
-    const closed = [...this.shown].filter((id) => !windows.known(id)?.isShown);
+    const closed = [...this.shown].filter((id) => !this.known(id)?.isShown);
     for (const id of closed) this.shown.delete(id);
-    // The user may also hide the window under them all, and the steps go on there.
-    this.stack = this.stack.filter(
-      (id, at) => windows.known(id) && (at === 0 || !closed.includes(id)),
-    );
-    for (const window of app ? windows.ofApp(app) : []) {
-      if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window)) continue;
-      if (!window.title && app && (await this.hasKeyboard(app))) continue;
+    // Drop a hidden window from the stack only when the window beneath it is still on screen (so leaving a Space
+    // does not pop the active window or a dialog back to another window).
+    this.stack = this.stack.filter((id, at) => {
+      if (!this.known(id)) return false;
+      if (at === 0) return true;
+      if (!closed.includes(id)) return true;
+      return this.known(this.stack[at - 1]!)?.isShown !== true;
+    });
+    // Keep any on-screen window still in the stack tracked in `shown` (so a dialog surviving a Space round-trip
+    // is properly popped when it later closes, and the active window returning to view is never re-opened).
+    for (const id of this.stack) {
+      if (this.known(id)?.isShown) this.shown.add(id);
+    }
+    const current = appNow ?? app;
+    const peers = current ? windows.ofApp(current) : [];
+    // All before the app is asked anything: by the time it answers, their numbers may be other windows'.
+    for (const { windowId } of peers) this.known(windowId);
+    const isDarwin = this.desk.platform === "darwin";
+    for (const window of peers) {
+      if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window, peers, isDarwin))
+        continue;
+      // Ignore pre-existing windows on other Spaces that appear during a Space switch, while still detecting
+      // genuine newly-opened dialogs even if macOS places them on the user's active Space.
+      if (
+        this.initial.has(window.windowId) &&
+        current?.spaceIds?.length &&
+        window.spaceIds?.length &&
+        !window.spaceIds.some((id) => current.spaceIds!.includes(id))
+      ) {
+        continue;
+      }
+      if (!window.title && current && (await this.hasKeyboard(current))) continue;
       this.shown.add(window.windowId);
       this.stack.push(window.windowId);
       this.opened.add(window.windowId);
     }
+    const nextTop = this.top();
+    if (nextTop) this.topShown = nextTop.isShown;
     return this.stack.at(-1) !== before;
   }
 
@@ -344,8 +446,9 @@ export class StepRunner {
     delayMs: number,
   ): Promise<StepsOutcome> {
     const { windows } = this.desk;
-    const trail = new Trail(this.desk, start);
+    const trail = new Trail(this.desk, start, this.windowsOf(run, steps));
     const used = new Map<number, AppWindow>();
+    const unverified = new Set<number>();
     let foreground = false;
     let moves = false;
     let movedAt = 0;
@@ -361,6 +464,7 @@ export class StepRunner {
       },
       under: async () =>
         (await trail.updateWithin(CLOSE_MS, run.signal)) ? trail.top() : undefined,
+      unverified: [...unverified].sort((a, b) => a - b),
       ...(failure ? { failure } : {}),
     });
     const enter = (window: AppWindow | undefined) => {
@@ -370,23 +474,31 @@ export class StepRunner {
       used.set(window.windowId, window);
       return window;
     };
-    const attempt = async (step: Step, circumstances: Omit<Circumstances, "latest">) => {
-      const isBound = this.windowOf(run, step) !== undefined;
-      const window = enter(trail.top(step));
+    const attempt = async (
+      window: AppWindow | undefined,
+      { step, index }: Task,
+      circumstances: Omit<Circumstances, "latest">,
+    ) => {
+      const wanted = this.windowOf(run, step);
       if (!window) return GONE;
       const latest = async () => {
-        if (!isBound) await trail.update();
-        return enter(trail.top());
+        if (wanted === undefined) await trail.update();
+        return enter(trail.top(undefined, wanted));
       };
       const aimed = await this.aimed(run, window, step, field);
-      const done = await this.perform(run, window, aimed, { ...circumstances, latest }).catch(
-        (error: unknown) => {
-          if (error instanceof WindowGone) return { failure: GONE, foreground: false };
-          return { failure: asFailure(error), foreground: false };
-        },
-      );
+      const done = await this.perform(run, window, aimed, {
+        ...circumstances,
+        latest,
+        markUnverified: () => unverified.add(index),
+      }).catch((error: unknown) => {
+        if (error instanceof WindowGone) return { failure: GONE, foreground: false };
+        return { failure: asFailure(error), foreground: false };
+      });
       foreground ||= done.foreground;
-      if (!done.failure) field = this.fieldAfter(run, window, step, field);
+      if (!done.failure) {
+        run.lastAction = index;
+        field = this.fieldAfter(run, window, step, field);
+      }
       return done.failure;
     };
 
@@ -404,6 +516,7 @@ export class StepRunner {
     for (let at = 0; at < todo.length; at++) {
       const task = todo[at]!;
       const { index, step, ways } = task;
+      run.currentAction = index;
       const isOpen = ways < MOST_WAYS;
       const insert = (steps: ReadonlyArray<Step>) =>
         todo.splice(at + 1, 0, ...steps.map((other) => ({ index, step: other, ways: ways + 1 })));
@@ -414,13 +527,8 @@ export class StepRunner {
       if (wanted !== undefined) trail.goTo(wanted);
       // The keyboard stays with a dialog that has opened since.
       else if (moves) await trail.update();
-      const target = trail.top(step);
-      if (step.tool === "wait") await this.desk.endTurn(run);
-      else if (target) {
-        const refused = await this.desk.takeIfBeside(run, target).catch(asFailure);
-        if (refused) return outcome({ ...refused, index });
-      }
-      // With a dialog on top of the picture's window it means no cell.
+      const target = enter(trail.top(step, wanted));
+      // Rewrite pixel clicks on spreadsheet cells before privacy inspection so rewritten clicks are checked once right before input.
       const isOnTop = target !== undefined && target.windowId === trail.top()?.windowId;
       const cell = isOnTop && (await this.cellUnder(run, target, step));
       if (cell) {
@@ -428,15 +536,50 @@ export class StepRunner {
         todo.splice(at--, todo.length, ...tasksFrom(index, { tool: "click", args }));
         continue;
       }
-      await this.giveKeyboard(run, target, step);
+      // Run display/lock check in parallel with live per-step privacy inspection, awaiting both before any input.
+      const checkPrivacy = async () => {
+        if (!target || step.tool === "wait") return;
+        const blank = this.desk.memory(run).isBlankWindow(target);
+        await this.reader.checkBeforeStep(target, {
+          signal: run.signal,
+          fast: blank,
+          structured: !blank && kindOf(target) === "other",
+        });
+      };
+      try {
+        await Promise.all([this.desk.requireDisplay(), checkPrivacy()]);
+      } catch (error) {
+        if (
+          error instanceof WindowGone &&
+          wanted === undefined &&
+          isOpen &&
+          trail.mayClose &&
+          (await trail.updateWithin(CLOSE_MS, run.signal)) &&
+          (at > 0 || windows.known(start.windowId) !== undefined)
+        ) {
+          todo[at--] = { ...task, ways: ways + 1 };
+          moves = false;
+          continue;
+        }
+        throw error;
+      }
+      if (target && step.tool !== "wait") {
+        const refused = await Promise.all(run.kept.values())
+          .then(() => this.desk.checkKeyboard(target))
+          .then(() => this.giveKeyboard(run, target, step))
+          .then(() => undefined, asFailure);
+        if (refused) return outcome({ ...refused, index });
+      }
       const clicked = isOpen && (await this.clicked(run, target, step, field));
       if (clicked) {
         insert(clicked);
         continue;
       }
-      if (await this.isKeptFromSheet(run, target, step)) {
+      const kept = await this.isKeptFromSheet(run, target, step).catch(asFailure);
+      if (kept === true) {
         return outcome({ code: "", message: KEPT, index });
       }
+      if (kept) return outcome({ ...kept, index });
       // What a click, a key or a menu opens has had the time of the cursor's way here to appear.
       const still = async () => {
         if (!moves) return true;
@@ -444,8 +587,21 @@ export class StepRunner {
         if (isForFocus) await pause(movedAt + FOCUS_MS - this.desk.now(), run.signal);
         return wanted !== undefined || !(await trail.update());
       };
-      const failure = await attempt(step, { last, still });
-      const instead = isOpen && failure && this.instead(run, trail.top(step), step, failure, field);
+      // Else the text of an earlier step would pass for that of this one, if the driver has to be checked on.
+      if (
+        target &&
+        step.tool === "type" &&
+        todo.slice(0, at).some((t) => writes(t.step, step.args.text))
+      ) {
+        await this.reader.refresh(run, target);
+      }
+      const failure = await attempt(target, task, {
+        last,
+        still,
+        byHand: startsSpan(step, next?.step),
+      });
+      const meant = trail.top(step, wanted);
+      const instead = isOpen && failure && this.instead(run, meant, step, failure, field);
       if (instead) {
         insert(instead);
         continue;
@@ -471,6 +627,12 @@ export class StepRunner {
         await trail.update();
         return outcome({ ...failure, index });
       }
+      if (todo[at + 1]?.index !== index) {
+        run.lastAction = index;
+        run.completedSteps = Math.max(run.completedSteps, index + 1);
+        // Step `index` is now complete; any late throw during post-step window refresh is not a failure of step `index`.
+        delete run.currentAction;
+      }
       moves = /click|press|menu/.test(step.tool);
       movedAt = this.desk.now();
       if (opensDialog(step)) await trail.updateWithin(DIALOG_MS, run.signal);
@@ -488,9 +650,14 @@ export class StepRunner {
    * also behind. Not while text is being edited, where a click writes a cell's address into a formula or moves the caret.
    */
   private async cellUnder(run: Run, window: AppWindow, { tool, args }: Step) {
-    const { x, y, window_id: _, ...more } = args;
+    const { x, y, window_id: _, count, modifiers, ...more } = args;
+    const plainCount = count === undefined || count === 1;
+    const plainMods =
+      modifiers === undefined || (Array.isArray(modifiers) && modifiers.length === 0);
     const memory = this.desk.memory(run);
-    if (tool !== "click" || Object.keys(more).length > 0) return undefined;
+    if (tool !== "click" || !plainCount || !plainMods || Object.keys(more).length > 0) {
+      return undefined;
+    }
     const { windowId, bounds } = window;
     const at = memory.nameBox(windowId) && memory.toPoint(windowId, x, y, bounds);
     if (!at) return undefined;
@@ -577,6 +744,7 @@ export class StepRunner {
     // In a new sheet nothing has the keyboard, and keys are lost, until its window is told once more that it is the key one.
     // Nor does a new chart let go of the keyboard before.
     const { pid, windowId } = window;
+    await this.desk.checkKeyboard(window);
     await this.desk.makeKey({ pid, windowId, again: true });
     const isFree = async () => (await this.desk.focus(window)).password !== undefined;
     if ((await this.soon(run, isFree)) || isKeys) return false;
@@ -603,7 +771,9 @@ export class StepRunner {
     const { pen } = desk;
     if (!pen || !frame) return false;
     const press = async (...keys: KeyPress[]) => {
-      await pen.press(window.windowId, { keys }, run.signal);
+      await desk.usePen(run, window, (signal) =>
+        pen.press(window.windowId, { keys }, signal, window.pid),
+      );
       await pause(FOCUS_MS, run.signal);
     };
     const key = (key: string, ...modifiers: string[]): KeyPress => ({ key, modifiers });
@@ -642,6 +812,7 @@ export class StepRunner {
     const memory = this.desk.memory(run);
     const [node] = memory.find(window.windowId, args);
     if (!node?.ref || node.cell || !TAKES_TEXT.test(node.role)) return undefined;
+    if (!memory.token(window.windowId, node, true)) return undefined;
     if (memory.hasPassword(window.windowId) || !(await this.isSilent(window))) return undefined;
     const { ref: _ref, name: _name, role: _role, ...keys } = args;
     const isThere = field?.windowId === window.windowId && field.ref === node.ref;
@@ -674,16 +845,20 @@ export class StepRunner {
       const isNameBox = this.nameBox(run, window, cell) === node.ref;
       // Each names the field: where the keyboard does not go there, nothing is sent to what has it instead.
       const { ref } = node;
+      const value = String(args.value);
       return [
         { tool: "click", args: { ref } },
         { tool: "press", args: { ref, key: all } },
-        { tool: "type", args: { ref, text: String(args.value) } },
+        value.length === 0
+          ? { tool: "press", args: { ref, key: "backspace" } }
+          : { tool: "type", args: { ref, text: value } },
         ...(isNameBox ? [{ tool: "press", args: { ref, key: "return" } } as const] : []),
       ];
     }
     if (tool === "menu") {
       const path = args.path as string[];
       const { at = -1, items = [] } = menuItems(failure) ?? {};
+      if (at < 0 || at >= path.length) return undefined;
       const item = items.find((other) => other !== path[at] && plain(other) === plain(path[at]));
       return item === undefined
         ? undefined
@@ -719,35 +894,101 @@ export class StepRunner {
     run: Run,
     window: AppWindow,
     step: Step,
-    { last, still, latest }: Circumstances,
+    { last, still, latest, byHand, markUnverified }: Circumstances,
   ): Promise<{ failure?: Failure | undefined; foreground: boolean }> {
     const { desk } = this;
     const done = (failure?: Failure, foreground = false) => ({ failure, foreground });
     if (step.tool === "wait") return done(await this.wait(run, latest, step.args));
-    // The step before may have changed the window's size, and then the pixels of its picture mean nothing.
-    const now = () => desk.windows.known(window.windowId) ?? window;
+    // The step before may have changed the window's size, and then the pixels of its picture mean nothing. But one that has
+    // been closed and opened again since the step began is another window.
+    const now = () => {
+      const current = desk.windows.known(window.windowId);
+      const isIt = current?.windowId === window.windowId && current.pid === window.pid;
+      if (!isIt) throw new WindowGone(window);
+      const target = { ...current, closings: window.closings };
+      desk.checkStillOpen(target);
+      return target;
+    };
     if (step.tool === "draw") {
       if (!(await still())) return done(MOVED);
       return done(await this.canvas.draw(run, now(), step.args));
     }
-    const missing = await this.locate(run, window, step);
+    const missing = await this.locate(run, now(), step);
     if (missing) return done(missing);
 
-    const message = await this.message(run, window, step);
-    const seen = await desk.show(run, window, message);
+    const message = await this.message(run, now(), step);
+    const seen = await desk.show(run, now(), message);
     if (!(await still())) return done(MOVED);
-    const isBlind = () => !desk.memory(run).shot(window.windowId, now().bounds);
+    const current = now();
+    const isBlind = () => !desk.memory(run).shot(current.windowId, current.bounds);
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
-    const watch = seen ? this.accompany(window, message, step) : undefined;
+    const watch = seen ? this.accompany(run, current, message, step) : undefined;
+    const stepHow = markUnverified ? { last, byHand, markUnverified } : { last, byHand };
     try {
-      const failure = await this.send(run, window, step, { last });
+      // Never bypass password checks before routing unqualified keyboard steps to app bridges.
+      if ((isKritaWindow(current) || isCalcWindow(current)) && !isBridgeRef(step.args.ref)) {
+        const pw = await this.typesPassword(run, current, step);
+        if (pw.blocked) return done({ code: PASSWORD_FIELD, message: PASSWORD_ADVICE });
+      }
+      const bridged = await tryBridgeStep(current, step.tool, step.args, run.signal);
+      if (bridged) return done(bridged.failure);
+      const failure = await this.send(run, current, step, stepHow);
       if (!failure || !(isElsewhere(failure) || needsForeground(failure))) return done(failure);
+      if (!desk.canForeground || step.tool === "menu") return done(failure);
+      const isPixelClick =
+        needsForeground(failure) &&
+        !isElsewhere(failure) &&
+        byPixel(step) &&
+        !named(step) &&
+        /^(click|double_click|right_click)$/.test(step.tool);
       const inFront = async () => {
         // Real clicks are coming: none may land on the bar.
         desk.overlay.interactive(false);
         try {
-          if (!(await desk.raise(run, window))) return COVERED;
-          return await this.send(run, window, step, { last, inForeground: true });
+          const targetNow = now();
+          const memory = desk.memory(run);
+          const pixelPoint = byPixel(step)
+            ? memory.toPoint(targetNow.windowId, step.args.x, step.args.y, targetNow.bounds)
+            : undefined;
+          const dropPoint =
+            step.tool === "drag"
+              ? memory.toPoint(targetNow.windowId, step.args.to_x, step.args.to_y, targetNow.bounds)
+              : undefined;
+          if (step.tool === "drag" && !dropPoint) return NO_SCREENSHOT;
+          const checkPoints = [pixelPoint, dropPoint].filter(
+            (pt): pt is WindowPoint => pt !== undefined,
+          );
+          // For pixel clicks where native coverAt proves no higher-layer or same-app window covers the point,
+          // let cua-driver's direct foreground delivery activate and click in one operation (~240 ms vs ~1.4 s).
+          if (isPixelClick && pixelPoint && desk.coverAt) {
+            const clear = await desk.coverAt(
+              { pid: targetNow.pid, windowId: targetNow.windowId, at: pixelPoint },
+              run.signal,
+            );
+            if (clear) {
+              const direct = await this.send(run, now(), step, {
+                last,
+                inForeground: true,
+                directForeground: true,
+                ...(markUnverified ? { markUnverified } : {}),
+              });
+              if (!direct) return undefined;
+              // Never replay if the click may already have been delivered before restore confirmation failed.
+              if (/did not confirm the prior foreground window/i.test(direct.message)) {
+                return direct;
+              }
+              if (!/exact target window did not become focused/i.test(direct.message)) {
+                return direct;
+              }
+              // Nothing was sent; fall back once to explicit raise.
+            }
+          }
+          if (!(await desk.raise(run, now(), checkPoints))) return COVERED;
+          return await this.send(run, now(), step, {
+            last,
+            inForeground: true,
+            ...(markUnverified ? { markUnverified } : {}),
+          });
         } finally {
           desk.overlay.interactive(true);
         }
@@ -768,6 +1009,16 @@ export class StepRunner {
   private async locate(run: Run, window: AppWindow, step: Step): Promise<Failure | undefined> {
     if (!named(step)) return undefined;
     const { args } = step;
+    if (isBridgeRef(args.ref)) return undefined;
+    if (step.tool === "click" && typeof args.ref === "string" && ADDRESS.test(args.ref)) {
+      // Allow cell-address clicks to pass through to an active Calc bridge even when UIA omits grid cells.
+      if (
+        /\b(soffice|scalc|libreoffice)\b/i.test(window.name) ||
+        /LibreOffice Calc/i.test(window.title)
+      ) {
+        return undefined;
+      }
+    }
     const memory = this.desk.memory(run);
     const find = () => memory.find(window.windowId, args);
     const isCurrent = memory.isCurrent(window.windowId, this.desk.drivers.generation);
@@ -808,13 +1059,31 @@ export class StepRunner {
     isRetry = false,
   ): Promise<Failure | undefined> {
     const { desk } = this;
-    if (await this.typesPassword(run, window, step)) {
+    const pw = await this.typesPassword(run, window, step);
+    if (pw.blocked) {
       return { code: PASSWORD_FIELD, message: PASSWORD_ADVICE };
     }
-    const byHand = await this.byHand(run, window, step, how.byHand);
+    if (desk.platform === "linux" && (step.tool === "press" || usesKeyboard(step))) {
+      const memory = desk.memory(run);
+      const [node] = memory.find(window.windowId, step.args);
+      // A press can reach the system focus even when its ref names another control.
+      const targeted = (step.tool === "type" || step.tool === "set_value") && named(step);
+      const field =
+        node !== undefined &&
+        /^(text(field|box|area)?|entry)$/.test(node.role) &&
+        !!memory.token(window.windowId, node, step.tool === "type");
+      if ((targeted && !field) || !(await linuxInputSafe(window.pid, run.signal, targeted))) {
+        return {
+          code: PASSWORD_FIELD,
+          message:
+            "Cannot verify a writable field. Use one window with an editable text field, or let the user type.",
+        };
+      }
+    }
+    const byHand = await this.byHand(run, window, step, how.byHand, pw.focus);
     if (byHand) {
       try {
-        await orStopped(desk.drivers.during(byHand), run.signal);
+        await desk.usePen(run, window, byHand);
       } catch (error) {
         if (!(error instanceof PenError)) throw error;
         // The driver finds its way to more dialogs that belong to another process.
@@ -835,23 +1104,56 @@ export class StepRunner {
     isRetry: boolean,
   ): Promise<Failure | undefined> {
     const { desk } = this;
-    const { inForeground } = how;
+    const { inForeground, directForeground } = how;
     if (step.tool === "menu") {
-      const delivery_mode = inForeground ? "foreground" : "background";
-      const args = { ...windowArgs(window), path: step.args.path, delivery_mode };
-      return failureOf(await desk.drive(run, "invoke_menu", args));
+      // Foreground menu commands can outlast the native keyboard hold.
+      const args = { path: step.args.path, delivery_mode: "background" };
+      return failureOf(await desk.drive(run, "invoke_menu", args, window));
     }
-    const result = await desk.drive(run, "run_steps", {
-      ...windowArgs(window),
-      steps: this.driverSteps(run, window, step, how.last),
-      ...(inForeground ? { foreground_fallback: true } : {}),
-    });
-    const [node] = desk.memory(run).find(window.windowId, step.args);
+    const memory = desk.memory(run);
+    const [node] = memory.find(window.windowId, step.args);
+    if (
+      named(step) &&
+      /^(type|press|set_value)$/.test(step.tool) &&
+      (!node || !memory.token(window.windowId, node, step.tool !== "set_value"))
+    ) {
+      return {
+        code: "stale_observation",
+        message: "the target element has no live token: observe the window first",
+      };
+    }
+    const result = await desk.drive(
+      run,
+      "run_steps",
+      {
+        steps: this.driverSteps(run, window, step, how.last, directForeground === true),
+        ...(inForeground && !directForeground ? { foreground_fallback: true } : {}),
+      },
+      window,
+    );
     const failure =
       failureOf(result) ?? (step.tool === "click" && node?.cell ? missOf(result) : undefined);
-    if (!failure || isRetry) return failure;
+    if (!failure) {
+      if (isUnverified(result)) how.markUnverified?.();
+      return undefined;
+    }
+    if (step.tool === "type" && isShort(failure)) {
+      const before = desk.memory(run).outline(window.windowId);
+      const after = await this.reader.refresh(run, window);
+      if (hasNew(before, after, String(step.args.text))) return undefined;
+    }
+    if (isRetry) return failure;
     if (step.tool === "type" && !named(step) && isTakenForHidden(failure) && window.isShown) {
       return this.send(run, window, step, { ...how, byHand: true }, true);
+    }
+    // In front the driver says it did, and no menu opens.
+    if (step.tool === "right_click" && named(step) && needsForeground(failure)) {
+      return this.send(run, window, step, { ...how, byHand: true }, true);
+    }
+    if (node && isOutside(failure)) {
+      return (await this.reveal(run, window, step))
+        ? this.send(run, window, step, how, true)
+        : (this.hidden(window, node) ?? failure);
     }
     if (!isStale(failure)) return failure;
     // The driver has read the window since. The refs outlast that, if what they mean is still there.
@@ -861,9 +1163,37 @@ export class StepRunner {
     );
   }
 
+  /** Scrolls the list that something is in until it can be seen. A long way off, the agent has to know where it goes. */
+  private async reveal(run: Run, window: AppWindow, step: Step): Promise<boolean> {
+    const { windowId, bounds } = window;
+    const memory = this.desk.memory(run);
+    for (let tries = 0; tries < MOST_SCROLLS; tries++) {
+      const outline = await this.reader.refresh(run, window);
+      const [node] = memory.find(windowId, step.args);
+      if (!node) return false;
+      if (middleOf(node.frame, bounds)) return true;
+      const around = listAround(outline, (other) => other === node, bounds);
+      if (!around) return false;
+      const { list, direction } = around;
+      // Less than a page, or it could be passed over.
+      const amount = Math.max(1, Math.floor((list.frame!.height * 0.6) / NOTCH));
+      const args = { ref: list.ref, direction, amount };
+      const how = { last: true };
+      if (await this.byDriver(run, window, { tool: "scroll", args }, how, true)) return false;
+    }
+    await this.reader.refresh(run, window);
+    const [node] = memory.find(windowId, step.args);
+    return middleOf(node?.frame, bounds) !== undefined;
+  }
+
+  private hidden({ bounds }: AppWindow, { frame, label }: Node): Failure | undefined {
+    if (!bounds || middleOf(frame, bounds)) return undefined;
+    return { code: "", message: `${JSON.stringify(label)} is out of sight: scroll to it first` };
+  }
+
   /** Whether an app never says what has its keyboard. The driver then cannot check what it types, and types nothing. */
   private async isSilent(window: AppWindow): Promise<boolean> {
-    if (!this.desk.pen) return false;
+    if (!this.desk.pen || this.desk.pen.capabilities?.press === false) return false;
     await this.desk.focus(window);
     return !this.desk.telling.has(window.pid);
   }
@@ -871,35 +1201,57 @@ export class StepRunner {
   /**
    * How Vixi does a step itself, if it does. Keys, because the driver takes a third of a second for each and turns shortcuts
    * into menu commands, which act on something else than the field with the keyboard. Typing, where the driver cannot check
-   * it. And everything with a place on the picture, where the app does not say what is in its window.
+   * it. And clicks on the picture, because the driver loses them where another window covers the place, says nothing of it,
+   * and makes two of three. It keeps those on a button, which it presses without a mouse, and those that hold Shift: from
+   * behind, text and lists take them for a click without it, and select nothing up to there.
    */
   private async byHand(
     run: Run,
     window: AppWindow,
     step: Step,
-    mustType = false,
-  ): Promise<(() => Promise<void>) | undefined> {
+    must = false,
+    recentFocus?: Focus,
+  ): Promise<((signal: AbortSignal) => Promise<void>) | undefined> {
     const { desk } = this;
     const { pen } = desk;
     const { tool, args } = step;
     if (!pen || !/^(hover|click|double_click|right_click|type|press)$/.test(tool)) return undefined;
+    const isClickTool = /^(hover|click|double_click|right_click)$/.test(tool);
+    if (isClickTool && pen.capabilities?.click === false) return undefined;
+    if (!isClickTool && pen.capabilities?.press === false) return undefined;
     const memory = desk.memory(run);
     const { windowId } = window;
     const at = memory.toPoint(windowId, args.x, args.y, window.bounds);
     const click = (at: WindowPoint, count: Click["count"], isRight = false) => {
       const modifiers = (args.modifiers ?? []) as string[];
-      return () => pen.click(windowId, { at, count, isRight, modifiers }, run.signal);
+      return (signal: AbortSignal) =>
+        pen.click(windowId, { at, count, isRight, modifiers }, signal, window.pid);
     };
     if (tool === "hover") return at && click(at, 0);
-    if (named(step)) return undefined;
+    if (named(step)) {
+      const [node] = memory.find(windowId, args);
+      const isInText = must && tool === "right_click" && node && TAKES_TEXT.test(node.role);
+      const middle = isInText && middleOf(node.frame, window.bounds);
+      return middle ? click(middle, 1, true) : undefined;
+    }
     const outline = memory.outline(windowId) ?? (await this.reader.refresh(run, window));
     if (!isBlank(outline)) {
-      if (at || window.layer !== 0) return undefined;
-      const isForDriver = async () =>
-        !(await this.isSilent(window)) && !(await desk.focus(window)).fileDialog;
-      if (tool === "type" && !mustType && (await isForDriver())) return undefined;
+      if (window.layer !== 0) return undefined;
+      const isSheet = ONLY_IN_FRONT.test(window.appId) || memory.nameBox(windowId) !== undefined;
+      const isMany = tool === "double_click" || (num(args.count) ?? 1) > 1;
+      const isDriverClick = (at: WindowPoint) =>
+        isSheet || (!isMany && (holdsShift(args) || (!must && isPressedAt(outline, at))));
+      if (at && isDriverClick(at)) return undefined;
+      const isForDriver = async () => {
+        const focus = recentFocus ?? (await desk.focus(window));
+        return desk.telling.has(window.pid) && !focus.fileDialog;
+      };
+      if (tool === "type" && !must && (await isForDriver())) return undefined;
     }
-    if (at) return click(at, tool === "double_click" ? 2 : 1, tool === "right_click");
+    const count = tool === "double_click" ? 2 : ((args.count ?? 1) as Click["count"]);
+    if (at) return click(at, count, tool === "right_click");
+    // Never fall through to key presses for click tools if pixel-to-point mapping returned undefined.
+    if (tool !== "type" && tool !== "press") return undefined;
     const [key = "", ...held] = keysOf(String(args.key)).reverse();
     const press: KeyPress[] =
       tool === "type"
@@ -908,11 +1260,18 @@ export class StepRunner {
             key: held.length > 0 ? key.toLowerCase() : key,
             modifiers: held.reverse(),
           });
-    return () => pen.press(windowId, { keys: press, mouse: memory.mouse(windowId) }, run.signal);
+    return (signal) =>
+      pen.press(windowId, { keys: press, mouse: memory.mouse(windowId) }, signal, window.pid);
   }
 
   /** A step in the driver's words. */
-  private driverSteps(run: Run, { windowId }: AppWindow, { tool, args }: Step, last: boolean) {
+  private driverSteps(
+    run: Run,
+    { windowId }: AppWindow,
+    { tool, args }: Step,
+    last: boolean,
+    directForeground = false,
+  ) {
     const memory = this.desk.memory(run);
     const node = memory.find(windowId, args)[0];
     const token = node && memory.token(windowId, node, tool !== "set_value");
@@ -923,7 +1282,11 @@ export class StepRunner {
     const settles = last || this.desk.platform !== "darwin";
     const one = (name: string, more: Args, waits = settles) => ({
       tool: name,
-      args: { ...more, ...(waits || name === "move_cursor" ? {} : { post_action_wait: "none" }) },
+      args: {
+        ...more,
+        ...(directForeground ? { delivery_mode: "foreground" } : {}),
+        ...(waits || name === "move_cursor" ? {} : { post_action_wait: "none" }),
+      },
     });
     switch (tool) {
       case "type":
@@ -974,7 +1337,7 @@ export class StepRunner {
     for (const until = desk.now() + (num(args.timeout_ms) ?? WAIT_MS); ;) {
       const window = await latest();
       if (!window) return GONE;
-      desk.pointer.follow(window.windowId, { action: "move", label: desk.words.working });
+      desk.pointer.follow(run, window.windowId, { action: "move", label: desk.words.working });
       const { title, nodes } = await this.reader.refresh(run, window);
       const texts = [title, ...[...everyNode(nodes)].map((n) => `${n.label} ${n.value ?? ""}`)];
       const there = texts.some((text) => text.toLowerCase().includes(part));
@@ -1000,7 +1363,8 @@ export class StepRunner {
     const [node] = memory.find(windowId, args);
     const { at: named, to, last } = memory.target(windowId, tool, args, bounds);
     const area = tool === "type" && node?.role === "textarea" ? node.frame : undefined;
-    const asks = (tool === "type" || tool === "press") && (!named || area);
+    const asks =
+      (tool === "type" || tool === "press") && !memory.isBlankWindow(window) && (!named || area);
     const focus = asks ? (await this.desk.focus({ pid, windowId })).at : undefined;
     const at = named && !(area && focus && contains(area, focus)) ? named : (focus ?? last);
     return {
@@ -1015,9 +1379,14 @@ export class StepRunner {
    * Keeps the cursor true while a step runs: along with text that fills one cell or field after another, and otherwise
    * "Still working…" after a while. Returns what ends it.
    */
-  private accompany({ pid, windowId }: AppWindow, message: CursorMessage, { args }: Step) {
+  private accompany(
+    run: Run,
+    { pid, windowId }: AppWindow,
+    message: CursorMessage,
+    { args }: Step,
+  ) {
     const { pointer, focus } = this.desk;
-    if (!/[\t\n]./s.test(String(args.text ?? ""))) return pointer.stillWorking(windowId);
+    if (!/[\t\n]./s.test(String(args.text ?? ""))) return pointer.stillWorking(run, windowId);
     let { at } = message;
     const ended = new AbortController();
     const follow = async () => {
@@ -1027,7 +1396,7 @@ export class StepRunner {
         if (ended.signal.aborted || !now) return;
         // Said again now and then, or the cursor would go back to rest.
         if (now.x === at?.x && now.y === at.y && quiet * FOLLOW_MS < 400) continue;
-        pointer.follow(windowId, { ...message, at: (at = now) });
+        pointer.follow(run, windowId, { ...message, at: (at = now) });
         quiet = 0;
       }
     };
@@ -1041,36 +1410,77 @@ export class StepRunner {
    * Whether a step would type, or paste, into a password field. Asked as the step is about to run: a click, a Tab or the page
    * itself may have moved the keyboard since the agent last looked.
    */
-  private async typesPassword(run: Run, window: AppWindow, step: Step): Promise<boolean> {
+  private async typesPassword(
+    run: Run,
+    window: AppWindow,
+    step: Step,
+  ): Promise<{ readonly blocked: boolean; readonly focus?: Focus }> {
     const { pid, windowId } = window;
-    if (!usesKeyboard(step)) return false;
-    const [node] = this.desk.memory(run).find(windowId, step.args);
-    if (node?.password) return true;
-    if (step.tool === "set_value") return false;
+    if (!usesKeyboard(step)) return { blocked: false };
+    const memory = this.desk.memory(run);
+    const [node] = memory.find(windowId, step.args);
+    if (node?.password) return { blocked: true };
+    if (step.tool === "set_value") return { blocked: false };
+    let recentFocus: Focus | undefined;
     if (spansFields(step)) {
-      // From a cell a Tab goes to the next one.
-      if (!named(step) && (await this.desk.focus({ pid, windowId })).cell) return false;
-    } else {
-      // The driver moves the keyboard to a field that is named, and to nothing else.
-      if (node && TAKES_TEXT.test(node.role)) return false;
-      const { password, fileDialog, at } = await this.desk.focus({ pid, windowId });
-      if (password !== undefined || fileDialog) {
-        return password || this.desk.memory(run).isPasswordAt(windowId, at);
+      // From a cell a Tab goes to the next one — only when focus is verified not to be a password field.
+      if (!named(step)) {
+        recentFocus = await this.desk.focus({ pid, windowId });
+        if (recentFocus.password === true) return { blocked: true, focus: recentFocus };
+        if (recentFocus.password === false && recentFocus.cell) {
+          return { blocked: false, focus: recentFocus };
+        }
       }
-      // Nobody knows what has the keyboard, and a menu command that pastes is rare.
-      if (step.tool === "menu") return false;
+    } else {
+      // The driver moves the keyboard to a named field only when it has a live element_token.
+      if (node && TAKES_TEXT.test(node.role) && memory.token(windowId, node, true)) {
+        return { blocked: false };
+      }
+      recentFocus = await this.desk.focus({ pid, windowId });
+      const { password, fileDialog, at } = recentFocus;
+      if (password !== undefined || fileDialog) {
+        return {
+          blocked: Boolean(password || memory.isPasswordAt(windowId, at)),
+          focus: recentFocus,
+        };
+      }
     }
     // Then a password field anywhere in the window is one too many. Vixi's own session: a read ends the agent's tokens.
-    const look = await this.desk.system("get_window_state", {
-      ...windowArgs(window),
-      include_screenshot: false,
-      tree_format: "elements",
-      max_elements: 2000,
-    });
+    const metaPromise =
+      this.desk.platform === "darwin" && this.desk.windowState
+        ? this.desk
+            .windowState({ pid: window.pid, windowId: window.windowId }, run.signal)
+            .catch((error: unknown) => {
+              if (run.signal.aborted || isAbortError(error)) throw error;
+              return undefined;
+            })
+        : Promise.resolve(undefined);
+    const [look, probe] = await Promise.all([
+      this.desk.system(
+        "get_window_state",
+        {
+          ...windowArgs(window),
+          include_screenshot: false,
+          tree_format: "elements",
+          max_elements: 2000,
+        },
+        { signal: run.signal },
+      ),
+      metaPromise,
+    ]);
+    run.signal.throwIfAborted();
+    if (isGone(look)) throw new WindowGone(window);
     if (look.isError) throw new Refused(fail("driver_error", look.text));
     if (isUnread(look)) {
       throw new Refused(fail("driver_error", "the window cannot be read now: observe it first"));
     }
-    return ((look.data.elements ?? []) as RawElement[]).some(isPasswordField);
+    await checkReadable(this.desk, window, look, run.signal, false, probe);
+    if (look.data.elements_truncated === true || look.data.truncated === true) {
+      return { blocked: true, ...(recentFocus ? { focus: recentFocus } : {}) };
+    }
+    return {
+      blocked: ((look.data.elements ?? []) as RawElement[]).some(isPasswordField),
+      ...(recentFocus ? { focus: recentFocus } : {}),
+    };
   }
 }

@@ -9,23 +9,26 @@ import {
   fail,
   newRun,
   num,
+  refusePrivate,
   str,
-  windowArgs,
   type Args,
   type DeskOptions,
   type Run,
 } from "./desk.ts";
+import type { DriverResult } from "./driver/mcpStdio.ts";
 import { busyWindow } from "./driver/results.ts";
 import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
-import { isBlockedApp, isProtectedApp } from "./policy.ts";
-import { pause } from "./presence.ts";
+import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
+import { orStopped, pause, Turns } from "./presence.ts";
+import { kindOf, privateInTitle } from "./private.ts";
 import {
   Refused,
   type CallerContext,
   type ComputerToolName,
   type ErrorCode,
+  type Read,
   type HealthReport,
   type StreamFrame,
   type ToolOutcome,
@@ -34,42 +37,72 @@ import { Reader, WindowGone, together, type Reading } from "./reader.ts";
 import { PASSWORD_FIELD, StepRunner, type StepsOutcome } from "./steps.ts";
 import { StreamHub, type CapturedFrame } from "./stream.ts";
 import { stepsOf, validateToolArgs } from "./tools.ts";
+import { Views, type Camera } from "./views.ts";
 import { imageSize } from "./windowMemory.ts";
-import type { AppWindow } from "./windows.ts";
+import { blocked, type AppWindow } from "./windows.ts";
 
-const HEALTH_OK_TTL_MS = 60_000;
+/**
+ * How long a good report counts. A Mac's permissions can be taken away at any time. Windows has none, it is asked on each call
+ * anyway whether it is locked, and the report may take seconds there.
+ */
+const HEALTHY_MS = { darwin: 60_000, linux: 60_000, win32: 10 * 60_000 };
 /** How long a step without a visible effect gets to have one after all. */
 const LATE_MS = 250;
-/** How old a list of windows may be for the live view to know what it must not show. */
-const LIST_MS = 3000;
+
+/** What a locked screen stops on a Mac. Elsewhere it stops everything. */
+const NEEDS_DISPLAY: ReadonlySet<ComputerToolName> = new Set([
+  "computer_observe",
+  "computer_act",
+  "computer_app",
+  "computer_clipboard",
+]);
 
 export interface EngineOptions extends DeskOptions {
   readonly streamScheduler?: ConstructorParameters<typeof StreamHub>[0]["scheduler"];
+  /** Reload user-blocked apps (blocked.json) before live stream capture. */
+  readonly reloadBlocked?: () => void;
+  /** Takes the pictures of the live preview. There is none without it. */
+  readonly camera?: Camera;
 }
 
 export class ComputerEngine {
   readonly stream: StreamHub;
+  readonly views: Views;
   private readonly desk: Desk;
   private readonly reader: Reader;
   private readonly apps: Apps;
   private readonly steps: StepRunner;
   private readonly handoffs: Handoffs;
+  private readonly reloadBlocked: (() => void) | undefined;
   /** The calls under way, with their ids. */
   private readonly runs = new Map<Run, string | undefined>();
+  private readonly acts = new Turns();
   private healthyUntil = 0;
 
   constructor(options: EngineOptions) {
+    this.reloadBlocked = options.reloadBlocked;
     this.stream = new StreamHub({
       capture: (windowId) => this.captureWindow(windowId),
       cursorFor: (windowId) => this.streamCursor(windowId),
       ...(options.streamScheduler ? { scheduler: options.streamScheduler } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
-    this.desk = new Desk(options, this.stream);
+    this.desk = new Desk(options, {
+      isWatching: (windowId) => this.stream.isWatching(windowId) || this.views.isWatching(windowId),
+      bump: (windowId) => this.stream.bump(windowId),
+    });
     this.reader = new Reader(this.desk);
     this.apps = new Apps(this.desk, this.reader);
     this.steps = new StepRunner(this.desk, this.reader, new Canvas(this.desk, this.reader));
     this.handoffs = new Handoffs(this.desk);
+    this.views = new Views(
+      this.desk,
+      this.reader,
+      this.handoffs,
+      options.camera,
+      options.reloadBlocked,
+    );
+    this.desk.onEnd.add((windowId, isClosed) => void (isClosed && this.stream.end(windowId)));
     this.desk.overlay.onEvent((event) => this.onOverlay(event));
   }
 
@@ -78,16 +111,40 @@ export class ComputerEngine {
   }
 
   async health(signal?: AbortSignal): Promise<HealthReport> {
+    const report = await this.driverHealth(signal);
+    if (report.platform !== "linux" || !report.ok) return report;
+    const display = await this.desk.linuxDisplay();
+    if (!display) {
+      return {
+        ...report,
+        ok: false,
+        missing: ["display"],
+        actions: setupActions("linux", ["display"]),
+      };
+    }
+    if (display === "wayland") {
+      return {
+        ...report,
+        limitation:
+          "Only X11 apps running through XWayland are visible. Use an X11 session for desktop access.",
+      };
+    }
+    return report;
+  }
+
+  private async driverHealth(signal?: AbortSignal): Promise<HealthReport> {
     const { platform, drivers, now } = this.desk;
     let report: HealthReport = { platform, ok: false, missing: ["driver"] };
     try {
       const driver = await drivers.get(SYSTEM);
       const result = await driver.call("health_report", {}, signal ? { signal } : undefined);
-      if (!result.isError) report = healthFromDriver(result.data, platform);
+      // A structured permissions_pending refusal may also set MCP isError.
+      const health = healthFromDriver(result.data, platform);
+      if (!result.isError || !health.ok) report = health;
     } catch (error) {
       if (signal?.aborted) throw error;
     }
-    this.healthyUntil = report.ok ? now() + HEALTH_OK_TTL_MS : 0;
+    this.healthyUntil = report.ok ? now() + HEALTHY_MS[platform] : 0;
     return { ...report, actions: setupActions(report.platform, report.missing) };
   }
 
@@ -100,6 +157,8 @@ export class ComputerEngine {
   ): Promise<ToolOutcome> {
     const problem = validateToolArgs(name, args);
     if (problem) return fail("invalid", problem);
+    // Status and release finish synchronously. A pipelined Stop must not count them as cancelled work.
+    if (name === "computer_session") return this.session(caller.threadId, args);
     const run = newRun(caller);
     this.runs.set(run, id);
     try {
@@ -118,19 +177,27 @@ export class ComputerEngine {
     }
   }
 
-  private async dispatch(run: Run, name: ComputerToolName, args: Args): Promise<ToolOutcome> {
-    if (name === "computer_session") return this.session(run, args);
+  private async dispatch(
+    run: Run,
+    name: Exclude<ComputerToolName, "computer_session">,
+    args: Args,
+  ): Promise<ToolOutcome> {
     if (this.desk.now() >= this.healthyUntil) {
-      const setup = setupOutcome(this.desk.consent.device, await this.health(run.signal));
+      const setup = setupOutcome(this.desk.consent.device, await this.driverHealth(run.signal));
       if (setup) return setup;
     }
+    if (NEEDS_DISPLAY.has(name) || this.desk.platform !== "darwin") {
+      await this.desk.requireDisplay(args.full_screen === true);
+    }
+    run.signal.throwIfAborted();
     switch (name) {
       case "computer_list":
-        return this.apps.list(str(args.app));
+        return orStopped(this.apps.list(str(args.app)), run.signal);
       case "computer_observe":
         return args.full_screen === true ? this.observeScreen(run, args) : this.observe(run, args);
       case "computer_act":
-        return this.act(run, args);
+        // Two calls of one agent never mix their steps.
+        return this.acts.take(run.caller.threadId, run.signal, () => this.act(run, args));
       case "computer_app":
         return this.apps.act(run, args);
       case "computer_clipboard":
@@ -151,7 +218,7 @@ export class ComputerEngine {
   async stop(threadId?: string): Promise<{ cancelled: number; released: number }> {
     const { consent, control, leases, memories, drivers } = this.desk;
     const mine = [...this.runs.keys()].filter(
-      (run) => !threadId || run.caller.threadId === threadId,
+      (run) => threadId === undefined || run.caller.threadId === threadId,
     );
     for (const run of mine) run.abort();
     const released = leases.release(threadId);
@@ -159,6 +226,7 @@ export class ComputerEngine {
     if (threadId === undefined) {
       memories.clear();
       consent.dropAll();
+      await drivers.close();
     } else {
       memories.delete(threadId);
       consent.dropThread(threadId);
@@ -185,15 +253,45 @@ export class ComputerEngine {
   private async observeScreen(run: Run, args: Args): Promise<ToolOutcome> {
     const { desk } = this;
     const desktop = { appId: "desktop", name: "desktop" };
-    desk.requireConsent(run, desktop, "full_screen", "full_screen");
-    const size = args.high_res === true ? 0 : 1280;
-    const { isError, text, image } = await desk.drive(run, "get_desktop_state", {
-      screenshot_format: args.high_res === true ? "png" : "jpeg",
-      max_image_dimension: size,
-    });
-    if (isError) return fail("driver_error", text);
+    const spent = new Map<string, number>();
+    desk.requireConsent(run, desktop, "full_screen", "full_screen", spent);
+    const refuseSensitive = async () => {
+      await desk.requireDisplay(true);
+      const { shown } = await desk.windows.listSnapshot();
+      for (const window of shown) {
+        refusePrivate(window, privateInTitle(window, window.title));
+        if (isSensitiveBlocked(window)) throw new Refused(blocked(window.name));
+      }
+      for (const app of await desk.onScreen()) {
+        if (isSensitiveBlocked(app)) throw new Refused(blocked(app.name ?? app.appId));
+      }
+      // Inspect visible windows so Finder previews, browser/editor private tabs, and attached documents block full_screen too.
+      for (const window of shown) {
+        if (desk.platform !== "linux" && kindOf(window) === "letters") {
+          await this.reader.checkBeforeStep(window, { signal: run.signal });
+          continue;
+        }
+        await this.reader.checkWindow(window, { signal: run.signal });
+      }
+    };
+    let shot: DriverResult;
+    try {
+      await refuseSensitive();
+      // Always a PNG: the driver refuses to be told a format here.
+      shot = await desk.drive(run, "get_desktop_state", {
+        max_image_dimension: args.high_res === true ? 0 : 1280,
+      });
+      // A prompt may have come up while the picture was taken.
+      await refuseSensitive();
+    } catch (error) {
+      // Stop takes an approval away, and it stays away.
+      if (!run.signal.aborted) desk.consent.giveBack(spent);
+      throw error;
+    }
+    const { isError, text, image } = shot;
+    if (isError || !image) return fail("driver_error", text || "No picture was returned.");
     desk.consent.audit({ type: "observe", threadId: run.caller.threadId, appId: "desktop" });
-    return { status: "ok", result: image ? { screenshots: [image] } : {} };
+    return { status: "ok", result: { screenshots: [image] } };
   }
 
   private async act(run: Run, args: Args): Promise<ToolOutcome> {
@@ -213,10 +311,57 @@ export class ComputerEngine {
     const windows = [...new Set([start, ...named])];
     desk.take(run, windows, "act", true);
 
-    const outcome = await this.steps
-      .run(run, start, steps, num(args.delay_ms) ?? 0)
-      .finally(() => desk.endTurn(run));
-    const { failure, foreground, used } = outcome;
+    let outcome: StepsOutcome;
+    try {
+      outcome = await this.steps.run(run, start, steps, num(args.delay_ms) ?? 0);
+    } catch (error) {
+      const { lastAction, completedSteps, currentAction } = run;
+      if ((lastAction === undefined && completedSteps === 0) || run.signal.aborted) throw error;
+      const failedIndex = currentAction;
+      const completedCount = completedSteps;
+      desk.audit(run, start, {
+        type: "act",
+        tools: steps.map((step) => step.tool),
+        lastAction,
+        completedCount,
+        ...(failedIndex === undefined ? {} : { failedIndex }),
+        ok: false,
+      });
+      // Do not read any more windows when a safety check interrupted the batch.
+      const detail =
+        failedIndex === undefined
+          ? `${completedCount} step(s) completed, post-step window check failed`
+          : `${completedCount} step(s) completed, interrupted at step ${failedIndex}`;
+      const progress =
+        lastAction !== undefined
+          ? `Step ${lastAction} (${steps[lastAction]?.tool}) ran at least in part (${detail}). Check the window before continuing. Do not repeat completed actions.`
+          : failedIndex !== undefined
+            ? `Step ${failedIndex} (${steps[failedIndex]?.tool}) was interrupted (${detail}). Check the window before continuing. Do not repeat completed actions.`
+            : `${completedCount} step(s) completed, but refreshing windows afterwards failed. Check the window before continuing. Do not repeat completed actions.`;
+      const partial = {
+        completedCount,
+        ...(failedIndex === undefined ? {} : { failedIndex }),
+      };
+      if (error instanceof Refused) {
+        const refusal = error.outcome;
+        if (refusal.status === "consent_required")
+          return { ...refusal, ...partial, noRetry: true, message: progress };
+        if (refusal.status === "setup_required")
+          return { ...refusal, ...partial, message: progress };
+        if (
+          refusal.status === "blocked" ||
+          refusal.status === "not_found" ||
+          refusal.status === "handoff" ||
+          refusal.status === "error"
+        ) {
+          return { ...refusal, ...partial, message: `${progress} ${refusal.message}` };
+        }
+      }
+      if (error instanceof UserActiveError)
+        return { ...fail("user_active", `${progress} ${error.message}`), ...partial };
+      return { ...fail("driver_error", progress), ...partial };
+    }
+    const { failure, foreground, used, unverified } = outcome;
     desk.audit(run, start, {
       type: "act",
       tools: steps.map((step) => step.tool),
@@ -224,38 +369,67 @@ export class ComputerEngine {
       foreground,
       ok: !failure,
     });
-    const seen = await this.after(run, start, outcome, args);
-    if (!failure)
-      return { status: "ok", result: { ...(foreground ? { foreground } : {}), ...seen } };
+    const { read: seen, changed } = await this.after(run, start, outcome, args);
+    if (!failure) {
+      const uncertain = unverified.length > 0 && !changed;
+      const note = uncertain
+        ? `Note: step ${unverified.join(", ")} was sent without readback verification and the window did not change; verify before repeating.`
+        : undefined;
+      return {
+        status: "ok",
+        result: {
+          ...(foreground ? { foreground } : {}),
+          ...(uncertain ? { unverified, note } : {}),
+          ...seen,
+        },
+      };
+    }
     const { index } = failure;
     const reason = this.steps.reason(failure, used.at(-1));
     const which = `step ${index} (${steps[index]?.tool})`;
+    const counts = {
+      completedCount: index,
+      failedIndex: index,
+      ...(unverified.length > 0 ? { unverified } : {}),
+    };
     if (failure.code === PASSWORD_FIELD) {
       return {
         status: "handoff",
         message: `${which} did not run, ${index} before it did. ${reason}`,
+        ...counts,
         seen,
       };
     }
     const message = `${which} failed, ${index} before it ran: ${reason}`;
-    return { ...fail(codeOf(failure.code), message), seen };
+    return { ...fail(codeOf(failure.code), message), ...counts, seen };
   }
 
   /** What the agent sees after its steps: what they opened, and what changed in the windows they were in. */
-  private async after(run: Run, start: AppWindow, outcome: StepsOutcome, args: Args) {
+  private async after(
+    run: Run,
+    start: AppWindow,
+    outcome: StepsOutcome,
+    args: Args,
+  ): Promise<{ readonly read: Read; readonly changed: boolean }> {
     const { desk, reader } = this;
     const { opened, used, failure } = outcome;
     const top = opened.at(-1);
     // A window with a dialog on it has not changed, and one that has closed is gone or no longer on the screen.
-    const still = used.filter(({ windowId, pid, isShown }) => {
+    const still = used.flatMap(({ windowId, pid, isShown }) => {
       const window = desk.windows.known(windowId);
-      return window && (window.isShown || !isShown) && pid !== top?.pid;
+      const isIt = window?.pid === pid && window.windowId === windowId;
+      return isIt && (window.isShown || !isShown) && pid !== top?.pid ? [window] : [];
     });
     const busy = failure && desk.windows.known(busyWindow(failure.message));
     const windows = busy ? [busy] : [...still, ...opened];
     if (windows.length === 0) {
       const main = desk.windows.ofApp(start)[0];
-      if (!main) return together([{ text: `${start.name} has no window any more`, changed: true }]);
+      if (!main) {
+        return {
+          read: together([{ text: `${start.name} has no window any more`, changed: true }]),
+          changed: true,
+        };
+      }
       windows.push(main);
     }
     const look = { ...lookOf(args), changes: true };
@@ -265,11 +439,17 @@ export class ComputerEngine {
         desk.take(run, [window], "act", false);
         return await reader.read(run, window, look);
       } catch (error) {
+        if (run.signal.aborted) throw error;
         if (error instanceof WindowGone) {
           return { text: `window ${window.windowId} has closed`, changed: true, emptied: true };
         }
-        if (!(error instanceof Refused)) throw error;
-        return { text: `window ${window.windowId}: ${error.reason}`, changed: true };
+        if (error instanceof Refused) {
+          return { text: `window ${window.windowId}: ${error.reason}`, changed: true };
+        }
+        return {
+          text: `window ${window.windowId}: could not read after action (${error instanceof Error ? error.message : String(error)})`,
+          changed: true,
+        };
       }
     };
     const readings: Reading[] = [];
@@ -279,12 +459,27 @@ export class ComputerEngine {
         await pause(LATE_MS, run.signal);
         reading = await read(window);
       }
-      const under = reading.emptied ? await outcome.under() : undefined;
+      const under = reading.emptied
+        ? await outcome.under().catch((error: unknown) => {
+            if (run.signal.aborted) throw error;
+            return undefined;
+          })
+        : undefined;
       readings.push(under ? await read(under) : reading);
     }
     // A dialog may take longer to appear than the steps and the reading took.
-    for (const late of failure || top ? [] : await outcome.later()) readings.push(await read(late));
-    return together(readings);
+    const laterWindows =
+      failure || top || run.signal.aborted
+        ? []
+        : await outcome.later().catch((error: unknown) => {
+            if (run.signal.aborted) throw error;
+            return [];
+          });
+    for (const late of laterWindows) {
+      if (run.signal.aborted) break;
+      readings.push(await read(late));
+    }
+    return { read: together(readings), changed: readings.some((r) => r.changed) };
   }
 
   private async clipboard(run: Run, args: Args): Promise<ToolOutcome> {
@@ -292,17 +487,18 @@ export class ComputerEngine {
     const action = args.action as "read" | "write";
     const clipboard = { appId: "clipboard", name: "clipboard" };
     desk.requireConsent(run, clipboard, `clipboard:${action}`, "clipboard");
-    const { isError, text } =
+    const { isError, text, data } =
       action === "write"
         ? await desk.drive(run, "clipboard_write", { text: args.text })
         : await desk.drive(run, "clipboard_read", { include_text: true });
     desk.audit(run, clipboard, { type: "clipboard", action, ok: !isError });
     if (isError) return fail("driver_error", text);
-    return { status: "ok", result: action === "write" ? {} : together([{ text, changed: true }]) };
+    if (action === "write") return { status: "ok", result: {} };
+    const value = typeof data.text === "string" ? data.text : text;
+    return { status: "ok", result: together([{ text: value, changed: true }]) };
   }
 
-  private async session(run: Run, args: Args): Promise<ToolOutcome> {
-    const { threadId } = run.caller;
+  private async session(threadId: string, args: Args): Promise<ToolOutcome> {
     const { consent, leases, control } = this.desk;
     if (args.action === "status") {
       return {
@@ -315,7 +511,6 @@ export class ComputerEngine {
       };
     }
     if (args.action === "stop") {
-      this.runs.delete(run);
       return { status: "ok", result: await this.stop(threadId) };
     }
     control.releaseThread(threadId);
@@ -326,20 +521,25 @@ export class ComputerEngine {
 
   private onOverlay(event: OverlayEvent): void {
     const { control } = this.desk;
-    if (event.event === "disconnected") return control.redraw();
+    if (event.event === "disconnected") {
+      control.redraw();
+      return this.handoffs.redraw();
+    }
+    if (event.event === "float_button") return;
     const { windowId } = event;
     if (event.event === "window_closed") {
-      this.handoffs.end(windowId, "window_closed");
-      return control.release(windowId);
+      const window = control.held(windowId);
+      return window && this.desk.forget(window);
     }
     switch (event.action) {
       case "stop":
       case "takeover":
         control.take(windowId, event.action === "stop" ? "stopped" : "takeover");
+        this.desk.pointer.hush(windowId);
         for (const run of this.runs.keys()) {
           if (run.held.has(windowId)) run.abort(event.action === "takeover" && TAKEN_OVER);
         }
-        if (event.action === "takeover") this.desk.bringForward(windowId);
+        if (event.action === "takeover") void this.desk.bringForward(windowId);
         return;
       case "handback":
         return control.handBack(windowId);
@@ -353,23 +553,21 @@ export class ComputerEngine {
   // Live view
 
   private async captureWindow(windowId: number): Promise<CapturedFrame | undefined> {
-    const { windows, now } = this.desk;
-    if (!windows.known(windowId) || now() - windows.listedAt > LIST_MS) {
-      await windows.list().catch(() => undefined);
-    }
-    const window = windows.known(windowId);
+    const { windows } = this.desk;
+    const available = () => !this.desk.refusal(windowId) && !this.handoffs.waitingFor(windowId);
+    if (!available()) return undefined;
+    // Reload user blocklist before every stream capture so adding an app to blocked.json ends active streams immediately.
+    this.reloadBlocked?.();
+    await this.desk.requireDisplay();
+    const { shown } = await windows.listSnapshot();
+    const window = shown.find((w) => w.windowId === windowId);
     if (!window || isBlockedApp(window) || isProtectedApp(window)) return undefined;
-    const { image } = await this.desk.system("get_window_state", {
-      ...windowArgs(window),
-      include_accessibility_tree: false,
-      display_only: true,
-      screenshot_format: "jpeg",
-      screenshot_quality: 75,
-      max_image_dimension: 1280,
-    });
-    if (!image) return undefined;
+    refusePrivate(window, privateInTitle(window, window.title));
+    const { image } = await this.reader.checkWindow(window, { picture: true });
+    await this.desk.requireDisplay();
+    if (!image || !available() || windows.known(windowId)?.pid !== window.pid) return undefined;
     const mime = image.mime.includes("jpeg") ? "image/jpeg" : "image/png";
-    return { mime, data: image.data, ...imageSize(image.data) };
+    return { pid: window.pid, mime, data: image.data, ...imageSize(image.data) };
   }
 
   private streamCursor(windowId: number): StreamFrame["cursor"] {

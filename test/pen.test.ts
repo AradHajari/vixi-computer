@@ -7,6 +7,7 @@ import { drawPath } from "../src/pen.ts";
 import { tempDir } from "./helpers.ts";
 
 const servers: NodeNet.Server[] = [];
+let pipeSeq = 0;
 afterEach(() => {
   for (const server of servers.splice(0)) server.close();
 });
@@ -15,7 +16,7 @@ afterEach(() => {
 async function app(serve: (socket: NodeNet.Socket, job: unknown) => void): Promise<AppClient> {
   const path =
     process.platform === "win32"
-      ? `\\\\.\\pipe\\vixi-app-${process.pid}-${servers.length}`
+      ? `\\\\.\\pipe\\vixi-app-${process.pid}-${++pipeSeq}`
       : NodePath.join(tempDir(), "app.sock");
   const server = NodeNet.createServer((socket) => {
     socket.on("error", () => undefined);
@@ -37,6 +38,18 @@ const job = {
   ms: 100,
 };
 const never = new AbortController().signal;
+
+describe("what is on the screen", () => {
+  it("is told by the app, and nothing is made up when that cannot say", async () => {
+    const apps = [{ id: "com.apple.SecurityAgent", name: "SecurityAgent" }];
+    const knows = await app((socket) => socket.end(`${JSON.stringify({ apps })}\n`));
+    expect(await knows.screen()).toEqual([
+      { appId: "com.apple.SecurityAgent", name: "SecurityAgent" },
+    ]);
+    const silent = await app((socket) => socket.end("{}\n"));
+    await expect(silent.screen()).rejects.toThrow("does not say");
+  });
+});
 
 describe("the path of a stroke", () => {
   const corner = [
@@ -181,6 +194,31 @@ describe("the client of the native app", () => {
     leave();
     await other.end();
     expect(other.isOver).toBe(true);
+  });
+
+  it("leaves non-strict keepBack open on a slow ack, while strict letForward rejects and closes", async () => {
+    let serverClosed = false;
+    const slowClient = await app((socket) => {
+      socket.on("close", () => {
+        serverClosed = true;
+      });
+      // Intentionally do not write an immediate ack.
+    });
+    const hold = await slowClient.keepBack({ appId: "com.apple.Notes", pid: 100 });
+    expect(hold.isOver).toBe(false);
+    expect(serverClosed).toBe(false);
+    await hold.end();
+
+    let strictClosed = false;
+    const strictFailClient = await app((socket) => {
+      socket.on("close", () => {
+        strictClosed = true;
+      });
+      socket.write('{"ok":false,"error":"cannot hold"}\n');
+    });
+    await expect(strictFailClient.letForward(true)).rejects.toThrow(/cannot hold/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(strictClosed).toBe(true);
   });
 
   it("hangs up when stopped, which lifts the pen", async () => {

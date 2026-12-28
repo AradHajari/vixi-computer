@@ -28,6 +28,31 @@ const lines = (elements: Raw[], observations?: Raw[], more?: Raw) =>
   write(outline(elements, observations, more), plain).split("\n");
 
 describe("the outline", () => {
+  it("says what a sheet asks, and calls a field by the caption left of it", () => {
+    const sheet = usable("AXSheet", "save");
+    const inSheet = (x: number, y: number) => ({
+      parent_index: sheet.element_index,
+      frame: at(x, y),
+    });
+    expect(
+      lines([
+        sheet,
+        saying("Do you want to keep it?", inSheet(10, 10)),
+        saying("Format:", inSheet(10, 40)),
+        usable("AXPopUpButton", "", { ...inSheet(54, 42), value: "PNG" }),
+        saying("File Size:", inSheet(10, 70)),
+        saying("66 KB", inSheet(54, 70)),
+        usable("AXPopUpButton", "", { ...inSheet(154, 70), value: "None" }),
+      ]),
+    ).toEqual([
+      'sheet e1 "save"',
+      '  text "Do you want to keep it?"',
+      '  popupbutton e2 "Format:" = "PNG"',
+      '  text "File Size:", "66 KB"',
+      '  popupbutton e3 = "None"',
+    ]);
+  });
+
   it("has a line for things of one kind next to each other, and leaves out what only holds them", () => {
     const group = usable("AXGroup", "");
     const inGroup = { parent_index: group.element_index };
@@ -105,6 +130,15 @@ describe("the outline", () => {
     expect(lines([box, ...choices])).toEqual(['combobox e1 "Blend" (one of "Normal", "Burn")']);
   });
 
+  it("shows the menu that a pop-up has open, though it has the same name", () => {
+    const popup = usable("AXPopUpButton", "Format", { value: "PNG" });
+    const menu = usable("AXMenu", "Format", { parent_index: popup.element_index });
+    const items = ["JPEG", "PNG"].map((label) =>
+      usable("AXMenuItem", label, { parent_index: menu.element_index }),
+    );
+    expect(lines([popup, menu, ...items]).join("\n")).toContain('menuitem e3 "JPEG", e4 "PNG"');
+  });
+
   it("gives the cells of two tables in one window refs of their own", () => {
     const table = (name: string) => {
       const holder = usable("AXTable", name);
@@ -140,6 +174,31 @@ describe("the outline", () => {
     const other = icons(60, 110);
     expect(change(before, other)).toBe("+ button e3 at 130,20\n- e1");
     expect(change(other, icons(70, 120))).toBe("~ button e2 at 90,20, e3 at 140,20");
+  });
+
+  it("knows the things of a page again when only its title is another one", () => {
+    const page = (title: string, ...names: string[]) => {
+      const inside = names.map((name) => ({ ...usable("AXButton", name), parent_index: 900 }));
+      return outlineOf(
+        { elements: [{ ...usable("AXWebArea", title), element_index: 900 }, ...inside] },
+        bounds,
+      );
+    };
+    let refs = 0;
+    const next = () => `e${++refs}`;
+    const change = (before: Outline, after: Outline) => {
+      const pairs = pairsOf(before, after);
+      adopt(after, [pairs], next);
+      return writeChanges(before, after, pairs, plain);
+    };
+    const inbox = page("Inbox", "Reply", "Save", "Save");
+    adopt(inbox, [], next);
+    const more = page("Inbox (1)", "Reply", "Save", "Save", "New message");
+    expect(change(inbox, more)).toBe('~ webarea e1 "Inbox (1)"\n+ button e5 "New message"');
+    // Another page is another page, even if one of its buttons has the same name.
+    const other = page("Bank", "Save", "Pay", "Transfer", "Accounts");
+    expect(change(more, other)).not.toContain("~");
+    expect(write(other, plain)).toContain('button e7 "Save"');
   });
 
   it("puts text that cannot be used where it is read", () => {

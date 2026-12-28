@@ -29,28 +29,42 @@ import Carbon.HIToolbox
   private let handedOver = Int64.random(in: 1...Int64.max)
   private let last = -Int64.random(in: 1...Int64.max)
 
-  init() {
-    tap = KeyTap(.cgSessionEventTap) { [weak self] in self?.passes($0) ?? true }
-    guard tap != nil else { return }
+  init?() {
+    guard !IsSecureEventInputEnabled() else { return nil }
+    guard let tap = KeyTap(.cgSessionEventTap, passes: { [weak self] in self?.passes($0) ?? true })
+    else {
+      return nil
+    }
+    self.tap = tap
     Self.latest = self
-    after(Self.limit) { self.isThrough = true }
+    after(Self.limit) { [weak self] in
+      guard let self, !self.isThrough else { return }
+      // Never replay buffered user keys globally while the agent's window may still be in front:
+      // discard buffered events and reopen the tap so subsequent typing reaches whatever is focused.
+      self.held = []
+      self.isThrough = true
+      self.tap?.close()
+    }
   }
 
   /// Hands over what was held back, and what is typed until that has arrived. If the user's window is not back to take it,
   /// nobody gets it.
   func end(isBack: Bool, then done: @escaping () -> Void) {
     whenDone = done
-    if !isBack { held = [] }
+    if !isBack || isThrough {
+      held = []
+      return finish()
+    }
     if held.isEmpty { return finish() }
     handOver()
-    // The end may get lost, for one when a password field has taken the keyboard since.
+    // The end may get lost, for one when a password field has taken the keyboard since: discard any remaining events
+    // rather than posting them globally without a verified destination.
     after(1) { self.finish() }
   }
 
   private func finish() {
     guard let whenDone else { return }
     self.whenDone = nil
-    for event in held { event.post(tap: .cgSessionEventTap) }
     held = []
     isThrough = true
     tap?.close()

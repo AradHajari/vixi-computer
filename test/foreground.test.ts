@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { HOLD_MS, type Front } from "../src/leases.ts";
+import { HOLD_MS, UserActiveError, type Front } from "../src/leases.ts";
+import { PenError } from "../src/pen.ts";
 import { answer, world, type WorldOptions } from "./helpers.ts";
 
 const click = (name: string) => ({ tool: "click", name });
@@ -136,7 +137,7 @@ describe("an app that only takes input in front", () => {
     expect(await call("computer_act", { app: "Notes", steps: [click("Save")] })).toMatchObject({
       code: "user_took_over",
     });
-    expect(at.restored).toEqual([]);
+    expect(at.restored).not.toContainEqual(expect.objectContaining({ pid: safari.pid }));
   });
 
   it("raises the user's window also when their app is in front again by itself", async () => {
@@ -243,6 +244,35 @@ describe("an app that an agent works in", () => {
     expect(happened()).toEqual(["let forward", "keep behind"]);
   });
 
+  it("waits for the next pause if a key came just before the user's keys were held back", async () => {
+    let isFirst = true;
+    const { call, happened, at } = guarded({
+      tools: {
+        run_steps: (args) => {
+          if (args.foreground_fallback) at.front = { pid: 100, windowId: 11 };
+          return refused(args);
+        },
+      },
+      engine: {
+        foreground: {
+          // While Vixi asks which window they are in, they press a key.
+          frontmost: async () => {
+            if (isFirst && happened().includes("run_steps")) [at.idle, isFirst] = [5, false];
+            return at.front;
+          },
+          wait: async () => {
+            at.idle = 5000;
+          },
+        },
+      },
+    });
+    await call("computer_act", save);
+    expect(happened()).toEqual([
+      ...[KEPT, "run_steps", "let forward and hold keys", "keep behind"],
+      ...["let forward and hold keys", "run_steps", "keep behind"],
+    ]);
+  });
+
   it("is kept back again when the native app was started again", async () => {
     const { call, happened, holds } = guarded();
     await call("computer_act", save);
@@ -259,98 +289,267 @@ describe("an app that an agent works in", () => {
 });
 
 describe("another window of the app the user is in", () => {
-  it("asks for a pause again for an app that has to come to the front on the way", async () => {
-    const front = { pid: 100, windowId: 11 };
-    const steps = [52, 11].map((window_id) => ({ ...click("Save"), window_id }));
-    const act = async (comesBack: boolean) => {
-      const made = user(safari, 2000, {
-        tools: {
-          run_steps: (args) => {
-            if (args.window_id === 52) {
-              if (comesBack) made.at.idle = 100;
-              return answer({ steps: [] });
-            }
-            if (args.foreground_fallback) made.at.front = front;
-            return refused(args);
-          },
-        },
-      });
-      return { ...made, outcome: await made.call("computer_act", { steps }) };
-    };
-    const typing = await act(true);
-    expect(typing.outcome).toMatchObject({ code: "user_active" });
-    expect(typing.at.front).toEqual(safari);
-    const away = await act(false);
-    expect(away.outcome.status).toBe("ok");
-    expect(away.at.restored).toEqual([safari]);
-  });
+  const save = { tool: "menu", path: ["File", "Save"] };
+  const downloads = { app: "Safari", window_id: 52 };
+  const act = (step: object) => ({ ...downloads, steps: [step] });
 
-  const downloads = { app: "Safari", window_id: 52, steps: [click("Save")] };
-
-  it("waits for a pause, because the user's keys would follow", async () => {
-    const { call, of, at } = user(safari, 100);
-    expect(await call("computer_act", downloads)).toMatchObject({ code: "user_active" });
+  it("refuses input when the front app cannot be identified", async () => {
+    const makeKey = vi.fn();
+    const { call, of, byHand } = user(safari, 5000, {
+      engine: { makeKey, foreground: { frontmost: async () => undefined } },
+    });
+    for (const step of [save, click("Save"), { tool: "press", key: "a" }]) {
+      expect(await call("computer_act", act(step))).toMatchObject({ code: "user_active" });
+    }
+    expect(makeKey).not.toHaveBeenCalled();
     expect(of("run_steps")).toEqual([]);
-    expect(at.waited).toBeGreaterThan(5000);
+    expect(of("invoke_menu")).toEqual([]);
+    expect(byHand).toEqual([]);
   });
 
-  it("gives the user's window back afterwards", async () => {
-    const { call, at } = user(safari, 2000, {
+  it.each([save, { tool: "press", key: "a" }, { tool: "type", text: "x" }])(
+    "rechecks focus before $tool when the user changes windows during a password check",
+    async (step) => {
+      const focus = vi.fn(async () => {
+        at.front = safari;
+        return { password: false };
+      });
+      const { at, call, of, byHand } = user({ pid: 100, windowId: 11 }, 5000, {
+        engine: { focus },
+      });
+      expect(await call("computer_act", act(step))).toMatchObject({ code: "user_active" });
+      expect(focus).toHaveBeenCalled();
+      expect(of("run_steps")).toEqual([]);
+      expect(of("invoke_menu")).toEqual([]);
+      expect(byHand).toEqual([]);
+    },
+  );
+
+  it.each([100, 1500, 2500, 60000])(
+    "keeps the keyboard in the user's window after %i ms idle",
+    async (idle) => {
+      const makeKey = vi.fn();
+      const letForward = vi.fn();
+      const { call, of, at } = user(safari, idle, {
+        engine: { makeKey, foreground: { letForward } },
+      });
+      for (const step of [
+        save,
+        click("Save"),
+        { tool: "press", key: "cmd+s" },
+        { tool: "type", text: "hello" },
+      ]) {
+        expect(await call("computer_act", act(step))).toMatchObject({ code: "user_active" });
+      }
+      expect(makeKey).not.toHaveBeenCalled();
+      expect(letForward).not.toHaveBeenCalled();
+      expect(at.waited).toBe(0);
+      expect(at.front).toEqual(safari);
+      expect(of("invoke_menu")).toEqual([]);
+      expect(of("run_steps")).toEqual([]);
+      expect(of("bring_to_front")).toEqual([]);
+    },
+  );
+
+  it("keeps reads available and resumes when the user switches apps", async () => {
+    const { call, of, at } = user(safari, 100);
+    expect((await call("computer_observe", downloads)).status).toBe("ok");
+    expect((await call("computer_act", { window_id: 51, steps: [click("Save")] })).status).toBe(
+      "ok",
+    );
+    at.front = { pid: 100, windowId: 11 };
+    expect((await call("computer_act", act(save))).status).toBe("ok");
+    expect(of("invoke_menu")).toMatchObject([{ delivery_mode: "background" }]);
+    expect(at.restored).toEqual([]);
+  });
+
+  it("reports partial progress when a later step would displace the user's window", async () => {
+    const { call, of } = user(safari, 2000);
+    const steps = [11, 52].map((window_id) => ({ ...click("Save"), window_id }));
+    expect(await call("computer_act", { steps })).toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/^step 1 .*1 before it ran/),
+    });
+    expect(of("run_steps")).toHaveLength(1);
+  });
+
+  it("checks again after a driver starts up for a menu or a key", async () => {
+    const notes = { pid: 100, windowId: 11 };
+    const { drivers, call, of, at, byHand } = user(notes, 5000);
+    const get = drivers.get;
+    drivers.get = async (session) => {
+      if (session !== "vixi") at.front = safari;
+      return get(session);
+    };
+    expect(await call("computer_act", act(save))).toMatchObject({ code: "user_active" });
+    expect(of("invoke_menu")).toEqual([]);
+
+    at.front = notes;
+    drivers.get = get;
+    drivers.during = (work) => {
+      at.front = safari;
+      return work();
+    };
+    expect(await call("computer_act", act({ tool: "press", key: "a" }))).toMatchObject({
+      code: "user_active",
+    });
+    expect(byHand).toEqual([]);
+  });
+
+  it("cancels a drawing if the user switches windows while the pen is starting", async () => {
+    const { drivers, call, jobs, at } = user({ pid: 100, windowId: 11 }, 5000);
+    await call("computer_observe", { ...downloads, screenshot: true });
+    drivers.during = (work) => {
+      at.front = safari;
+      return work();
+    };
+    const draw = {
+      tool: "draw",
+      points: [
+        [20, 20],
+        [250, 300],
+      ],
+    };
+    expect(await call("computer_act", act(draw))).toMatchObject({ code: "user_active" });
+    expect(jobs).toEqual([]);
+  });
+
+  it("checks again after the cursor moves", async () => {
+    const frontmost = vi
+      .fn()
+      .mockResolvedValueOnce({ pid: 100, windowId: 11 })
+      .mockResolvedValue(safari);
+    const { call, of } = user(safari, 2000, { engine: { foreground: { frontmost } } });
+    expect(await call("computer_act", act(click("Save")))).toMatchObject({ code: "user_active" });
+    expect(of("run_steps")).toEqual([]);
+  });
+
+  it("does not retry a slow menu in the foreground", async () => {
+    const { call, of } = user(safari, 2000, {
       tools: {
-        run_steps: () => {
-          at.front = { pid: 500, windowId: 52 };
-          return answer({ steps: [] });
-        },
+        invoke_menu: () =>
+          answer({ code: "background_unavailable" }, "background_unavailable", { isError: true }),
       },
     });
-    expect((await call("computer_act", downloads)).status).toBe("ok");
-    expect(at.restored).toEqual([safari]);
+    expect((await call("computer_act", { app: "Notes", steps: [save] })).status).toBe("error");
+    expect(of("invoke_menu")).toMatchObject([{ delivery_mode: "background" }]);
+    expect(of("bring_to_front")).toEqual([]);
   });
 
-  it("is left as soon as the user is back, and the rest waits for their next pause", async () => {
-    const steps = [click("Save"), { tool: "wait", ms: 1 }, click("Save"), click("Save")];
-    const act = async (stays: boolean) => {
-      const made = user(safari, 2000, {
+  it("reports user_active with partial progress when native makeKey or pen refuses mid-click", async () => {
+    let keyCalls = 0;
+    const makeKey = vi.fn(async () => {
+      if (++keyCalls === 2) throw new UserActiveError("another window of this app is in front");
+    });
+    const { call, of } = user({ pid: 200, windowId: 21 }, 2000, { engine: { makeKey } });
+    const steps = [
+      { tool: "type", text: "a", window_id: 11 },
+      { tool: "type", text: "b", window_id: 52 },
+    ];
+    expect(await call("computer_act", { steps })).toMatchObject({
+      code: "user_active",
+      message: expect.stringMatching(/^step 1 .*1 before it ran/),
+    });
+    expect(of("run_steps")).toHaveLength(1);
+
+    const { call: callPen } = user({ pid: 200, windowId: 21 }, 2000, {
+      press: async () => {
+        throw new PenError("user_active", "another window of this app is in front");
+      },
+    });
+    expect(await callPen("computer_act", act({ tool: "press", key: "a" }))).toMatchObject({
+      code: "user_active",
+    });
+  });
+
+  it("disarms the driver's send-back when the user chooses a recently driven app, and cancels if they leave", async () => {
+    vi.useFakeTimers();
+    try {
+      let events: { onChosen?: (front: Front) => void; onLeft?: (pid: number) => void } | undefined;
+      let lastSignal: AbortSignal | undefined;
+      const { call, of, at } = user(safari, 2000, {
         tools: {
-          run_steps: () => {
-            made.at.front = { pid: 500, windowId: 52 };
-            // During the second click.
-            if (made.of("run_steps").length === 2) made.at.idle = 100;
-            return answer({ steps: [] });
+          bring_to_front: (_args, options) => {
+            lastSignal = options?.signal;
+            return answer({});
           },
         },
         engine: {
-          foreground: {
-            wait: async (ms) => {
-              made.log.push(`wait with ${made.at.front.windowId} in front`);
-              if (!stays) made.at.idle += ms;
+          holds: {
+            keepBack: async (_app, keepEvents) => {
+              events = keepEvents;
+              return { isOver: false, end: async () => undefined };
             },
+            letForward: async () => ({ isOver: false, end: async () => undefined }),
           },
         },
       });
-      return { ...made, outcome: await made.call("computer_act", { ...downloads, steps }) };
-    };
-    const paused = await act(false);
-    expect(paused.outcome.status).toBe("ok");
-    // Before the wait, when the user is back, and at the end.
-    expect(paused.at.restored).toEqual([safari, safari, safari]);
-    expect(paused.log).toContain("wait with 51 in front");
-    expect(paused.log).not.toContain("wait with 52 in front");
-    // One who goes on typing keeps the front, and the agent hears how far it got.
-    const typing = await act(true);
-    expect(typing.outcome).toMatchObject({
-      code: "user_active",
-      message: expect.stringMatching(/^step 3 \(click\) failed, 3 before it ran/),
-    });
-    expect(typing.at.front).toEqual(safari);
-    expect(typing.of("run_steps")).toHaveLength(2);
-  });
+      await call("computer_act", { app: "Notes", steps: [click("Save")] });
+      expect(of("bring_to_front")).toEqual([]);
 
-  it("is like any other window when nobody is there, or when it is the user's own", async () => {
-    const away = user(safari, 60_000);
-    expect((await away.call("computer_act", downloads)).status).toBe("ok");
-    const own = user(safari, 100);
-    expect((await own.call("computer_act", { ...downloads, window_id: 51 })).status).toBe("ok");
-    expect([away.at.waited, own.at.waited]).toEqual([0, 0]);
+      // User switched to another app: do not pull Notes forward.
+      events?.onChosen?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toEqual([]);
+
+      // User chose Notes within the driver's send-back window: disarm it.
+      at.front = { pid: 100, windowId: 11 };
+      await vi.advanceTimersByTimeAsync(200);
+      events?.onChosen?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toEqual([{ pid: 100, window_id: 11, session: "vixi" }]);
+      expect(lastSignal?.aborted).toBe(false);
+
+      // If the user leaves Notes immediately while a disarm call is in flight, abort it.
+      await vi.advanceTimersByTimeAsync(200);
+      let releaseSlow!: () => void;
+      const slow = new Promise<void>((resolve) => {
+        releaseSlow = resolve;
+      });
+      at.front = { pid: 100, windowId: 11 };
+      const { call: callSlow, at: atSlow } = user({ pid: 100, windowId: 11 }, 2000, {
+        tools: {
+          bring_to_front: async (_args, options) => {
+            lastSignal = options?.signal;
+            await slow;
+            return answer({});
+          },
+        },
+        engine: {
+          holds: {
+            keepBack: async (_app, keepEvents) => {
+              events = keepEvents;
+              return { isOver: false, end: async () => undefined };
+            },
+            letForward: async () => ({ isOver: false, end: async () => undefined }),
+          },
+        },
+      });
+      atSlow.front = safari;
+      await callSlow("computer_act", { app: "Notes", steps: [click("Save")] });
+      atSlow.front = { pid: 100, windowId: 11 };
+      events?.onChosen?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lastSignal?.aborted).toBe(false);
+      events?.onLeft?.(100);
+      expect(lastSignal?.aborted).toBe(true);
+      releaseSlow();
+
+      // User switched to another window of the same app before bring_to_front sent: do not raise W1 over W2.
+      at.front = { pid: 100, windowId: 12 };
+      await vi.advanceTimersByTimeAsync(200);
+      events?.onChosen?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toHaveLength(1);
+
+      // After the driver's window has expired, no extra bring_to_front is sent.
+      at.front = { pid: 100, windowId: 11 };
+      await vi.advanceTimersByTimeAsync(6000);
+      events?.onChosen?.({ pid: 100, windowId: 11 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(of("bring_to_front")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

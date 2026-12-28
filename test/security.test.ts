@@ -32,6 +32,22 @@ describe("Security & hardening", () => {
     expect(clean.AWS_SECRET_ACCESS_KEY).toBeUndefined();
   });
 
+  it("passes desktop connection settings to the Linux driver without forwarding unrelated driver settings", () => {
+    const desktop = {
+      WAYLAND_DISPLAY: "wayland-0",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      DISPLAY: ":0",
+      XAUTHORITY: "/run/user/1000/auth",
+    };
+    expect(
+      sanitizeDaemonEnv({
+        ...desktop,
+        CUA_DRIVER_RS_ENABLE_WAYLAND: "1",
+        CUA_DRIVER_RS_TELEMETRY_ENABLED: "1",
+      }),
+    ).toEqual(desktop);
+  });
+
   it("hardens the consent page against DNS rebinding, bad/non-ASCII tokens, XSS, cross-site POSTs, replay, and huge bodies", async () => {
     const responded: unknown[] = [];
     const page = await startConsentPage(async (call) => {
@@ -125,7 +141,7 @@ describe("Security & hardening", () => {
     const real = NodePath.join(base, "real");
     const link = NodePath.join(base, "link");
     NodeFS.mkdirSync(real, { mode: 0o700 });
-    NodeFS.symlinkSync(real, link);
+    NodeFS.symlinkSync(real, link, process.platform === "win32" ? "junction" : undefined);
     expect(() => ensurePrivateDir(link)).toThrow(/non-directory/);
   });
 
@@ -161,6 +177,12 @@ describe("Security & hardening", () => {
         ],
       }),
     ).toMatch(/points \[x, y\]/);
+    const click = (args: object) =>
+      validateToolArgs("computer_act", { app: "Calc", steps: [{ tool: "click", ...args }] });
+    expect(click({ x: 1, y: 2, count: 3 })).toBeUndefined();
+    expect(click({ x: 1, y: 2, count: 4 })).toMatch(/count must be an integer from 1 to 3/);
+    expect(click({ ref: "e1", count: 1 })).toBeUndefined();
+    expect(click({ ref: "e1", count: 3 })).toMatch(/needs x and y/);
     expect(validateToolArgs("computer_clipboard", { action: "write" })).toMatch(/text is required/);
   });
 

@@ -52,6 +52,7 @@ const MAX_STROKES = 50;
 const MAX_POINTS = 2000;
 const MAX_STROKE_MS = 10_000;
 const MAX_TIMES = 50;
+const MAX_CLICKS = 3;
 const MAX_WAIT_MS = 60_000;
 
 const target = {
@@ -63,11 +64,16 @@ const step = {
   type: "object",
   properties: {
     tool: { type: "string", enum: STEP_TOOLS },
+    window_id: { type: "integer" },
     ref: { type: "string" },
     text: { type: "string" },
     key: { type: "string" },
     x: { type: "number" },
     y: { type: "number" },
+    to_x: { type: "number" },
+    to_y: { type: "number" },
+    direction: { type: "string", enum: ["up", "down", "left", "right"] },
+    amount: { type: "number" },
   },
   required: ["tool"],
   additionalProperties: true,
@@ -117,7 +123,8 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
       window_ids: {
         type: "array",
         items: { type: "integer" },
-        description: "Several windows in one call.",
+        maxItems: MAX_WINDOWS,
+        description: `Up to ${MAX_WINDOWS} windows in one call.`,
       },
       screenshot,
       high_res,
@@ -135,7 +142,7 @@ export const COMPUTER_TOOLS: ReadonlyArray<ComputerToolSchema> = [
     name: "computer_act",
     description: `Runs a batch of up to ${MAX_STEPS} steps in the background, without the user's mouse or keyboard focus, and returns what changed in each window: no need to observe afterwards. Put everything you already know how to do into one call. It stops at the first step that fails.
 Steps, all flat like {"tool":"click","ref":"e12"}:
-click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers; "B2:D9" as a ref of click selects these cells
+click, double_click, right_click: ref, or name (and role) for what earlier steps will show, or x, y; modifiers; count of click (3 at x, y selects a line or paragraph); "B2:D9" as a ref of click selects these cells
 type: text, ref; a tab or line break in it goes to the next cell or line, so one step fills a table; what you type into a cell is entered
 press: key ("cmd+s", "return"), times, ref
 set_value: ref, value; replaces and confirms a field's text, moves a slider, picks from a pop-up
@@ -180,7 +187,7 @@ A step goes to the window its ref is in, or window_id, or where the step before 
   {
     name: "computer_handoff",
     description:
-      "Hands a window to the user for something only they should do (a password, 2FA, a payment, a system prompt), and waits until they press Continue.",
+      "Asks the user to handle a password, 2FA, payment or system prompt. Tell them which window to open first. The banner waits for Continue without bringing the window forward.",
     inputSchema: schema(
       {
         ...target,
@@ -194,7 +201,7 @@ A step goes to the window its ref is in, or window_id, or where the step before 
   {
     name: "computer_session",
     description:
-      "status: what you hold and what waits for the user. release: let go of your windows. stop: also cancel what is running.",
+      "status: which computer this is, what you hold and what waits for the user. release: let go of your windows. stop: also cancel this session's calls.",
     inputSchema: schema({ action: { type: "string", enum: ["status", "release", "stop"] } }, [
       "action",
     ]),
@@ -222,7 +229,12 @@ function range(args: Readonly<Record<string, unknown>>, key: string, min: number
 }
 
 /** The keys of "cmd+shift+s", the last one of which is not a modifier. A plus sign may be one: "cmd++". */
-export const keysOf = (key: string): string[] => key.trim().split(/(?<=.)\+(?=.)/);
+export const keysOf = (key: string): string[] =>
+  key
+    .trim()
+    .split(/(?<=.)\+(?=.)/)
+    .map((part) => (part === " " ? part : part.trim()))
+    .filter(Boolean);
 
 /** Models leave out a step's tool now and then in a long list. These arguments belong to one tool only. */
 const TELLING = { strokes: "draw", points: "draw", key: "press", path: "menu" } as const;
@@ -301,8 +313,18 @@ function checkStep({ tool, args }: Step): string | undefined {
   if (cells && !isWithinReach(cells)) {
     return `a range goes to the right and down, by at most ${MAX_RANGE} cells`;
   }
+  if (args.modifiers !== undefined) {
+    if (!Array.isArray(args.modifiers) || !args.modifiers.every(isText)) {
+      return "modifiers must be a list of key names";
+    }
+  }
   const whole = given.length === pixels.length;
   const isNamed = NAMED.some((key) => isText(args[key]));
+  if (args.count !== undefined && args.count !== 1) {
+    const odd = range(args, "count", 1, MAX_CLICKS);
+    // Whatever takes several clicks, such as a line of text, is at a point. The driver leaves the count out on a ref.
+    if (odd || !whole) return odd ?? "a count needs x and y, not a ref";
+  }
   switch (tool) {
     case "click":
     case "double_click":
@@ -312,7 +334,7 @@ function checkStep({ tool, args }: Step): string | undefined {
     case "hover":
       return whole ? undefined : `give ${pixels.join(", ")}`;
     case "type":
-      return typeof args.text === "string" ? undefined : "text is required";
+      return typeof args.text === "string" ? range(args, "delay_ms", 0, 2000) : "text is required";
     case "set_value":
       return isNamed && args.value !== undefined ? undefined : "give ref and value";
     case "press":
@@ -326,17 +348,25 @@ function checkStep({ tool, args }: Step): string | undefined {
       if (isOneOf(args.direction, ["up", "down", "left", "right"])) {
         return "direction must be up, down, left or right";
       }
+      if (args.amount !== undefined && (!isNumber(args.amount) || args.amount <= 0)) {
+        return "amount must be a positive number";
+      }
       return whole || given.length === 0 ? undefined : "give both x and y";
     case "draw":
       return checkStrokes(args);
-    case "wait":
+    case "wait": {
+      if (args.text !== undefined && !isText(args.text)) return "text must be a non-empty string";
+      if (args.gone !== undefined && !isText(args.gone)) return "gone must be a non-empty string";
+      if (args.text !== undefined && args.gone !== undefined)
+        return "give either text or gone, not both";
       return (
         range(args, "ms", 0, MAX_WAIT_MS) ??
         range(args, "timeout_ms", 0, MAX_WAIT_MS) ??
-        (args.ms === undefined && !isText(args.text) && !isText(args.gone)
+        (args.ms === undefined && args.text === undefined && args.gone === undefined
           ? "give ms, text or gone"
           : undefined)
       );
+    }
   }
 }
 
@@ -367,6 +397,11 @@ export function validateToolArgs(name: ComputerToolName, raw: unknown): string |
     return "window_id must be a window's id from computer_list";
   }
   if (args.app !== undefined && typeof args.app !== "string") return "app must be a string";
+  for (const flag of ["screenshot", "high_res", "changes", "full_screen"] as const) {
+    if (args[flag] !== undefined && typeof args[flag] !== "boolean") {
+      return `${flag} must be a boolean`;
+    }
+  }
   const targeted = isText(args.app) || args.window_id !== undefined;
   switch (name) {
     case "computer_list":

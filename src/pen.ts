@@ -8,6 +8,7 @@ const SPACING = 4;
 
 export interface PenJob {
   readonly windowId: number;
+  readonly pid?: number | undefined;
   /** In the window's own points. */
   readonly strokes: ReadonlyArray<ReadonlyArray<WindowPoint>>;
   /** From press to release of each stroke, by default as long as its length asks for. An app that is slow to follow takes longer. */
@@ -17,7 +18,7 @@ export interface PenJob {
 /** A click, or without a count only a move of the mouse. */
 export interface Click {
   readonly at: WindowPoint;
-  readonly count: 0 | 1 | 2;
+  readonly count: 0 | 1 | 2 | 3;
   readonly isRight: boolean;
   readonly modifiers: ReadonlyArray<string>;
 }
@@ -34,12 +35,25 @@ export interface Presses {
   readonly mouse?: WindowPoint | undefined;
 }
 
+export interface PenCapabilities {
+  readonly draw?: boolean;
+  readonly click?: boolean;
+  readonly press?: boolean;
+}
+
 /** Each of them rejects with a PenError. */
 export interface Pen {
+  /** Which operations this pen supports (omitted means all). */
+  readonly capabilities?: PenCapabilities;
   /** An abort lifts the pen where it is. */
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void>;
-  click(windowId: number, click: Click, signal: AbortSignal): Promise<void>;
-  press(windowId: number, presses: Presses, signal: AbortSignal): Promise<void>;
+  click(windowId: number, click: Click, signal: AbortSignal, expectedPid?: number): Promise<void>;
+  press(
+    windowId: number,
+    presses: Presses,
+    signal: AbortSignal,
+    expectedPid?: number,
+  ): Promise<void>;
 }
 
 export class PenError extends Error {

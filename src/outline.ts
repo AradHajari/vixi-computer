@@ -32,6 +32,8 @@ export interface Node extends Named {
   /** In the window's own points. Not everything has a place. */
   readonly frame?: Rect;
   readonly cell?: boolean;
+  /** It is in a web page. */
+  readonly web?: boolean;
   readonly children: ReadonlyArray<Node>;
 }
 
@@ -59,6 +61,37 @@ export function parseRect(raw: unknown): Rect | undefined {
 export const contains = ({ x, y, width, height }: Rect, at: WindowPoint) =>
   at.x >= x && at.y >= y && at.x <= x + width && at.y <= y + height;
 
+/** The middle of the part that is in the window: a long text goes on below it. */
+export function middleOf(frame: Rect | undefined, window: Rect | undefined) {
+  if (!frame || !window) return undefined;
+  const [left, top] = [Math.max(frame.x, 0), Math.max(frame.y, 0)];
+  const right = Math.min(frame.x + frame.width, window.width);
+  const bottom = Math.min(frame.y + frame.height, window.height);
+  return right > left && bottom > top
+    ? { x: (left + right) / 2, y: (top + bottom) / 2 }
+    : undefined;
+}
+
+const SCROLLS = /^(outline|list|table|scrollarea|collection)$/;
+
+/** The list something is scrolled out of sight in, and which way it is from there. */
+export function listAround(
+  { nodes }: Outline,
+  isWanted: (node: Node) => boolean,
+  window: Rect | undefined,
+): { list: Node; direction: "up" | "down" } | undefined {
+  const isSeen = (node: Node) => middleOf(node.frame, window) !== undefined;
+  for (const list of [...everyNode(nodes)].toReversed()) {
+    if (!list.ref || !SCROLLS.test(list.role) || !isSeen(list)) continue;
+    const inside = [...everyNode(list.children)];
+    const at = inside.findIndex(isWanted);
+    if (at < 0) continue;
+    const seen = inside.findIndex((node) => node.ref !== undefined && isSeen(node));
+    return isSeen(inside[at]!) ? undefined : { list, direction: at < seen ? "up" : "down" };
+  }
+  return undefined;
+}
+
 /** "AXTextField" and "text field" are the same role to an agent. */
 export const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-]/g, "");
 
@@ -66,13 +99,21 @@ export const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-
 
 /** Only there to hold other things. Without a name they are left out, and what they hold takes their place. */
 const HOLDERS =
-  /^(window|group|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
+  /^(window|sheet|dialog|drawer|popover|group|pane|custom|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
 /** What can be pressed. */
-const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|button)$/;
+const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|splitbutton|button)$/;
+/** What the driver presses without a mouse, and finds by itself at a point. */
+const PRESSED =
+  /^(checkbox|radiobutton|switch|menuitem|menubutton|splitbutton|button|popupbutton|link|hyperlink|disclosuretriangle)$/;
 /** What holds a choice of texts, whether it is open or not. */
 const CHOICE = /^(combobox|popupbutton)$/;
 const CHOICES = 20;
-const FURNITURE = /^(scrollbar|valueindicator|splitter|growarea|ruler|rulermarker|matte)$/;
+/** What a form has a caption for. */
+const FIELD =
+  /^(text(field|area|box)|edit|entry|searchfield|combobox|popupbutton|slider|incrementor|spinner|datefield)$/;
+/** How far from its field a caption is at most. */
+const CAPTION_GAP = 24;
+const FURNITURE = /^(scrollbar|thumb|valueindicator|splitter|growarea|ruler|rulermarker|matte)$/;
 /** What is worth reading without being of any use to a mouse. */
 const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
 /** An agent has the scroll step, the menus and the shortcuts for these. */
@@ -117,9 +158,10 @@ function nodeOf(raw: RawElement, origin: Rect | undefined, children: Node[]): No
     role,
     id: text(raw.automation_id),
     label: raw.subrole === "AXCloseButton" ? "close window" : label || text(raw.help),
-    ...(!shown || (code && code.test(shown)) ? {} : { value: shown }),
+    ...(password || !shown || (code && code.test(shown)) ? {} : { value: shown }),
     notes,
     password,
+    ...(raw.in_web_content === true ? { web: true } : {}),
     ...(box && origin ? { frame: { ...box, x: box.x - origin.x, y: box.y - origin.y } } : {}),
     children,
   };
@@ -132,6 +174,7 @@ function precedes(a: Rect | undefined, b: Rect | undefined): boolean {
   return middle < b.y || (middle <= b.y + b.height && a.x < b.x);
 }
 
+export const isReadOnly = ({ role }: Node) => READABLE.test(role);
 const isLeaf = (node: Node) => node.children.length === 0;
 const says = ({ label, value }: Node) =>
   [label, value === label ? "" : value].filter(Boolean).join(" ");
@@ -148,6 +191,35 @@ function rowOf(node: Node, children: ReadonlyArray<Node>): Node[] {
   return [{ ...node, label, children: [] }];
 }
 
+/** The text left of a field names it, as in most dialogs, and then needs no line of its own. */
+function withCaptions(nodes: Node[]): Node[] {
+  const captions = nodes.filter((node) => node.role === "text" && /[:：]$/.test(says(node)));
+  if (captions.length === 0) return nodes;
+  const captionOf = ({ frame }: Node) =>
+    captions.find((caption) => {
+      if (!frame || !caption.frame) return false;
+      const { x, y, width, height } = caption.frame;
+      const gap = frame.x - x - width;
+      const middle = y + height / 2;
+      return Math.abs(gap) <= CAPTION_GAP && middle > frame.y && middle < frame.y + frame.height;
+    });
+  const named = nodes.map((node) => {
+    const caption = FIELD.test(node.role) && !node.label && captionOf(node);
+    if (!caption) return node;
+    const label = says(caption);
+    const password = node.password || isPasswordField({ role: node.role, label });
+    const notes =
+      password && !node.notes.includes("password") ? [...node.notes, "password"] : node.notes;
+    if (password) {
+      const { value: _redacted, ...rest } = node;
+      return { ...rest, label, password, notes };
+    }
+    return { ...node, label, password, notes };
+  });
+  const names = new Set(named.flatMap(({ role, label }) => (FIELD.test(role) ? label : [])));
+  return named.filter((node) => !captions.includes(node) || !names.has(says(node)));
+}
+
 /** What is worth a line of a node and of everything in it. */
 function worth(node: Node): Node[] {
   if (FURNITURE.test(node.role)) return [];
@@ -159,6 +231,7 @@ function worth(node: Node): Node[] {
   }
   if (node.role === "row") return rowOf(node, children);
   if (HOLDERS.test(node.role)) {
+    children = withCaptions(children);
     // One that cannot be used is known only by what it holds, and that is listed beside it. The developer's name for it is
     // no name, but for a cell.
     const isNamed = node.label && (node.label !== node.id || node.value || isAddress(node.label));
@@ -184,13 +257,24 @@ function worth(node: Node): Node[] {
       return [{ ...node, label: label.slice(0, 400), notes, children: [] }];
     }
   }
-  // The text field inside a combo box is the combo box.
-  const own = (child: Node) => child.row !== undefined && says(child) !== says({ ...node, label });
-  const field = children.find((child) => /^text(field|area)$/.test(child.role) && !own(child))?.row;
+  // The text field inside a combo box is the combo box. An open menu is not, though it may have the same name.
+  // Never strip password semantics when folding a child text/edit control into its parent.
+  const own = (child: Node) =>
+    child.row !== undefined && (says(child) !== says({ ...node, label }) || !isLeaf(child));
+  const fieldChild = children.find(
+    (child) => /^(?:text(?:field|area|box)?|edit)$/.test(child.role) && !own(child),
+  );
+  const field = fieldChild?.row;
+  const isPassword = node.password === true || fieldChild?.password === true;
+  const notes =
+    isPassword && !node.notes.includes("password") ? [...node.notes, "password"] : node.notes;
+  const { value: _dropped, ...base } = node;
   return [
     {
-      ...node,
+      ...(isPassword ? base : node),
       ...(field === undefined ? {} : { field }),
+      ...(isPassword ? { password: true } : {}),
+      notes,
       label: label.slice(0, 400),
       children: children.filter(own),
     },
@@ -230,11 +314,28 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
 
   const title = text(state.window_title);
   const menus: string[] = [];
-  const build = (raw: RawElement): Node[] => {
+  const WIN_CHROME_DROP = /^(minimize|maximize|restore|system)$/i;
+  const build = (raw: RawElement, inTitleBar = false): Node[] => {
     if (FRAME_BUTTONS.test(String(raw.subrole))) return [];
     const index = finite(raw.element_index) ? raw.element_index : undefined;
-    const children = index === undefined ? [] : (inside.get(index) ?? []).flatMap(build);
+    const rawRole = plainRole(String(raw.role ?? ""));
+    if (rawRole === "titlebar") {
+      return index === undefined ? [] : (inside.get(index) ?? []).flatMap((c) => build(c, true));
+    }
+    const children =
+      index === undefined ? [] : (inside.get(index) ?? []).flatMap((c) => build(c, inTitleBar));
     const node = nodeOf(raw, origin, children);
+    if (inTitleBar) {
+      if (
+        (node.role === "button" || node.role === "menuitem") &&
+        WIN_CHROME_DROP.test(node.label)
+      ) {
+        return [];
+      }
+      if (node.role === "button" && /^close$/i.test(node.label)) {
+        return [{ ...node, label: "close window", children: [] }];
+      }
+    }
     if (node.role === "menubar") return children;
     if (node.role === "menubaritem" && isLeaf(node)) {
       if (node.label && node.label !== "Apple") menus.push(node.label);
@@ -242,18 +343,57 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
     }
     return repeatsTitle(node, title) ? [] : [node];
   };
-  const roots = (inside.get(undefined) ?? []).flatMap(build);
+  const roots = (inside.get(undefined) ?? []).flatMap((raw) => build(raw));
   // A window's own name is its title.
   const inWindow = roots.flatMap((root) => (root.role === "window" ? root.children : [root]));
   const nodes = worth(nodeOf({ role: "group" }, undefined, inWindow));
   return { title, menus, nodes, partial: state.truncated === true };
 }
 
+/** Whether there is something at a point that needs no mouse to be pressed. */
+export const isPressedAt = ({ nodes }: Outline, at: WindowPoint) =>
+  [...everyNode(nodes)].some(
+    ({ role, frame }) => PRESSED.test(role) && frame !== undefined && contains(frame, at),
+  );
+
 export function* everyNode(nodes: ReadonlyArray<Node>): Generator<Node> {
   for (const node of nodes) {
     yield node;
     yield* everyNode(node.children);
   }
+}
+
+/** Whether some text is in a window that was not there before, preserving line order for multiline input. */
+export function hasNew(before: Outline | undefined, after: Outline, text: string): boolean {
+  if (!before) return false;
+  const lines = text
+    .trim()
+    .split(/\s*[\n\t]\s*/)
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+  const count = (outline: Outline, line: string) =>
+    [...everyNode(outline.nodes)].reduce(
+      (sum, { label, value }) => sum + (value ?? label).split(line).length - 1,
+      0,
+    );
+  const needed = new Map<string, number>();
+  for (const line of lines) needed.set(line, (needed.get(line) ?? 0) + 1);
+  const allAdded = [...needed.entries()].every(
+    ([line, times]) => count(after, line) >= count(before, line) + times,
+  );
+  if (!allAdded) return false;
+  if (lines.length === 1) return true;
+  // Require multiline fragments to appear in order in the post-edit window text (never accept reversed lines).
+  const joinedAfter = [...everyNode(after.nodes)]
+    .map(({ label, value }) => value ?? label)
+    .join("\n");
+  let pos = 0;
+  for (const line of lines) {
+    const idx = joinedAfter.indexOf(line, pos);
+    if (idx < 0) return false;
+    pos = idx + line.length;
+  }
+  return true;
 }
 
 // Refs
@@ -275,13 +415,37 @@ const isNameless = ({ role, id, label }: Node) => !id && !label && role !== "tex
 const placeOf = ({ frame }: Node) =>
   frame && [frame.x, frame.y, frame.width, frame.height].map(Math.round).join();
 
+const PAGE = /^webarea$/;
+
+/**
+ * Whether a page with another title is still the same: at least half of what is in it was there before. Many say something new
+ * in their title, such as how many messages there are, and nothing else has changed then.
+ */
+function isSamePage(old: Node, now: Node): boolean {
+  const things = (page: Node) =>
+    [...everyNode(page.children)].map(({ role, id, label }) => JSON.stringify([role, id, label]));
+  const were = things(old);
+  const are = things(now);
+  const left = new Map<string, number>();
+  for (const thing of were) left.set(thing, (left.get(thing) ?? 0) + 1);
+  const both = are.filter((thing) => {
+    const count = left.get(thing) ?? 0;
+    left.set(thing, count - 1);
+    return count > 0;
+  });
+  return both.length > 0 && both.length * 2 >= Math.max(were.length, are.length);
+}
+
 /**
  * Pairs what was there with what is there now. Things that look alike are paired in order as long as there are as many as
  * before; otherwise nobody can say which is which, and they count as new. So do nameless things in a new place, unless all of
  * their kind have moved.
  */
 function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Map<Node, Node>) {
-  const match = (keyOf: (node: Node) => string | undefined) => {
+  const match = (
+    keyOf: (node: Node) => string | undefined,
+    fits: (old: Node, now: Node) => boolean = () => true,
+  ) => {
     const taken = new Set(pairs.values());
     const old = groupBy(
       before.filter((node) => !taken.has(node)),
@@ -293,7 +457,10 @@ function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Ma
     );
     for (const [key, nodes] of now) {
       const olds = old.get(key);
-      if (olds?.length === nodes.length) nodes.forEach((node, i) => pairs.set(node, olds[i]!));
+      if (olds?.length !== nodes.length) continue;
+      nodes.forEach((node, i) => {
+        if (fits(olds[i]!, node)) pairs.set(node, olds[i]!);
+      });
     }
   };
   const key = (...parts: unknown[]) => JSON.stringify(parts);
@@ -305,6 +472,7 @@ function pair(before: ReadonlyArray<Node>, after: ReadonlyArray<Node>, pairs: Ma
   match((node) => (isNew(node) ? undefined : key(...known(node))));
   // A button may say "Play" now and "Pause" then.
   match(({ role, password, id }) => (id ? key(role, password, id) : undefined));
+  match(({ role }) => (PAGE.test(role) ? role : undefined), isSamePage);
   for (const node of after) {
     const old = pairs.get(node);
     if (old) pair(old.children, node.children, pairs);
@@ -375,7 +543,8 @@ function changedPart(was: string, is: string): string {
 
 /** A node without its role, which things in one line share. */
 function words(node: Node, { maxChars, scale }: Writing, was?: Node): string {
-  const { ref, label, value, notes, frame, role } = node;
+  const { ref, label, notes, frame, role, password } = node;
+  const value = password ? undefined : node.value;
   const [x, y] = frame ? [frame.x + frame.width / 2, frame.y + frame.height / 2] : [-1, -1];
   const isPlaced = scale && ref && !label && role !== "text" && x >= 0 && y >= 0;
   const at = isPlaced ? `at ${Math.round(x * scale.x)},${Math.round(y * scale.y)}` : "";

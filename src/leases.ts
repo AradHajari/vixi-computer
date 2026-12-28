@@ -73,6 +73,8 @@ export class UserActiveError extends Error {
 export interface Front {
   readonly pid?: number | undefined;
   readonly windowId?: number | undefined;
+  /** No other window of its app will do. Without this, one that is gone, such as a bubble, stands for its app. */
+  readonly only?: boolean;
 }
 
 export interface ForegroundHooks {
@@ -86,9 +88,7 @@ export interface ForegroundHooks {
 }
 
 /** The front, from when it is taken until it is given back. */
-export interface Turn {
-  /** The apps it has put in front. */
-  readonly pids: Set<number>;
+interface Turn {
   end(options?: { keepsFront: boolean }): Promise<void>;
 }
 
@@ -100,7 +100,8 @@ export const TAKEN_OVER = "taken over";
  * input, and give the front back afterwards, unless the user has moved on to another window themselves or taken over.
  */
 export class ForegroundGate {
-  private tail = Promise.resolve();
+  private locked = false;
+  private readonly waiters: Array<{ grant: () => void; cancelled: boolean }> = [];
   private readonly hooks: ForegroundHooks;
   private readonly idleRequiredMs: number;
   private readonly maxWaitMs: number;
@@ -136,30 +137,69 @@ export class ForegroundGate {
     }
   }
 
+  private acquireSlot(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (!this.locked) {
+      this.locked = true;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve, reject) => {
+      const waiter = {
+        cancelled: false,
+        grant: () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        waiter.cancelled = true;
+        reject(signal.reason ?? new Error("stopped"));
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
+  }
+
+  private releaseSlot(): void {
+    while (this.waiters.length > 0) {
+      const next = this.waiters.shift()!;
+      if (!next.cancelled) {
+        next.grant();
+        return;
+      }
+    }
+    this.locked = false;
+  }
+
   /** Takes the front in a pause of the user's. Nobody else gets it until the turn ends. */
   async take(
     signal: AbortSignal,
     apps: ReadonlyArray<number>,
     { stays = false } = {},
   ): Promise<Turn> {
-    const before = this.tail;
-    let free = () => {};
-    this.tail = new Promise((resolve) => (free = resolve));
-    await before;
+    await this.acquireSlot(signal);
+    let released = false;
+    const free = () => {
+      if (released) return;
+      released = true;
+      this.releaseSlot();
+    };
     try {
-      const front = await this.usersFront(signal);
       // Where the front stays, the user goes on typing in the new window.
-      const hold = await this.hooks.letForward(!stays);
+      const { front, hold } = await this.inPause(signal, !stays);
       const pids = new Set(apps);
       const end = async ({ keepsFront } = { keepsFront: false }) => {
         try {
           if (!keepsFront && signal.reason !== TAKEN_OVER) await this.giveBack(front, pids);
         } finally {
-          await hold?.end();
-          free();
+          try {
+            await hold?.end();
+          } finally {
+            free();
+          }
         }
       };
-      return { pids, end };
+      return { end };
     } catch (error) {
       free();
       throw error;
@@ -167,7 +207,7 @@ export class ForegroundGate {
   }
 
   /** A burst of input in front. */
-  async busy<T>(work: () => Promise<T>): Promise<T> {
+  private async busy<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();
     } finally {
@@ -176,23 +216,30 @@ export class ForegroundGate {
   }
 
   /** Whether the user is doing something just now. */
-  async isWanted(): Promise<boolean> {
+  private async isWanted(): Promise<boolean> {
     return (await this.idleMs()) < this.idleRequiredMs / 3;
   }
 
-  /** The window the user is in, once they pause. */
-  private async usersFront(signal: AbortSignal): Promise<Front | undefined> {
+  /** The window the user is in, and leave to have the front, once they pause. */
+  private async inPause(signal: AbortSignal, holdsKeys: boolean) {
+    const deadline = this.now() + this.maxWaitMs;
     let left = this.maxWaitMs;
     for (;;) {
       signal.throwIfAborted();
       const idle = await this.idleMs();
       if (idle >= this.idleRequiredMs) {
         const front = await this.hooks.frontmost();
-        // Asking took a moment: the user may have come back in it.
-        if (!(await this.isWanted())) return front;
+        const hold = await this.hooks.letForward(holdsKeys);
+        // The user may have come back before their keys were held back. One that is on its way still would get into the middle
+        // of what the agent types, if that is in the same app.
+        if (!(await this.isWanted())) return { front, hold };
+        await hold?.end();
+        if (this.now() >= deadline || left <= 0) throw new UserActiveError();
+        await this.hooks.wait(50, signal);
+        left -= 50;
         continue;
       }
-      if (left <= 0) throw new UserActiveError();
+      if (left <= 0 || this.now() >= deadline) throw new UserActiveError();
       const pause = Math.max(50, this.idleRequiredMs - idle);
       await this.hooks.wait(pause, signal);
       left -= pause;

@@ -81,6 +81,7 @@ export const ELEMENTS = [
 
 export interface World {
   readonly engine: ComputerEngine;
+  readonly drivers: Drivers;
   readonly consent: ConsentStore;
   /** Everything that happened, in order: driver calls by tool name, "cursor <label>", "set <state>", "pen". */
   readonly log: string[];
@@ -102,6 +103,7 @@ export interface WorldOptions {
   readonly glideMs?: number;
   readonly draw?: Pen["draw"];
   readonly press?: Pen["press"];
+  readonly click?: Pen["click"];
   readonly engine?: Partial<EngineOptions>;
 }
 
@@ -143,6 +145,7 @@ export function world(options: WorldOptions = {}): World {
   };
   const driver: Driver = {
     async call(name, args, callOptions) {
+      if (callOptions?.beforeSend) await callOptions.beforeSend();
       calls.push({ name, args });
       log.push(name);
       return (await tools[name]?.(args, callOptions)) ?? answer();
@@ -175,6 +178,7 @@ export function world(options: WorldOptions = {}): World {
     },
     interactive: (on) => log.push(`interactive ${on}`),
     remove: (windowId) => log.push(`remove ${windowId}`),
+    float: async () => false,
     onEvent: (listener) => {
       emit = listener;
     },
@@ -186,7 +190,9 @@ export function world(options: WorldOptions = {}): World {
       log.push("pen");
       await options.draw?.(job, signal, moved);
     },
-    click: async (windowId, { at, count, isRight, modifiers }) => {
+    click: async (windowId, click, signal) => {
+      await options.click?.(windowId, click, signal);
+      const { at, count, isRight, modifiers } = click;
       const what = [...modifiers, isRight ? "right" : "left"].join("+");
       byHand.push(`${windowId} ${what} ${count} at ${at.x},${at.y}`);
     },
@@ -203,8 +209,9 @@ export function world(options: WorldOptions = {}): World {
     drivers,
     consent,
     overlay,
-    pen,
-    focus: async () => ({ password: false }),
+    ...(options.engine?.platform === "linux"
+      ? { canForeground: false }
+      : { pen, focus: async () => ({ password: false }) }),
     platform: "darwin",
     ...options.engine,
     // The user was here a moment ago, unless a test says otherwise.
@@ -212,6 +219,7 @@ export function world(options: WorldOptions = {}): World {
   });
   return {
     engine,
+    drivers,
     consent,
     log,
     calls,

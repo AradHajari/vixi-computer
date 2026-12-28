@@ -3,6 +3,7 @@ import AppKit
 
 struct PenJob {
   let window: UInt32
+  let expectedPid: pid_t?
   let strokes: [[CGPoint]]
   /// Seconds from press to release of each stroke. Without it, the pen goes at its own speed.
   let duration: Double?
@@ -10,14 +11,17 @@ struct PenJob {
   private static let maxPoints = 100_000
 
   /// Each stroke as x, y, x, y and so on.
-  init(window: UInt32, strokes flat: [[Double]], ms: Double?) throws {
+  init(window: UInt32, expectedPid: pid_t? = nil, strokes flat: [[Double]], ms: Double?) throws {
+    guard flat.allSatisfy({ $0.count >= 4 && $0.count % 2 == 0 }) else {
+      throw PenError(code: "invalid", message: "a stroke needs pairs of coordinates")
+    }
     strokes = flat.map { flat in
       stride(from: 0, to: flat.count - 1, by: 2).map { CGPoint(x: flat[$0], y: flat[$0 + 1]) }
     }
-    guard !strokes.isEmpty, strokes.allSatisfy({ $0.count > 1 }),
-      strokes.reduce(0, { $0 + $1.count }) <= Self.maxPoints
+    guard !strokes.isEmpty, strokes.reduce(0, { $0 + $1.count }) <= Self.maxPoints
     else { throw PenError(code: "invalid", message: "a stroke needs at least two points") }
     self.window = window
+    self.expectedPid = expectedPid
     duration = ms.map { min(max($0, 0), 10_000) / 1000 }
   }
 }
@@ -27,9 +31,12 @@ final class Pen {
   private static let speed = 1200.0
   /// Before the first move and after the last one, for apps that look at the button once per frame.
   private static let rest = 0.016
+  /// Freeform takes a press for a click at first, and draws from where the pen is about 0.14 s later.
+  private static let restInFreeform = 0.17
   private let job: PenJob
   private let stopped: () -> Bool
   private let moved: (CGPoint) -> Void
+  private var isInFreeform = false
 
   init(_ job: PenJob, stopped: @escaping () -> Bool, moved: @escaping (CGPoint) -> Void) {
     self.job = job
@@ -38,12 +45,24 @@ final class Pen {
   }
 
   func draw() throws {
-    var target = try find()
-    target.activate()
+    var target = try find(job.strokes[0])
+    let app = NSRunningApplication(processIdentifier: target.pid)
+    isInFreeform = app?.bundleIdentifier == "com.apple.freeform"
+    let order = Order(of: target)
+    defer {
+      target.waitForApp()
+      order.restore()
+    }
+    try target.activate()
     target.prime(at: job.strokes[0][0])
     for stroke in job.strokes {
       if stopped() { throw PenError(code: "stopped", message: "stopped") }
-      target = try find()
+      target = try find(stroke)
+      if KeyWindow.isBlockedByUser(pid: target.pid, window: target.window) {
+        throw PenError(
+          code: "user_active",
+          message: "another window of this app is in front. Wait until the user switches apps")
+      }
       try draw(stroke, in: target)
     }
   }
@@ -51,7 +70,6 @@ final class Pen {
   private func draw(_ stroke: [CGPoint], in target: Target) throws {
     guard let first = stroke.first else { return }
     target.mouse(.mouseMoved, at: first, phase: 2, clicks: 0)
-    moved(first)
     var at = first
     target.mouse(.leftMouseDown, at: first, phase: 3)
     // Whatever happens, the pen comes up: a button left down would turn the app's next move into a drag.
@@ -59,7 +77,8 @@ final class Pen {
       target.mouse(.leftMouseUp, at: at, phase: 3)
       Thread.sleep(forTimeInterval: Self.rest)
     }
-    Thread.sleep(forTimeInterval: Self.rest)
+    Thread.sleep(forTimeInterval: isInFreeform ? Self.restInFreeform : Self.rest)
+    moved(first)
 
     let start = CACurrentMediaTime()
     let length = zip(stroke, stroke.dropFirst()).reduce(0) {
@@ -91,10 +110,10 @@ final class Pen {
   }
 
   /// The window as it is now: it may have moved since the last stroke.
-  private func find() throws -> Target {
-    let target = try Target.find(job.window)
+  private func find(_ stroke: [CGPoint]) throws -> Target {
+    let target = try Target.find(job.window, expectedPid: job.expectedPid)
     let inside = CGRect(origin: .zero, size: target.frame.size)
-    guard job.strokes.allSatisfy({ $0.allSatisfy(inside.contains) }) else {
+    guard stroke.allSatisfy(inside.contains) else {
       throw PenError(code: "invalid", message: "a point lies outside the window")
     }
     return target

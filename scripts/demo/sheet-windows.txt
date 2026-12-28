@@ -1,0 +1,13 @@
+Two files are open in image viewer windows: the bakery's Q3 sales report (Q3 sales) and a photo of the whiteboard with what the ingredients of each product cost (Whiteboard).
+
+Make a spreadsheet in the open LibreOffice Calc window that shows which products earn the bakery the most:
+
+- One row per product: price, units sold in July, August and September, total units, revenue, ingredient cost per unit, profit (revenue minus ingredient costs), and margin (profit as a percentage of revenue). Everything that can be calculated must be a formula.
+- A totals row at the bottom. Sort the products by profit, highest first.
+- A clear header row, money shown as money and percentages as percentages.
+- Below the table, a column chart of the profit of each product, with a title.
+
+Check the numbers against both files, then save it as "Q3 profit.ods" in the demo Desktop folder path shown below:
+DEST_ODS_PATH
+
+I am writing something in Notepad ("Monday notes.txt") at the same time, so leave that window alone.

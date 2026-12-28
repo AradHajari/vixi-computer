@@ -6,6 +6,8 @@ interface StepReport {
   readonly code?: string;
   readonly message?: string;
   readonly error?: string;
+  readonly effect?: string;
+  readonly committed?: string;
 }
 
 export interface Failure {
@@ -28,8 +30,18 @@ export function failureOf(result: DriverResult): Failure | undefined {
   };
 }
 
-/**
- * Whether the driver refused because the app cannot take this input in the background. Only its own code or error counts,
+/** Whether cua-driver sent the step without readback verification (`unverifiable`, `suspected_noop`, or `unproven` commit). */
+export function isUnverified(result: DriverResult): boolean {
+  return steps(result).some((step) => {
+    if (step.ok === false) return false;
+    if (step.effect === "unverifiable" || step.effect === "suspected_noop") return true;
+    if (step.committed === "unproven" || step.committed === "not_committed") return true;
+    const msg = step.message ?? "";
+    return /^Sent,\s*(?:effect not verified|but probably had no effect)\b/i.test(msg);
+  });
+}
+
+/** Whether the driver refused because the app cannot take this input in the background. Only its own code or error counts,
  * never text read from the screen.
  */
 export function needsForeground(failure: Failure): boolean {
@@ -80,6 +92,12 @@ export function menuItems({ message }: Failure): { at: number; items: string[] }
 export const isUntyped = ({ message }: Failure): boolean => /delivered 0 of \d/.test(message);
 
 /**
+ * Whether the driver missed some of a text. It goes by how much longer the field got, which is less than the text, or nothing,
+ * where that has taken the place of a selection.
+ */
+export const isShort = ({ message }: Failure): boolean => /delivered \d+ of \d/.test(message);
+
+/**
  * Whether the driver took a window for one that is not on the screen, and typed nothing. It does so where an app lists a
  * window twice, as Safari does beside its suggestions.
  */
@@ -97,6 +115,10 @@ export function missOf(result: DriverResult): Failure | undefined {
   const [message = ""] = steps(result).map((step) => step.message);
   return isElsewhere({ code: "", message }) ? { code: "", message } : undefined;
 }
+
+/** Whether the driver did not find something inside its window, as what is scrolled out of sight. */
+export const isOutside = ({ code, message }: Failure): boolean =>
+  /\belement_outside_target_window\b/.test(`${code} ${message}`);
 
 /** Whether the driver has forgotten the read a token is from. */
 export const isStale = ({ message }: Failure): boolean => /element_token is stale/.test(message);

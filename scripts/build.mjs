@@ -18,3 +18,5 @@ await build({
 });
 chmodSync(join(dist, "cli.mjs"), 0o755);
 copyFileSync(join(root, "assets/AppIcon.icns"), join(dist, "AppIcon.icns"));
+copyFileSync(join(root, "src/preview/card.html"), join(dist, "card.html"));
+copyFileSync(join(root, "native/linux/check-window.py"), join(dist, "check-window.py"));

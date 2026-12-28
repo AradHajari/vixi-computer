@@ -4,20 +4,28 @@
 const MASK = "[REDACTED]";
 
 const PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  // Private keys (PEM)
+  // Private keys (PEM & PGP, complete or truncated on screen)
   [
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/g,
     "[REDACTED PRIVATE KEY]",
   ],
-  // Bearer auth tokens
-  [/\b(Bearer)\s+[A-Za-z0-9._~+/-]{12,}=*/gi, `$1 ${MASK}`],
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]{16,}/g, "[REDACTED PRIVATE KEY]"],
+  // Bearer / Token / ApiKey auth headers
+  [/\b(Bearer|Token|ApiKey)\s+[A-Za-z0-9._~+/-]{12,}=*/gi, `$1 ${MASK}`],
   // Basic auth credentials (including short base64 pairs like "dXNlcjpwYXNz")
   [/\b(Basic)\s+[A-Za-z0-9+/]{8,}={0,2}\b/gi, `$1 ${MASK}`],
+  // Cookie and X-Api-Key headers
+  [/\b(X-Api-Key|Cookie)\s*:\s*[^\r\n]+/gi, `$1: ${MASK}`],
+  // URL userinfo credentials (e.g. postgres://user:pass@host)
+  [
+    /\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|ftp|ssh):\/\/[^/\s:@]+:)[^/\s@]+@/gi,
+    `$1${MASK}@`,
+  ],
   // JWTs (three base64url segments starting with eyJ)
   [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, MASK],
-  // Well-known API key prefixes (OpenAI, Anthropic, GitHub, Google, AWS, Slack, Stripe, npm)
+  // Well-known API key prefixes (OpenAI, Anthropic, GitHub, GitLab, Google, AWS, Slack, Stripe, npm, HuggingFace, SendGrid)
   [
-    /\b(?:sk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,}|(?:rk|sk)_(?:live|test)_[0-9A-Za-z]{16,}|npm_[A-Za-z0-9]{20,})\b/g,
+    /\b(?:sk-(?:proj-|ant-api\d+-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,}|(?:rk|sk)_(?:live|test)_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{20,})\b/g,
     MASK,
   ],
   // Secret-named URL query/fragment parameters (excludes ordinary `code=200` status codes)

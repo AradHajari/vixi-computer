@@ -1,206 +1,266 @@
 # How Vixi Computer Use works
 
-An agent asks for steps in an app window. Vixi shows an AI cursor going to each step's target, and as the cursor arrives
-the step happens, in that window only, while you keep working in another one. This page follows one call through the parts
-that make that true, and explains the decisions that are hard to see in the code.
-
 ## 1. The parts
 
 ```
  MCP client A ──stdio──▶ cli.mjs mcp ─┐
- MCP client B ──stdio──▶ cli.mjs mcp ─┤ one line of JSON per message, over ~/.vixi-computer/daemon.sock (0600)
+ MCP client B ──stdio──▶ cli.mjs mcp ─┤ JSON lines over daemon.sock / \\.\pipe\vixi-computer-*
                                       ▼
                             cli.mjs serve (one per user)
-                            who may do what, who holds which window, what to show
+                            permissions, window leases, steps, app bridges
                               │                    │                      │
-                              │ stdin/stdout       │ driver.sock          │ app.sock
+                              │ stdin/stdout       │ MCP stdio / socket   │ native helper IPC
                               ▼                    ▼                      ▼
-                       vixi-overlay         ┌───── Vixi Computer Use.app ──────┐
-                       outline, cursor,     │  cua-driver          Vixi's own  │
-                       bar; no permissions  │  reads, clicks,      pen, focus, │
-                                            │  keys, captures      your front  │
-                                            └──────────────────────────────────┘
+                       Overlay                 cua-driver           Platform helper
+                       macOS: Swift            reads, UIA/AX/X11    macOS: Vixi Computer Use.app
+                       Windows: Direct2D       clicks, pictures     Windows: vixi-helper.exe (Rust)
+                       Linux: GTK3/Cairo                            Linux: vixi_linux_helper.py
 ```
 
-- **`cli.mjs mcp`** is what your MCP client starts, once per session. It checks arguments, asks you for approvals, and passes
-  calls on. It starts the daemon if there is none, with a short list of environment variables, so the daemon never sees the
-  agent's API keys.
-- **`cli.mjs serve`** is the daemon that all sessions share. It outlives them, so that two agents can work at once and your
-  permissions stay granted. Ten minutes after the last client leaves, it ends, and everything below it with it.
-- **`Vixi Computer Use.app`** is the only part macOS gives Accessibility and Screen Recording to. `vixi-computer setup` makes
-  it on your Mac from the pinned [cua-driver](https://github.com/trycua/cua) release and Vixi's own part
-  ([`native/app`](../native/app)). The driver reads and operates apps that say what is in their windows. Vixi's part does what
-  the driver can't: it draws, works in windows whose app says nothing, knows which window has the keyboard and moves it
-  between two windows of one app, and keeps the apps agents work in behind yours.
-- **`vixi-overlay`** ([`native/overlay`](../native/overlay)) draws. It has no permissions and sends no input.
+Each MCP session starts a CLI process for argument checks and approvals. All sessions share one
+daemon per user (isolated per `VIXI_COMPUTER_HOME` / `VIXI_COMPUTER_SOCKET`). It exits ten minutes
+after the last client disconnects.
 
-On Linux and Windows the daemon talks to cua-driver directly, and there is no overlay and no pen yet.
+- **macOS:** Only **Vixi Computer Use.app** holds macOS permissions, running
+  [cua-driver](https://github.com/trycua/cua) alongside [native Swift code](../native/app) for
+  focus, live checks, keys and drawing, plus the [Swift overlay](../native/overlay).
+- **Windows:** [vixi-helper.exe](../native/platform/windows-helper) and
+  [vixi-overlay.exe](../native/platform/windows-overlay) are Rust GUI-subsystem binaries
+  (`#![windows_subsystem = "windows"]`, Per-Monitor DPI V2) communicating over private inherited
+  stdio NDJSON. `vixi-helper.exe` provides lock detection, `GetGUIThreadInfo` + UIA focus/privacy
+  probes, Z-order `coverAt`, `FrontGuard`/`KeyHold`, and child-HWND `PostMessageW` background
+  strokes. Foreground escalation is disabled by default (`canForeground: false`) so Vixi never
+  steals your cursor or keyboard.
+- **Linux:** [vixi_linux_helper.py](../native/linux/vixi_linux_helper.py) and
+  [vixi_linux_overlay.py](../native/linux/vixi_linux_overlay.py) communicate over private stdio
+  NDJSON for persistent AT-SPI2 focus/privacy probes, fail-closed `loginctl` lock checks, idle
+  telemetry, X11 stacking checks, and the GTK3/Cairo overlay.
+- **App bridges (Windows & Linux):** Narrowly-scoped local bridges for
+  [Krita](../native/bridges/krita) (`pykrita` `Node.paintPath` with per-process 256-bit token auth
+  and document binding) and [LibreOffice Calc](../native/bridges/calc) (UNO over a private pipe
+  with document binding and canonicalized `.ods`-only save folder) let agents paint and edit
+  spreadsheets live on screen without moving the hardware pointer or stealing keyboard focus.
+
+The overlays draw outlines, animated cursors, capsules and handoff banners, and never send input.
 
 ## 2. One call, start to end
 
-`computer_act { steps: [{ tool: "type", ref: "B2", text: "4.50\n5.20", window_id: 41 }, { tool: "click", ref: "e12" }] }`
+```json
+{
+  "steps": [
+    { "tool": "type", "window_id": 41, "ref": "B2", "text": "4.50\n5.20" },
+    { "tool": "click", "ref": "e12" }
+  ]
+}
+```
 
-1. **Arguments** ([`tools.ts`](../src/tools.ts)). Unknown fields, unknown step tools, more than 50 steps: refused before
-   anything runs.
-2. **Window** ([`windows.ts`](../src/windows.ts)). The app's main window is the one an agent means when it names only the app:
-   shown, titled, largest. Helper windows that an app never shows are left out.
-3. **Permission** ([`policy.ts`](../src/policy.ts), [`consent.ts`](../src/consent.ts), [`leases.ts`](../src/leases.ts)).
-   Password managers and system prompts are never touched. Protected apps ask you every time. Then the call takes the lease of
-   every window it names, so no other agent writes to them.
-4. **What the steps refer to** ([`windowMemory.ts`](../src/windowMemory.ts)). A ref belongs to one thing in one window for as
-   long as it is there. A pixel belongs to the last picture, and is refused once the window has another size.
-5. **Cursor, then step, one after the other** ([`steps.ts`](../src/steps.ts), [`pointer.ts`](../src/pointer.ts)). For each
-   step the overlay is told the target and answers how long its glide takes. When the cursor arrives, Vixi makes sure that no
-   text goes to a password field ([`passwords.ts`](../src/passwords.ts)), and sends the step. See section 3.
-6. **Which window is next.** A step that names no window goes where the one before it was. When a click, a key or a menu opens
-   a dialog, the next step goes there, after the same checks, and when the dialog closes, back to the window beneath.
-7. **What came of it** ([`reader.ts`](../src/reader.ts)). The answer has what changed in each window, and all of a dialog
-   that opened. Text from the screen is redacted and marked as untrusted. After a step that failed the answer has it too, so
-   the agent can go on without another look.
+1. [Validate](../src/tools.ts) the entire `computer_act` call before execution. Unknown fields,
+   unknown steps and batches over 50 steps fail.
+2. [Queue](../src/engine.ts) calls serially per session. Other sessions run concurrently. Client
+   cancellation and session Stop interrupt queued calls immediately. Window Stop interrupts calls
+   holding that window.
+3. Resolve the window. For an app name, prefer layer 0, then visible, titled and largest.
+   Check [policy](../src/policy.ts) and approvals, then take an exclusive write
+   [lease](../src/leases.ts) lasting 60 seconds from last use.
+4. [Run each step](../src/steps.ts) after checking the window and moving the cursor. Refs follow
+   controls across reads while matches remain unique. Screenshot coordinates expire on resize.
+5. Follow a new dialog after checking it, unless the next step specifies a `window_id`, known ref
+   or screenshot coordinates. Resume in the underlying window when the dialog closes.
+6. Return changes per window, stripping recognised secrets and marking text untrusted.
 
-Stop, Take over, or the client cancelling ends the call wherever it is, and lifts the pen if it is down.
+## 3. Checks before every step
 
-## 3. The cursor and the action are one motion
+Except for `wait`, the Mac must be unlocked and the window clear of [private files](../src/private.ts).
+Before repeating an expensive [full read](../src/reader.ts), Vixi tries
+[`Focus.windowState`](../native/app/Focus.swift).
 
-The rules are those of Vixi for Chrome, so both look and behave the same:
+| App or window                          | Check                                                                                           |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Empty accessibility tree, e.g. Blender | At most 16 direct children, all title, window buttons or empty groups                           |
+| Most apps                              | Inspect file-bearing controls such as tabs, text areas and pop-ups, up to 256 elements or 60 ms |
+| Mail and chat                          | Title and document only                                                                         |
+| Browsers, file managers, terminals     | Full read                                                                                       |
 
-- The cursor rests in the window's bottom-right corner and shows what the agent is doing ("Reading", "Looking at the
-  window"). For a step it glides to the target in 260-450 ms with a label such as "Clicking Save", ripples as the click
-  lands, follows a drag or the pen, and goes back to rest.
-- The daemon does not guess when it arrives. The overlay answers each command with the duration of the glide and whether the
-  window is on screen, and the step waits for exactly that long.
-- An agent often types without saying where. macOS knows which control has the keyboard, so the cursor goes there: from cell to
-  cell while one step fills a table.
-- If nobody could see it, because the window is minimized, on another Space, or fully covered, there is nothing to wait for,
-  and the steps follow each other at once.
-- The cursor is decoration. If the overlay is slow, missing or crashes, calls go on without it.
+A sheet, web content, error or exhausted limit triggers a full read. Evidence of a private file
+still blocks access even if the short check couldn't finish.
 
-The overlay's panels sit directly above their window in the window order, not above everything. If you put your editor over
-the agent's window, your editor covers the outline and the cursor too. The panels can't become key, so pressing Stop does not
-take the keyboard from the app you type in. They follow a moving window at display rate and check ten times a second otherwise.
-What moves in the cursor, its halo and the dots while it types, stops when it rests or fades.
+**Which document?** The driver can omit it. Vixi queries `AXDocument` directly, in parallel with
+full reads, including the parent window for a sheet. An explicit "no document" counts.
+If `documentKnown` still isn't true after one retry, or a sheet's parent can't be found, Vixi
+refuses the window.
 
-## 4. Your keyboard, pointer and front window stay yours
+**Which window?** `resolveAXWindow` tries six routes in order.
 
-- **Reading, clicking, typing and drawing happen in the background.** The driver uses accessibility actions where an app has
-  them and otherwise posts events to one process and one window. The system pointer does not move.
-- **An app that puts itself in front is sent back** ([`FrontGuard.swift`](../native/app/FrontGuard.swift)). Some do so when they
-  open a window, seconds after the click that asked for it, and what you are typing would go on in there. From an agent's first
-  step in an app until a minute after its last, macOS tells Vixi when that app comes to the front, and Vixi gives the front
-  back, usually within 50 ms. A key pressed in between is lost. Unless it was you: a click, the app switcher, another Space or
-  Spotlight right before counts as your choice. An app opened in another way, such as by a launcher you installed, goes back
-  until you click its window or press Take over.
-- **What you type does not go into the agent's menu** ([`KeyDetour.swift`](../native/app/KeyDetour.swift)). A menu can take the
-  keyboard from behind your window, as those in macOS's Open and Save dialogs do, and what you type would then pick something in
-  it. macOS does not tell anyone. So while an agent works in an app, Vixi asks every 10 ms who has the keyboard, which takes 0.03
-  ms. The menu closes if it loses the keyboard, so Vixi lets it keep that, and sends each of your keys on to the app you are in
-  until the menu is closed. macOS takes none of its own shortcuts while a menu has the keyboard. So for one of those, such as the
-  app switcher's or Spotlight's, Vixi closes the agent's menu and then sends it on. A menu that you open there yourself gets your
-  keys. The driver has a guard of its own for the apps it works in, but does not know the process of those dialogs.
-- **One keyboard per app** ([`KeyWindow.swift`](../native/app/KeyWindow.swift)). Text that is sent to an app goes to the app's
-  key window, whichever window it was meant for. So before a step types in another window of the same app, Vixi tells the app
-  that it has stopped being active, waits until it says so itself, and makes the other window the key one. The app takes itself
-  for active until the agent is done with it, and you see none of it. If the app is the one you are typing in, your keys would
-  move along. So Vixi waits for a pause of 1.5 seconds first, and as soon as you go on it finishes the step it is at, gives your
-  window the keyboard back, and does the next one in your next pause.
-- **Some steps need the front.** A few apps ignore background input. Only when the driver says so does Vixi bring the window
-  forward: one agent at a time, after 1.5 seconds without input from you, and with your window restored afterwards. A click
-  in front goes to whatever is on the screen at that place, so Vixi makes sure that the window has come before it clicks, and the
-  step fails if it has not. If you don't pause within 20 seconds the agent gets `user_active`, and hears how many of its steps
-  ran.
-- **What you type in that moment is still yours** ([`KeyHold.swift`](../native/app/KeyHold.swift)). Vixi holds the keys back
-  while the agent's window is in front, which is under a second, and sends them on in the same order when yours is there again.
-  They go to your window or nowhere. After 5 seconds it holds back no more, so that nothing can leave you without a keyboard.
-  It keeps them in memory only and doesn't look at them. macOS shows nobody the keys for a password field, so while you are in
-  one Vixi takes the front only after 30 seconds without input.
-- **Your input is told apart from the agent's.** What is posted to a process does not count as yours, and what a step does in
-  front is timed, so that an agent never waits for itself.
-- **System prompts only appear during `setup`.** The one thing that used to take the keyboard at first use was macOS asking for
-  a permission. `setup` raises each of those prompts, one after another, while you expect them.
+1. Cached window, rechecking its number.
+2. Sheets attached to the app's windows.
+3. The app's window list.
+4. Focused window, main window, then the focused control's window.
+5. Direct children of the app, including some LibreOffice documents.
+6. A private macOS lookup across Spaces, capped at 250 ms.
 
-## 5. The pen, the keys, and apps that say nothing
+Before input that could type or paste, [password checks](../src/passwords.ts) query live focus.
+See [coverage and exceptions](../SECURITY.md#password-fields).
 
-cua-driver drags in straight lines, so a curve would be many short strokes with visible joints. A `draw` step sends the
-whole path to the app's pen instead: one press, a move for every 4 pixels, one release. Points in between come from a
-Catmull-Rom spline when `smooth` is on. An app that is still busy with one move gets only the last of those that came
-meanwhile, because macOS makes them one, and its circles become polygons. So the pen puts an event of another kind between
-two moves, a scroll by nothing in no window, which keeps them apart. After each it waits until the app answers again and only
-then reports its position, so the cursor is where the ink is. In a slow app it leaves out points on straight parts and none
-around a bend.
+## 4. Focus and your keyboard
 
-Keys that name no field also go straight to the app ([`Keys.swift`](../native/app/Keys.swift)): the driver takes about 0.3
-seconds for each and Vixi 0.03, and the driver turns a shortcut such as cmd+A into the menu command, which may act on something
-else than the field with the keyboard. What is in a file dialog belongs to another process, so the keys go to that one, if it
-is the one of macOS. No key goes to any other process than the app's own.
+Accessibility actions and process-specific events let Vixi work behind your window without
+moving your pointer. Some apps ignore background input.
 
-Blender and many games draw everything themselves and tell macOS nothing. The driver has nothing there to click or to check
-its typing against, so Vixi's own part clicks and types there ([`Click.swift`](../native/app/Click.swift)) the way hardware
-would: the mouse moves before every press, and Shift goes down and up as a key of its own. In between are apps like Krita,
-which name their fields but not the one with the keyboard. There Vixi clicks the field and then types. An app that lets macOS
-tell it when the pointer enters a part of its window, rather than reading the events, does not notice a `hover` in the
-background.
+### One keyboard per app
 
-LibreOffice takes a click on a point of a sheet only in front. But it says which cell is at that point, and a cell can be
-reached by its address, so that is what Vixi does with such a click, unless a formula is open that the click is for. A chart
-that is being edited there keeps the keyboard, and only a click beside it ends that, which would need the front. So before Vixi
-goes to a cell it presses F6 until the address box has the keyboard, enters an address there, which takes the keyboard to the
-sheet, and closes the chart with Escape.
+Each app has one [key window](../native/app/KeyWindow.swift). Behind your app, Vixi can switch
+between the agent's windows. Within your app, targeting another window would redirect your
+typing. `checkKeyboard` returns `user_active` if you're in another window or Vixi can't tell
+which one you're using.
 
-After the strokes Vixi compares the window with a picture from before. If nothing changed, the step fails with
-`no_visible_change` instead of letting the agent believe it drew something.
+Vixi checks before each step and again before sending input. The native app checks each key,
+click and stroke.
 
-## 6. Small reads
+### Steps that need the front
 
-Most of what computer use costs is the model reading the screen again and again, and taking a turn to do so.
+When the driver reports background input failed or a field won't accept focus, one agent at
+a time can borrow the front.
 
-- **An outline of Vixi's own** ([`outline.ts`](../src/outline.ts)). The driver's list of a window has a line for every
-  scroll bar, split view and empty cell. Vixi drops what is of no use, puts things of one kind on one line, writes a sheet by
-  its rows and leaves out the empty cells. That makes it a fifth to a tenth as long.
-- **Refs that last.** Each read is matched with the one before, so a button stays `e12` until it is gone, and an agent can
-  plan several calls from one look. The driver's own numbers change with every read.
-- **Changes instead of reads.** Every `computer_act` answers with what is new (`+`), different (`~`) and gone (`-`) since the
-  agent last knew the window. There is hardly ever a reason to observe after acting.
-- **Pictures only where they help.** A picture costs as much as a thousand words. It comes when it is asked for, or when the
-  window has nothing to read, as with apps that draw everything themselves.
-- **Fifty steps, several windows, one call.**
+1. Wait for 1.5 seconds of inactivity. After 20 seconds without a pause, return `user_active`.
+2. [Hold your keys](../native/app/KeyHold.swift) in memory. If that fails, for example during
+   secure entry, return `user_active`.
+3. Perform the step and restore your window unless you switched away or pressed **Take over**.
+4. Replay keys only after confirming your exact window has focus. Otherwise discard them.
 
-A cell is named by its address, so an agent can fill `B2` without having seen it. Vixi types the address in the sheet's name
-box, and types nothing if something else, such as a chart that is being edited, would get the text.
+After 5 seconds the hold expires, buffered keys are dropped and new keys reach whatever has
+focus. Menus can outlast the hold, so menu commands run in the background or fail. Only
+`computer_app` with `focus` deliberately leaves a window in front.
 
-An app that replaces its own process while it starts, as LibreOffice does the first time, leaves macOS with a dead
-accessibility connection to it for as long as the asking process lives. The window then looks empty. The reader recognises the
-error behind that and starts the driver again, once calls that are under way are done; refs outlast it.
+### Clicks in front
 
-## 7. macOS permissions stay granted
+Foreground clicks hit screen coordinates. Vixi checks them in three steps.
 
-macOS remembers an answer by the app's path and its signature. The app therefore stays at one path, and is only rebuilt when
-the driver or the launcher changed; the overlay is a separate program so that a change to it doesn't count. Without
-`VIXI_SIGN_IDENTITY` the signature is ad-hoc, so an update that does change the app asks for both permissions again.
+1. **Check cover.** For pixel clicks, [`SkyLight.coverAt`](../native/app/Target.swift) checks
+   for another same-app window or a higher layer over the point.
+2. **Click directly** if clear. The driver activates and clicks together
+   (`delivery_mode: "foreground"`).
+3. **Raise and recheck** for a covered point, missed focus or other foreground steps.
+   [`Desk.raise`](../src/desk.ts) brings the window forward. Any covering window except the
+   overlay now blocks the click. Drags require both endpoints clear.
 
-macOS keeps a second list of apps that may capture without its window picker. `setup` answers that one too. While another app
-records the screen macOS may consult a different entry and ask once more.
+If the driver can't confirm focus returned, the click may have landed. Vixi reports the
+uncertainty and never clicks again automatically.
 
-## 8. Watching from somewhere else
+### Apps that jump to the front
 
-[`stream.ts`](../src/stream.ts) sends a window's picture to a client of the socket, with the cursor's position beside it, so a
-remote view can draw the cursor itself. It captures only while somebody watches, skips frames that didn't change, slows down
-to one every two seconds when nothing happens, and waits when the viewer falls behind. Blocked and protected apps are never
-streamed.
+[FrontGuard](../native/app/FrontGuard.swift) sends apps back when they take focus on their own,
+from the first step until a minute after the last. It respects clicks, the app switcher, Space changes and
+Spotlight. A third-party launcher may go unrecognised until you click the window or take over.
+A key pressed before focus returns can go missing or reach the agent's app.
 
-## 9. Where to look
+### Menus that take your keys
 
-| For                                           | Read                                                                                                                                                                                                                                                                 |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tools, their descriptions and argument checks | [`src/tools.ts`](../src/tools.ts)                                                                                                                                                                                                                                    |
-| A call from start to end                      | [`src/engine.ts`](../src/engine.ts), [`src/steps.ts`](../src/steps.ts)                                                                                                                                                                                               |
-| What an agent reads of a window               | [`src/outline.ts`](../src/outline.ts), [`src/reader.ts`](../src/reader.ts)                                                                                                                                                                                           |
-| Permission, leases, the driver                | [`src/desk.ts`](../src/desk.ts)                                                                                                                                                                                                                                      |
-| Which apps are blocked or protected           | [`src/policy.ts`](../src/policy.ts)                                                                                                                                                                                                                                  |
-| Approvals and the audit log                   | [`src/consent.ts`](../src/consent.ts), [`src/consentPage.ts`](../src/consentPage.ts)                                                                                                                                                                                 |
-| Who has a window: agent, or you               | [`src/control.ts`](../src/control.ts), [`src/leases.ts`](../src/leases.ts)                                                                                                                                                                                           |
-| The cursor's timing and words                 | [`src/pointer.ts`](../src/pointer.ts), [`src/labels.ts`](../src/labels.ts), [`src/words.json`](../src/words.json)                                                                                                                                                    |
-| What is drawn                                 | [`native/overlay`](../native/overlay)                                                                                                                                                                                                                                |
-| The pen                                       | [`src/pen.ts`](../src/pen.ts), [`native/app/Pen.swift`](../native/app/Pen.swift)                                                                                                                                                                                     |
-| Keeping the front and the keyboard yours      | [`src/frontGuard.ts`](../src/frontGuard.ts), [`native/app/FrontGuard.swift`](../native/app/FrontGuard.swift), [`KeyHold.swift`](../native/app/KeyHold.swift), [`KeyDetour.swift`](../native/app/KeyDetour.swift), [`KeyWindow.swift`](../native/app/KeyWindow.swift) |
-| Downloading the driver and making the app     | [`src/driver/fetch.ts`](../src/driver/fetch.ts), [`src/driver/macApp.ts`](../src/driver/macApp.ts)                                                                                                                                                                   |
-| Every message between the parts               | [PROTOCOL.md](PROTOCOL.md)                                                                                                                                                                                                                                           |
+A background menu in a Save dialog can intercept typing. Vixi checks every 10 ms.
+[KeyDetour](../native/app/KeyDetour.swift) forwards keys to your app, closing the menu first
+for system shortcuts like Command-Tab that macOS otherwise ignores. A key can slip through
+before detection. Menus you open yourself keep the keyboard.
+
+## 5. When a batch stops halfway
+
+The first failure stops execution without rollback. Check [the outcome](PROTOCOL.md#tool-outcomes)
+before resuming. A partially executed step can already have changed the document.
+
+## 6. The cursor
+
+The [cursor](../src/pointer.ts) glides for 260–450 ms. The daemon waits the reported duration
+(up to 800 ms) before sending input. Reduce Motion makes it jump. Untargeted typing uses the
+focused control's location when available.
+
+The overlay sits above its window and below any other that covers it. One that comes over it can
+have the border on it for a single frame. Buttons leave keyboard focus alone. Minimized windows,
+fully covered windows and windows on other Spaces skip the wait unless someone watches
+[live](#9-live-preview). Work continues after an overlay crash or 1.5 seconds without a reply.
+
+No panel is seen without its window. On macOS the [window server](../native/overlay/WindowServer.swift)
+tells the overlay when a window moves, is raised, hides or closes, and when it comes to a Space or
+leaves one. It does not tell when a window fades out or begins to minimize, or when Mission Control
+takes it from its place, so there is a small look at every frame while the user could see the window,
+and one at everything four times a second in case an event is missing. A look begins with one question
+about the window and the border together, and does not keep the overlay from hearing the next event: a
+busy window server answers late, and an answer from before the window left its Space no longer counts.
+The order of the windows is asked for in the same way, but not while the window moves: that can hold the
+border back for half a second. A panel is transparent until it is above its window and on the same
+Spaces, and the window still in its place. All leave the screen with one message that needs no answer.
+This uses private functions of macOS: without them the looks have to do, and the overlay follows only on
+the user's Space.
+
+## 7. Drawing, keys and empty-tree apps
+
+**Pen.** The driver drags in straight lines. [`draw`](../src/pen.ts) sends a path to the
+[native pen](../native/app/Pen.swift) as one press, successive moves and one release. `smooth`
+fits a curve through the points. Waiting for the app after each move prevents clipped corners.
+An unchanged picture returns `no_visible_change`.
+
+**Keys.** The driver takes roughly a third of a second per key and can turn shortcuts into
+misdirected menu commands. Vixi sends untargeted keys itself, addressing the macOS process
+hosting Open and Save dialogs directly.
+
+**Blender and games** often expose no controls. Agents use screenshots. Vixi mimics hardware,
+moving before each mouse press and sending Shift as a separate key.
+
+**LibreOffice** accepts pixel clicks on a sheet only in front. If the app reports a cell
+address, Vixi uses it in the background, first returning focus from any chart being edited.
+
+## 8. Small reads
+
+[Outlines](../src/outline.ts) put each table row on one line and drop layout, scroll bars and
+empty cells. Replies mark additions (`+`), changes (`~`) and removals (`-`). When changes reach 60%
+of the outline's size, Vixi sends the whole outline. Screenshots appear on request or when
+there's nothing to read.
+
+If an app replaces its process during startup, macOS can retain a dead connection. Vixi
+restarts the driver without losing refs.
+
+## 9. Live preview
+
+The chat shows the window an agent works in as it is, in clients with
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps). The
+[preview](../src/preview) is the same as in Vixi for Chrome, which
+[explains it](https://github.com/AradHajari/vixi-chrome/blob/main/docs/PREVIEW.md). With
+`mcp --chrome`, windows and tabs share one card.
+
+- [`Look.swift`](../native/app/Look.swift) takes the pictures inside the app that has Screen
+  Recording. It snapshots the window with what belongs to it: its sheets, its menus and Vixi's overlay,
+  so the border and the cursor in the picture are the real ones. Other windows of the app are not in it.
+  The window is whole in it, also where it reaches over the edge of the screen.
+- On Windows, [`look.rs`](../native/platform/windows-helper/src/look.rs) uses Windows Graphics
+  Capture for the window, its dialogs and menus and that window's overlay panels. It combines
+  their pixels in stacking order, even when another app covers the window. Each watched window
+  has its own worker. Its capture sessions close two seconds after the last request.
+- [`Views`](../src/views.ts) decides in the daemon which windows a session may see. Stop, Take over,
+  a handoff, a blocked or protected app, a private file and the lock screen each end the picture at
+  once. While somebody looks, a window that changes is checked again and again. The checks take up a
+  quarter of the time at most.
+- Capture starts only when somebody looks.
+- The floating window on [macOS](../native/overlay/Floating.swift) and
+  [Windows](../native/platform/windows-overlay/src/floating.rs) shows the same picture when the user
+  sees neither the chat nor the real window. The overlay checks what is visible and
+  [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.
+
+Run `npm run test:overlay` to check the overlay with real windows. On Windows the
+[live check](../test/live/overlay.cs) samples the panels every few milliseconds while the target
+is hidden, cloaked, minimized and restored. It also tests a second virtual desktop if one is available.
+On a Mac the [live check](../test/live/overlay.swift) films its own windows while one of them is moved,
+minimized, hidden, closed, taken to another Space or to full screen, or its app killed. It fails when a
+border is on the screen without its window for more than 34 ms, or 60 ms as Mission Control opens.
+
+A separate [stream](../src/stream.ts) lets a viewer follow one window over the daemon socket.
+[Stream rules](PROTOCOL.md#streams) cover pacing, acknowledgements and resubscribing.
+
+## 10. macOS permissions
+
+macOS remembers path and signature. [`setup`](../src/driver/macApp.ts) keeps the path stable,
+rebuilding on changes to the driver path, native launcher, icon, app settings or signing
+identity. Reusing `VIXI_SIGN_IDENTITY` preserves permissions across builds. Ad-hoc builds can
+prompt again. Setup requests permissions in sequence, though recording can trigger another prompt.
+
+## 11. Where to look in the code
+
+- [Approvals and auditing](../src/consent.ts) and [local approval page](../src/consentPage.ts)
+- [Window controls](../src/control.ts) and [handoffs](../src/handoff.ts)
+- [Driver integration](../src/driver) and [wire protocol](PROTOCOL.md)

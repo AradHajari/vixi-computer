@@ -11,6 +11,29 @@ export function orStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> 
   });
 }
 
+/** Lets those with the same key in one after the other, in the order they came. Who is stopped waits no longer. */
+export class Turns {
+  private readonly last = new Map<string, Promise<void>>();
+
+  async take<T>(key: string, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    const before = this.last.get(key) ?? Promise.resolve();
+    let end = () => {};
+    const mine = new Promise<void>((resolve) => (end = resolve));
+    const all = before.then(() => mine);
+    this.last.set(key, all);
+    try {
+      await orStopped(before, signal);
+      signal.throwIfAborted();
+      return await work();
+    } finally {
+      end();
+      void all.then(() => {
+        if (this.last.get(key) === all) this.last.delete(key);
+      });
+    }
+  }
+}
+
 /** Waits, unless the call is stopped: then it rejects at once. */
 export function pause(ms: number, signal?: AbortSignal): Promise<undefined> {
   return new Promise((resolve, reject) => {

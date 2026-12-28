@@ -14,6 +14,10 @@ import Carbon.HIToolbox
   /// One of those shortcuts, and what was typed since.
   private var waiting: [CGEvent] = []
   private var isOver = false
+  private var forwardedModifiersTo: pid_t?
+
+  var owner: pid_t { process }
+  var isDone: Bool { isOver }
 
   /// From the menu of a process. `user` is asked for every key: they may go to another app meanwhile.
   init(from process: pid_t, to user: @escaping () -> pid_t?) {
@@ -22,6 +26,9 @@ import Carbon.HIToolbox
     tap = KeyTap(.cgSessionEventTap) { [weak self] event in
       guard let self, !isOver, let user = user(), let post = SkyLight.post else { return true }
       if waiting.isEmpty, event.type != .keyDown || !Self.shortcuts.contains(Self.shortcut(event)) {
+        if event.type == .flagsChanged {
+          forwardedModifiersTo = event.flags.isEmpty ? nil : user
+        }
         post(user, event)
       } else if let copy = event.copy() {
         if waiting.isEmpty { closeMenu() }
@@ -38,6 +45,13 @@ import Carbon.HIToolbox
 
   /// macOS goes back to its shortcuts once the menu is off the screen.
   private func closeMenu() {
+    // Clear any modifier flags we forwarded directly to the user's app so they never stick after a system shortcut.
+    if let user = forwardedModifiersTo, let clear = CGEvent(source: nil) {
+      clear.type = .flagsChanged
+      clear.flags = []
+      SkyLight.post?(user, clear)
+      forwardedModifiersTo = nil
+    }
     SkyLight.takeKeysBack()
     let deadline = Date(timeIntervalSinceNow: Self.patience)
     func wait() {

@@ -6,32 +6,76 @@ import * as NodeURL from "node:url";
 
 const NAME = "vixi-computer";
 
-export function resolvedMcpEntry(): { command: string; args: readonly string[] } {
+interface Entry {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+/** `chrome`: the `dist-mcp/index.mjs` of Vixi for Chrome, whose tools the server then has too. */
+export function resolvedMcpEntry(chrome?: string): Entry {
   const cli = NodeURL.fileURLToPath(new URL("./cli.mjs", import.meta.url));
-  if (NodeFS.existsSync(cli)) {
-    return { command: "node", args: [cli, "mcp"] };
-  }
-  return { command: "npx", args: ["-y", "vixi-computer", "mcp"] };
+  const args = ["mcp", ...(chrome === undefined ? [] : ["--chrome", NodePath.resolve(chrome)])];
+  return NodeFS.existsSync(cli)
+    ? { command: process.execPath, args: [cli, ...args] }
+    : { command: "npx", args: ["-y", "vixi-computer", ...args] };
 }
 
-/** Add the server under `mcpServers` in a T3 Code / Vixi settings.json, keeping everything else. */
-export function addToSettings(path: string, entry = resolvedMcpEntry()): boolean {
-  let settings: Record<string, unknown> = {};
+const INVALID = "not valid JSON";
+
+type Json = Record<string, unknown>;
+const isRecord = (value: unknown): value is Json =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+/**
+ * Adds the server to the settings.json of T3 Code or Vixi, and keeps everything else. One that is there already stays as
+ * the user has it, and gets the `--chrome` that is asked for now. Returns why it could not.
+ */
+export function addToSettings(path: string, entry = resolvedMcpEntry()): string | undefined {
+  let settings: Json = {};
   try {
-    settings = JSON.parse(NodeFS.readFileSync(path, "utf8")) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(path, "utf8"));
+    if (!isRecord(parsed)) return INVALID;
+    settings = parsed;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return INVALID;
   }
-  const servers = { ...(settings.mcpServers as Record<string, unknown> | undefined) };
-  if (servers[NAME]) return true;
-  servers[NAME] = entry;
-  NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
-  NodeFS.writeFileSync(path, `${JSON.stringify({ ...settings, mcpServers: servers }, null, 2)}\n`);
-  return true;
+  const servers = settings.mcpServers ?? {};
+  if (!isRecord(servers)) return INVALID;
+  const before = isRecord(servers[NAME]) ? servers[NAME] : {};
+  const transport = isRecord(before.transport)
+    ? before.transport
+    : { type: "stdio", command: entry.command, args: entry.args };
+  if (transport.type !== "stdio") return `it has a ${NAME} that is not started from here`;
+  const args = [...listOf(transport.args)];
+  const chrome = entry.args.indexOf("--chrome");
+  if (chrome >= 0) {
+    const before = args.indexOf("--chrome");
+    if (before >= 0) args.splice(before, 2);
+    args.push(...entry.args.slice(chrome));
+  }
+  const env = listOf(transport.env);
+  const server = { enabled: before.enabled ?? true, transport: { ...transport, args, env } };
+  const dir = NodePath.dirname(path);
+  NodeFS.mkdirSync(dir, { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  const mcpServers = { ...servers, [NAME]: server };
+  NodeFS.writeFileSync(tmp, `${JSON.stringify({ ...settings, mcpServers }, null, 2)}\n`);
+  NodeFS.renameSync(tmp, path);
+  return undefined;
 }
 
-export function install(options: { readonly write?: boolean } = {}): string {
-  const entry = resolvedMcpEntry();
+/** Whether the settings also start Vixi for Chrome by itself. Then an agent gets its tools twice. */
+function hasChrome(path: string): boolean {
+  const { mcpServers } = JSON.parse(NodeFS.readFileSync(path, "utf8")) as { mcpServers: Json };
+  const chrome = mcpServers["vixi-chrome"];
+  return isRecord(chrome) && chrome.enabled !== false;
+}
+
+export function install(
+  options: { readonly write?: boolean; readonly chrome?: string | undefined } = {},
+): string {
+  const entry = resolvedMcpEntry(options.chrome);
   const lines: string[] = [];
   if (options.write) {
     const home = NodeOS.homedir();
@@ -39,11 +83,14 @@ export function install(options: { readonly write?: boolean } = {}): string {
       const userdata = NodePath.join(home, dir, "userdata");
       if (!NodeFS.existsSync(userdata)) continue;
       const settings = NodePath.join(userdata, "settings.json");
-      lines.push(
-        addToSettings(settings, entry)
-          ? `Added ${NAME} to ${settings} (restart T3 Code / Vixi if it was running)`
-          : `Skipped ${settings}: not valid JSON`,
-      );
+      const problem = addToSettings(settings, entry);
+      if (problem) {
+        lines.push(`Skipped ${settings}: ${problem}`);
+        continue;
+      }
+      lines.push(`Added ${NAME} to ${settings} (restart T3 Code / Vixi if it was running)`);
+      if (options.chrome !== undefined && hasChrome(settings))
+        lines.push("Turn vixi-chrome off there: its tools are part of this server now.");
     }
     lines.push("");
   } else {
@@ -52,14 +99,25 @@ export function install(options: { readonly write?: boolean } = {}): string {
       "",
     );
   }
-  const args = entry.args.join(" ");
+  const command = [entry.command, ...entry.args].map(shellWord).join(" ");
   lines.push(
     "CLI registration:",
-    `  claude mcp add --scope user ${NAME} -- ${entry.command} ${args}`,
-    `  codex mcp add ${NAME} -- ${entry.command} ${args}`,
+    `  claude mcp add --scope user ${NAME} -- ${command}`,
+    `  codex mcp add ${NAME} -- ${command}`,
     "",
     "Any MCP client (JSON):",
     JSON.stringify({ mcpServers: { [NAME]: entry } }, null, 2),
   );
+  if (options.chrome !== undefined)
+    lines.push(
+      "",
+      "Remove vixi-chrome from the same client: its tools are part of this server now. This needs Vixi for Chrome 1.5 or later.",
+    );
   return lines.join("\n");
+}
+
+/** A literal path in the printed registration commands (PowerShell on Windows). */
+function shellWord(word: string): string {
+  if (/^[a-zA-Z0-9_./-]+$/.test(word)) return word;
+  return `'${word.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
 }

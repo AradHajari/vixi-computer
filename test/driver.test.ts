@@ -1,10 +1,13 @@
 import { EventEmitter } from "node:events";
+import { createServer, type Socket } from "node:net";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { driverPool } from "../src/daemon.ts";
 import { SYSTEM } from "../src/desk.ts";
 import { fetchDriver } from "../src/driver/fetch.ts";
+import { onEnd } from "../src/driver/macApp.ts";
 import { McpStdioDriver } from "../src/driver/mcpStdio.ts";
 import { failureOf, needsForeground } from "../src/driver/results.ts";
 import { isOlder } from "../src/mcpServer.ts";
@@ -29,14 +32,24 @@ async function session() {
       else calls.push(request);
     }
   });
-  const driver = await McpStdioDriver.start({ command: "cua-driver", spawn: () => child });
+  const spawn = vi.fn(() => child);
+  const driver = await McpStdioDriver.start({ command: "cua-driver", spawn });
   const tools = () => calls.filter((c) => c.method === "tools/call").map((c) => c.params.name);
-  return { driver, child, calls, tools, reply };
+  return { driver, child, calls, tools, reply, spawn };
 }
 
 const later = () => new Promise((resolve) => setImmediate(resolve));
 
 describe("a driver session", () => {
+  it("draws no cursor of its own next to Vixi's", async () => {
+    const { spawn } = await session();
+    expect(spawn).toHaveBeenCalledWith(
+      "cua-driver",
+      expect.arrayContaining(["--no-overlay"]),
+      expect.anything(),
+    );
+  });
+
   it("sends one call at a time, in order", async () => {
     const { driver, calls, tools, reply } = await session();
     const both = [driver.call("click", {}), driver.call("scroll", {})];
@@ -48,6 +61,32 @@ describe("a driver session", () => {
     expect(tools()).toEqual(["click", "scroll"]);
     reply(calls.at(-1)!.id!, { isError: true, structuredContent: { code: "no" } });
     expect(await both[1]).toMatchObject({ isError: true, data: { code: "no" } });
+  });
+
+  it("checks the target once the queue clears and skips a refused command", async () => {
+    const { driver, calls, tools, reply } = await session();
+    const first = driver.call("read", {});
+    const beforeSend = vi.fn(async () => {
+      throw new Error("focus changed");
+    });
+    const next = driver.call("invoke_menu", {}, { beforeSend });
+    await later();
+    expect(beforeSend).not.toHaveBeenCalled();
+    reply(calls.at(-1)!.id!, {});
+    await first;
+    await expect(next).rejects.toThrow("focus changed");
+    expect(tools()).toEqual(["read"]);
+  });
+
+  it("honors Stop during the final target check", async () => {
+    const { driver, tools } = await session();
+    const stop = new AbortController();
+    const beforeSend = async () => stop.abort();
+    await expect(
+      driver.call("click", {}, { beforeSend, signal: stop.signal }),
+    ).rejects.toMatchObject({ code: "aborted" });
+    await driver.idle();
+    expect(tools()).toEqual([]);
   });
 
   it("cancels what the driver is doing, and never sends what was stopped before its turn", async () => {
@@ -107,6 +146,44 @@ describe("a driver session", () => {
     started[0]!.child.emit("exit");
     expect(await pool.get("a")).not.toBe(a);
     expect(started).toHaveLength(3);
+  });
+});
+
+describe("the app behind the sessions", () => {
+  it("is noticed when it ends, and the next call starts it again", async () => {
+    const path =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\vixi-driver-test-${process.pid}-${Date.now()}`
+        : join(tempDir(), "app.sock");
+    const app = createServer();
+    await new Promise<void>((resolve) => app.listen(path, resolve));
+    const held = new Promise<Socket>((resolve) => app.once("connection", resolve));
+    let starts = 0;
+    const pool = driverPool(async () => {
+      starts++;
+      const { driver } = await session();
+      if (starts === 1) driver.onClose(onEnd(path, () => void driver.close()));
+      return driver;
+    });
+    const first = await pool.get("a");
+    (await held).destroy();
+    await vi.waitFor(() => expect((first as McpStdioDriver).alive).toBe(false));
+    expect(await pool.get("a")).not.toBe(first);
+    expect(starts).toBe(2);
+    app.close();
+  });
+
+  it("counts as ended when it isn’t there", async () => {
+    await new Promise<void>((resolve) => onEnd(join(tempDir(), "none.sock"), resolve));
+  });
+
+  it("is let go of with its session", async () => {
+    const { driver } = await session();
+    const closed = vi.fn();
+    driver.onClose(closed);
+    await driver.close(1);
+    await driver.close(1);
+    expect(closed).toHaveBeenCalledOnce();
   });
 });
 
@@ -226,5 +303,26 @@ describe("versions", () => {
     expect(isOlder("2.0.0", "2.0.0")).toBe(false);
     expect(isOlder("0", "1.0.0")).toBe(true);
     expect(isOlder("2.1.0", "2.0.9")).toBe(false);
+  });
+});
+
+describe("driver responses", () => {
+  it.each([{ status: "refused" }, { status: "error" }, { ok: false }])(
+    "propagates %j without the optional MCP error flag",
+    async (structuredContent) => {
+      const { driver, calls, reply } = await session();
+      const running = driver.call("run_steps", {});
+      await later();
+      reply(calls.at(-1)!.id!, { structuredContent });
+      expect((await running).isError).toBe(true);
+    },
+  );
+  it("ignores malformed input and still delivers the matching response", async () => {
+    const { driver, child, calls, reply } = await session();
+    const running = driver.call("list_apps", {});
+    await later();
+    child.stdout.write("null\n{bad data\n");
+    reply(calls.at(-1)!.id!, { content: [null, { type: "text", text: '{"apps":[]}' }] });
+    expect(await running).toMatchObject({ isError: false, data: { apps: [] } });
   });
 });

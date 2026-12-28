@@ -35,7 +35,7 @@ export async function fetchDriver(): Promise<string> {
   try {
     const archive = NodePath.join(staging, asset.file);
     NodeFS.writeFileSync(archive, bytes);
-    await execFile("tar", ["-xf", archive, "-C", staging]);
+    await execFile("tar", ["-xf", archive, "-C", staging], { windowsHide: true });
     NodeFS.rmSync(archive);
     NodeFS.renameSync(staging, NodePath.join(parent, CUA_DRIVER_VERSION));
   } finally {

@@ -7,6 +7,7 @@ import {
   contains,
   everyNode,
   isBlank,
+  isReadOnly,
   outlineOf,
   pairsOf,
   plainRole,
@@ -84,7 +85,16 @@ export class WindowMemory {
     seen.refs = new Map([...everyNode(after.nodes)].flatMap((n) => (n.ref ? [[n.ref, n]] : [])));
     const id = state.snapshot_id;
     if (typeof id === "string") seen.snapshot = { id, generation };
+    else delete seen.snapshot;
     return { before, after, pairs };
+  }
+
+  /** Whether this exact window (same pid) was last observed with a blank accessibility outline. */
+  isBlankWindow({ windowId, pid }: Place): boolean {
+    const seen = this.windows.get(windowId);
+    return (
+      seen !== undefined && seen.pid === pid && seen.outline !== undefined && isBlank(seen.outline)
+    );
   }
 
   /** Remembers the picture an agent was given. Returns whether it is another one than the last. */
@@ -94,8 +104,14 @@ export class WindowMemory {
     const isNew = seen.shot?.hash !== hash;
     if (size.width > 0 && size.height > 0 && bounds) {
       seen.shot = { ...size, hash, of: { width: bounds.width, height: bounds.height } };
+    } else {
+      delete seen.shot;
     }
     return isNew;
+  }
+
+  forgetShot(windowId: number): void {
+    delete this.windows.get(windowId)?.shot;
   }
 
   /** The size of the last screenshot the agent was given, as long as the window still has the size it had then. */
@@ -116,19 +132,35 @@ export class WindowMemory {
     const wanted = typeof name === "string" ? name.toLowerCase() : "";
     const kind = typeof role === "string" ? plainRole(role) : "";
     if (!wanted && !kind) return [];
+    // An entry of a sidebar may be a text without a label. A part of a longer text is no name for it.
+    const isText = ({ role, label, value }: Node) =>
+      role === "text" && !label && value?.trim().toLowerCase() === wanted;
     const fits = [...seen.refs.values()].filter(
-      (node) => (!kind || node.role === kind) && node.label.toLowerCase().includes(wanted),
+      (node) =>
+        (!kind || node.role === kind) &&
+        (node.label.toLowerCase().includes(wanted) || isText(node)),
     );
-    const exact = wanted ? fits.filter((node) => node.label.toLowerCase() === wanted) : [];
+    const exact = wanted
+      ? fits.filter((node) => node.label.toLowerCase() === wanted || isText(node))
+      : [];
     // "B" is no short name for every cell of column B.
-    return exact.length > 0 ? exact : fits.filter((node) => !node.cell);
+    const all = exact.length > 0 ? exact : fits.filter((node) => !node.cell);
+    // The text beside a field has the same name, and is not what anybody means.
+    const usable = all.filter((node) => !isReadOnly(node));
+    return usable.length > 0 ? usable : all;
   }
 
   /** Where a spreadsheet says which cell is selected, and takes the address of another one. */
   nameBox(windowId: number): Node | undefined {
     const nodes = [...(this.windows.get(windowId)?.refs.values() ?? [])];
+    const hasSheet =
+      nodes.some((n) => n.cell) || nodes.some((n) => /name box|formula/i.test(n.label));
     const isAddress = (value = "") => value.split(":").every((part) => ADDRESS.test(part));
-    return nodes.find(({ role, value }) => /^(combobox|textfield)$/.test(role) && isAddress(value));
+    return nodes.find(
+      ({ role, value }) =>
+        (role === "combobox" || (hasSheet && (role === "textfield" || role === "edit"))) &&
+        isAddress(value),
+    );
   }
 
   /** Whether the driver still knows the rows of the last read. One that was started again does not. */
@@ -211,7 +243,8 @@ export class WindowMemory {
     const mouse = seen?.outline && isBlank(seen.outline) ? seen.mouse : undefined;
     const last = at ? undefined : ((typing ? seen?.focus : undefined) ?? mouse);
     // Keys, menus and scrolling may move the focus, and so does a tab or line break in some text.
-    const stays = typing ? !/[\t\n]/.test(String(args.text)) : tool.includes("click");
+    const rawText = tool === "set_value" ? args.value : args.text;
+    const stays = typing ? !/[\t\n]/.test(String(rawText ?? "")) : tool.includes("click");
     if (seen) {
       seen.focus = stays ? (at ?? last) : undefined;
       if (to ?? at) seen.mouse = (to ?? at)!;
@@ -229,20 +262,39 @@ export class WindowMemory {
 
 const clamp = (value: number, most = Infinity) => Math.min(Math.max(value, 0), most);
 
-/** Width and height of a base64 PNG or JPEG, read from its header. */
+/** Width and height of a base64 PNG or JPEG, read from its header (handles large ICC/EXIF profiles). */
 export function imageSize(base64: string): Size {
-  const bytes = Buffer.from(base64.slice(0, 8192), "base64");
-  if (bytes.length >= 24 && bytes.toString("latin1", 1, 4) === "PNG") {
-    return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  const probe = Buffer.from(base64.slice(0, 65_536), "base64");
+  if (probe.length >= 24 && probe.toString("latin1", 1, 4) === "PNG") {
+    return { width: probe.readUInt32BE(16), height: probe.readUInt32BE(20) };
   }
-  // JPEG: walk the segments to the frame header (SOF0-SOF15, which are not DHT, JPG or DAC).
-  let at = 2;
-  while (bytes[0] === 0xff && bytes[1] === 0xd8 && at + 9 < bytes.length && bytes[at] === 0xff) {
-    const marker = bytes[at + 1]!;
-    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-      return { height: bytes.readUInt16BE(at + 5), width: bytes.readUInt16BE(at + 7) };
+  const readJpeg = (bytes: Buffer): Size | undefined => {
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined;
+    let at = 2;
+    while (at + 1 < bytes.length) {
+      while (at < bytes.length && bytes[at] === 0xff) at++;
+      if (at >= bytes.length) break;
+      const marker = bytes[at++]!;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) continue;
+      if (at + 1 >= bytes.length) break;
+      const len = bytes.readUInt16BE(at);
+      if (len < 2) break;
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        if (at + 7 <= bytes.length) {
+          return { height: bytes.readUInt16BE(at + 3), width: bytes.readUInt16BE(at + 5) };
+        }
+        return undefined;
+      }
+      if (at + len > bytes.length) break;
+      at += len;
     }
-    at += 2 + bytes.readUInt16BE(at + 2);
-  }
-  return { width: 0, height: 0 };
+    return undefined;
+  };
+  return (
+    readJpeg(probe) ??
+    (base64.length > 65_536 ? readJpeg(Buffer.from(base64, "base64")) : undefined) ?? {
+      width: 0,
+      height: 0,
+    }
+  );
 }

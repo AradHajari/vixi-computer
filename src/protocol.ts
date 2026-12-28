@@ -1,6 +1,9 @@
 // Wire protocol between the `vixi-computer serve` daemon and its clients (`vixi-computer mcp`, UIs).
 // Transport: newline-delimited JSON over a 0600 Unix socket (or named pipe on Windows).
 
+import type { FloatState } from "./float.ts";
+import type { Wish } from "./preview/session.ts";
+
 export type ApprovalMode = "auto" | "ask";
 export type ConsentScope = "once" | "session" | "always" | "deny";
 export type PermissionName = "driver" | "accessibility" | "screen_recording" | "display";
@@ -22,6 +25,8 @@ export interface ComputerApp {
 export interface HealthReport {
   readonly platform: "darwin" | "linux" | "win32";
   readonly driverVersion?: string;
+  /** A usable desktop on which only some windows are accessible. */
+  readonly limitation?: string;
   readonly ok: boolean;
   readonly missing: ReadonlyArray<PermissionName>;
   readonly actions?: ReadonlyArray<SetupAction>;
@@ -44,6 +49,8 @@ export type ErrorCode =
   /** The user pressed Stop, or Take over, on the window. */
   | "user_stopped"
   | "user_took_over"
+  | "mac_locked"
+  | "desktop_locked"
   | "driver_error";
 
 /** What an agent sees of windows. */
@@ -58,12 +65,16 @@ export type ToolOutcome<T = unknown> =
   | { readonly status: "ok"; readonly result: T }
   | {
       readonly status: "setup_required";
+      readonly message?: string;
       readonly device: string;
       readonly missing: ReadonlyArray<PermissionName>;
       readonly actions: ReadonlyArray<SetupAction>;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
     }
   | {
       readonly status: "consent_required";
+      readonly message?: string;
       readonly requestId: string;
       readonly device: string;
       readonly appId: string;
@@ -71,16 +82,40 @@ export type ToolOutcome<T = unknown> =
       readonly windowId?: number;
       readonly operation?: string;
       readonly reason: ConsentReason;
+      /** True when earlier steps in a batch already executed, so clients must not auto-replay from step 0. */
+      readonly noRetry?: boolean;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
     }
-  | { readonly status: "not_found"; readonly message: string }
-  | { readonly status: "blocked"; readonly message: string }
-  | { readonly status: "handoff"; readonly message: string; readonly seen?: Read }
+  | {
+      readonly status: "not_found";
+      readonly message: string;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+    }
+  | {
+      readonly status: "blocked";
+      readonly message: string;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+    }
+  | {
+      readonly status: "handoff";
+      readonly message: string;
+      readonly seen?: Read;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+      readonly unverified?: ReadonlyArray<number>;
+    }
   | {
       readonly status: "error";
       readonly code: ErrorCode;
       readonly message: string;
       /** The windows as the steps left them. */
       readonly seen?: Read;
+      readonly completedCount?: number;
+      readonly failedIndex?: number;
+      readonly unverified?: ReadonlyArray<number>;
     };
 
 /** Ends a call from wherever it is, with this for an answer. */
@@ -197,6 +232,28 @@ export type DaemonRequest =
       readonly method: "stream.ack";
       readonly params: { readonly streamId: string; readonly seq: number };
     }
+  /** The windows an agent works in, for its live preview. */
+  | {
+      readonly id: number;
+      readonly method: "views.list";
+      readonly params: { readonly threadId: string };
+    }
+  | {
+      readonly id: number;
+      readonly method: "views.look";
+      readonly params: {
+        readonly threadId: string;
+        readonly view: string;
+        readonly wish: Wish;
+      };
+    }
+  | {
+      readonly id: number;
+      readonly method: "views.show";
+      readonly params: { readonly threadId: string; readonly view: string };
+    }
+  /** What an agent works in now, for the floating window. */
+  | { readonly id: number; readonly method: "float"; readonly params: FloatState }
   | {
       readonly id: number;
       readonly method: "audit.tail";

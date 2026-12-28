@@ -12,7 +12,7 @@ const { toolCall } = JSON.parse(readFileSync(0, "utf8"));
 appendFileSync(${JSON.stringify(log)}, JSON.stringify({ at: Date.now(), ...toolCall }) + "\\n");
 const { name = "", args = {} } = toolCall ?? {};
 // The CLI hands over tool schemas and pictures as files of its own, which the agent has to be able to open.
-const own = /antigravity-cli\\/(mcp\\/only_|brain\\/)/.test(resolve(args.Path ?? args.AbsolutePath ?? ""));
+const own = /antigravity-cli[\\\\/](mcp[\\\\/]only_|brain[\\\\/])/.test(resolve(args.Path ?? args.AbsolutePath ?? ""));
 const allowed = name === "call_mcp_tool" || (own && /^(read|view)_file$/.test(name));
 console.log(JSON.stringify(allowed ? { decision: "allow" } : { decision: "deny", reason: "Only the computer tools are available here." }));
 `;
@@ -26,7 +26,9 @@ function agy({ out, model, prompt, server: [command, args] }) {
   write("plugin.json", { name: "only" });
   write("mcp_config.json", { mcpServers: { computer: { command, args } } });
   write("gate.mjs", gate(join(out, "calls.jsonl")));
-  const hook = { type: "command", command: `'${process.execPath}' ./gate.mjs` };
+  const quotedExec =
+    process.platform === "win32" ? `"${process.execPath}"` : `'${process.execPath}'`;
+  const hook = { type: "command", command: `${quotedExec} ./gate.mjs` };
   write("hooks.json", { gate: { PreToolUse: [{ matcher: "*", hooks: [hook] }] } });
   const settings = { permissions: { allow: ["mcp(only_computer/*)"] } };
   return [
@@ -76,6 +78,65 @@ function readClaude({ type, message, result: answer, usage, num_turns }, result)
   };
 }
 
+function codex({ model, prompt, server: [command, args] }) {
+  const envToml = Object.entries({
+    ...(process.env.VIXI_COMPUTER_HOME
+      ? { VIXI_COMPUTER_HOME: process.env.VIXI_COMPUTER_HOME }
+      : {}),
+    ...(process.env.VIXI_COMPUTER_SOCKET
+      ? { VIXI_COMPUTER_SOCKET: process.env.VIXI_COMPUTER_SOCKET }
+      : {}),
+  })
+    .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)
+    .join(", ");
+  const approveTools = [
+    "computer_list",
+    "computer_observe",
+    "computer_act",
+    "computer_app",
+    "computer_session",
+    "computer_handoff",
+    "computer_clipboard",
+  ].flatMap((t) => ["-c", `mcp_servers.computer.tools.${t}.approval_mode="approve"`]);
+  return [
+    "exec",
+    "--json",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+    "-m",
+    model,
+    "-c",
+    'approval_policy="never"',
+    "-c",
+    `mcp_servers.computer.command=${JSON.stringify(command)}`,
+    "-c",
+    `mcp_servers.computer.args=${JSON.stringify(args)}`,
+    "-c",
+    "mcp_servers.computer.tool_timeout_sec=180",
+    ...(envToml ? ["-c", `mcp_servers.computer.env={${envToml}}`] : []),
+    ...approveTools,
+    prompt,
+  ];
+}
+
+function readCodex(event, result) {
+  if (event.type === "item.completed" && event.item) {
+    const item = event.item;
+    if (item.type === "mcp_tool_call") {
+      result.calls += 1;
+      if (item.status === "failed" || item.error) result.errors += 1;
+    } else if (item.type === "agent_message") {
+      result.turns += 1;
+      if (typeof item.text === "string") result.answer = item.text;
+    }
+  } else if (event.type === "turn.completed" && event.usage) {
+    result.tokens.input += event.usage.input_tokens ?? 0;
+    result.tokens.cached += event.usage.cached_input_tokens ?? 0;
+    result.tokens.output += event.usage.output_tokens ?? 0;
+  }
+}
+
 /** Runs a prompt and leaves events.jsonl and stderr.txt in `out`. Resolves to what happened. */
 export function runAgent({ out, seconds, ...task }) {
   rmSync(out, { recursive: true, force: true });
@@ -83,9 +144,15 @@ export function runAgent({ out, seconds, ...task }) {
   mkdirSync(work, { recursive: true });
   const [cli, args, read] = task.model.startsWith("claude")
     ? ["claude", claude(task), readClaude]
-    : ["agy", agy({ out, ...task }), readAgy];
+    : task.model.startsWith("gpt-") || task.model.startsWith("o")
+      ? ["codex", codex(task), readCodex]
+      : ["agy", agy({ out, ...task }), readAgy];
   const started = Date.now();
-  const child = spawn(cli, args, { cwd: work, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(cli, args, {
+    cwd: work,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
   const events = createWriteStream(join(out, "events.jsonl"));
   child.stderr.pipe(createWriteStream(join(out, "stderr.txt")));
   const result = { calls: 0, errors: 0, turns: 0, tokens: { input: 0, cached: 0, output: 0 } };

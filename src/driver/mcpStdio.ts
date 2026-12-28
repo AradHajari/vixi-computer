@@ -5,6 +5,7 @@ import type * as NodeStream from "node:stream";
 import { VERSION } from "../version.ts";
 
 export interface ChildLike {
+  readonly pid?: number | undefined;
   readonly stdin: NodeStream.Writable | null;
   readonly stdout: NodeStream.Readable | null;
   kill(signal?: NodeJS.Signals): boolean;
@@ -28,6 +29,8 @@ export interface DriverResult {
 export interface DriverCallOptions {
   readonly signal?: AbortSignal;
   readonly timeoutMs?: number;
+  /** Check the target after startup and all earlier calls, immediately before sending. */
+  readonly beforeSend?: () => Promise<void>;
 }
 
 /** A session for each agent, so that one agent's long call never holds up another's, and no state is shared. */
@@ -69,6 +72,9 @@ const MAX_LINE_BYTES = 32 * 1024 * 1024; // 32 MiB (accommodates high-res PNG sc
 /** A cancelled call may never be answered. After this long the next one goes ahead. */
 const CANCEL_MS = 2000;
 
+/** cua-driver draws a cursor of its own unless told not to, and Vixi's overlay has one. The Mac app says the same. */
+const ARGS = ["mcp", "--legacy-mcp", "--no-overlay"];
+
 const defaultSpawn: SpawnLike = (command, args, options) =>
   NodeChildProcess.spawn(command, [...args], {
     env: options.env,
@@ -82,7 +88,9 @@ export function flattenToolResult(result: unknown): DriverResult {
     structuredContent?: unknown;
     isError?: boolean;
   };
-  const parts = r.content ?? [];
+  const parts = Array.isArray(r.content)
+    ? r.content.filter((part) => part && typeof part === "object")
+    : [];
   const textParts = parts
     .filter(
       (p): p is { type: "text"; text: string } => p.type === "text" && typeof p.text === "string",
@@ -101,7 +109,11 @@ export function flattenToolResult(result: unknown): DriverResult {
   }
   const imagePart = parts.find((p) => p.type === "image" && typeof p.data === "string");
   return {
-    isError: r.isError === true,
+    isError:
+      r.isError === true ||
+      data.status === "refused" ||
+      data.status === "error" ||
+      data.ok === false,
     data,
     text,
     ...(imagePart?.data
@@ -120,19 +132,22 @@ export class McpStdioDriver implements Driver {
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
   private buffer = "";
+  private bufferBytes = 0;
+  private searchFrom = 0;
   private closed = false;
   private tail: Promise<unknown> = Promise.resolve();
+  private closing: () => void = () => undefined;
 
   static async start(options: {
     readonly command: string;
     readonly args?: ReadonlyArray<string>;
-    readonly env?: Record<string, string>;
+    readonly env?: NodeJS.ProcessEnv;
     readonly spawn?: SpawnLike;
     readonly timeoutMs?: number;
   }): Promise<McpStdioDriver> {
     const driver = new McpStdioDriver();
     const spawn = options.spawn ?? defaultSpawn;
-    const child = spawn(options.command, options.args ?? ["mcp", "--legacy-mcp"], {
+    const child = spawn(options.command, options.args ?? ARGS, {
       env: { ...process.env, ...options.env },
     });
     driver.attach(child);
@@ -159,6 +174,11 @@ export class McpStdioDriver implements Driver {
     return !this.closed;
   }
 
+  onClose(listener: () => void): void {
+    this.closing = listener;
+    if (this.closed) listener();
+  }
+
   private attach(child: ChildLike): void {
     this.child = child;
     child.stdout?.setEncoding("utf8");
@@ -174,15 +194,20 @@ export class McpStdioDriver implements Driver {
 
   private onData(chunk: string): void {
     this.buffer += chunk;
-    if (Buffer.byteLength(this.buffer, "utf8") > MAX_LINE_BYTES) {
+    this.bufferBytes += Buffer.byteLength(chunk, "utf8");
+    if (this.bufferBytes > MAX_LINE_BYTES) {
       this.buffer = "";
+      this.bufferBytes = 0;
+      this.searchFrom = 0;
       void this.close(100);
       return;
     }
     let newline: number;
-    while ((newline = this.buffer.indexOf("\n")) >= 0) {
+    while ((newline = this.buffer.indexOf("\n", this.searchFrom)) >= 0) {
       const line = this.buffer.slice(0, newline);
       this.buffer = this.buffer.slice(newline + 1);
+      this.bufferBytes -= Buffer.byteLength(line, "utf8") + 1;
+      this.searchFrom = 0;
       if (!line.trim()) continue;
       let message: { id?: number; method?: string; result?: unknown; error?: { message?: string } };
       try {
@@ -190,7 +215,7 @@ export class McpStdioDriver implements Driver {
       } catch {
         continue;
       }
-      if (message.method !== undefined || typeof message.id !== "number") continue;
+      if (!message || message.method !== undefined || typeof message.id !== "number") continue;
       const entry = this.pending.get(message.id);
       if (!entry) continue;
       this.pending.delete(message.id);
@@ -198,10 +223,14 @@ export class McpStdioDriver implements Driver {
         entry.reject(new DriverTransportError("rpc_error", message.error.message ?? "rpc error"));
       else entry.resolve(message.result);
     }
+    this.searchFrom = this.buffer.length;
   }
 
   private failAll(): void {
-    this.closed = true;
+    if (!this.closed) {
+      this.closed = true;
+      this.closing();
+    }
     for (const entry of this.pending.values()) {
       entry.reject(new DriverTransportError("transport_closed", "the driver connection closed"));
     }
@@ -221,6 +250,7 @@ export class McpStdioDriver implements Driver {
         this.pending.delete(id);
         reject(new DriverTransportError("timeout", `${method} did not answer in ${timeoutMs} ms`));
       }, timeoutMs);
+      timer.unref();
       this.pending.set(id, {
         resolve: (value) => {
           clearTimeout(timer);
@@ -244,12 +274,14 @@ export class McpStdioDriver implements Driver {
   call(
     name: string,
     args: Record<string, unknown>,
-    { signal, timeoutMs }: DriverCallOptions = {},
+    { signal, timeoutMs, beforeSend }: DriverCallOptions = {},
   ): Promise<DriverResult> {
-    const id = ++this.nextId;
     const aborted = () => new DriverTransportError("aborted", `${name} was stopped`);
+    if (signal?.aborted) return Promise.reject(aborted());
+    const id = ++this.nextId;
     let sent = false;
-    const answer = this.tail.then(() => {
+    const answer = this.tail.then(async () => {
+      if (beforeSend && !signal?.aborted) await beforeSend();
       if (signal?.aborted) throw aborted();
       sent = true;
       return this.request("tools/call", { name, arguments: args }, timeoutMs, id);
@@ -258,11 +290,15 @@ export class McpStdioDriver implements Driver {
     return new Promise((resolve, reject) => {
       const stop = () => {
         if (sent && !this.closed) {
-          this.send({
-            jsonrpc: "2.0",
-            method: "notifications/cancelled",
-            params: { requestId: id },
-          });
+          try {
+            this.send({
+              jsonrpc: "2.0",
+              method: "notifications/cancelled",
+              params: { requestId: id },
+            });
+          } catch {
+            // Transport already closed/broken.
+          }
           setTimeout(() => {
             this.pending.get(id)?.reject(aborted());
             this.pending.delete(id);
@@ -272,7 +308,8 @@ export class McpStdioDriver implements Driver {
       };
       signal?.addEventListener("abort", stop, { once: true });
       answer
-        .then((result) => resolve(flattenToolResult(result)), reject)
+        .then(flattenToolResult)
+        .then(resolve, reject)
         .finally(() => signal?.removeEventListener("abort", stop));
     });
   }
@@ -294,7 +331,16 @@ export class McpStdioDriver implements Driver {
     const timedOut = new Promise<"timeout">((resolve) => {
       timer = setTimeout(() => resolve("timeout"), graceMs);
     });
-    if ((await Promise.race([exited, timedOut])) === "timeout") child.kill("SIGTERM");
+    if ((await Promise.race([exited, timedOut])) === "timeout") {
+      child.kill("SIGTERM");
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const killTimeout = new Promise<"timeout">((resolve) => {
+        killTimer = setTimeout(() => resolve("timeout"), 1000);
+        killTimer.unref();
+      });
+      if ((await Promise.race([exited, killTimeout])) === "timeout") child.kill("SIGKILL");
+      clearTimeout(killTimer);
+    }
     clearTimeout(timer);
   }
 }

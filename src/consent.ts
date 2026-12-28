@@ -59,18 +59,40 @@ export function healthFromDriver(
   const checks = raw.checks as ReadonlyArray<{
     name?: string;
     status?: string;
+    data?: { error_detail?: unknown };
   }>;
-  const failed = new Set(checks.filter((c) => c.status === "fail").map((c) => c.name));
+  // One unresponsive provider can time out the desktop-wide UIA walk. The driver
+  // then enumerates windows with Win32 and still reads each target through UIA.
+  const active =
+    platform === "win32" && checks.some((c) => c.name === "session_active" && c.status === "pass");
+  let limitation: string | undefined;
+  const failed = new Set<string>();
+  for (const check of checks) {
+    if (check.status !== "fail" || !check.name) continue;
+    const detail = check.data?.error_detail;
+    if (
+      active &&
+      check.name === "ax_capability" &&
+      typeof detail === "string" &&
+      detail.startsWith("UI Automation desktop enumeration exceeded ") &&
+      detail.includes("fall back to Win32-only enumeration")
+    ) {
+      limitation =
+        "Windows timed out listing accessibility providers. Some windows may be unavailable.";
+    } else failed.add(check.name);
+  }
   const missing = new Set<PermissionName>();
   if (failed.has("tcc_accessibility") || failed.has("ax_capability")) missing.add("accessibility");
   if (failed.has("tcc_screen_recording") || failed.has("screen_capture_capability"))
     missing.add("screen_recording");
   if (failed.has("session_active") || failed.has("windowserver_connection")) missing.add("display");
+  if (platform === "linux" && failed.has("wayland_backend")) missing.add("display");
   return {
     platform,
     ...(typeof raw.driver_version === "string" ? { driverVersion: raw.driver_version } : {}),
     ok: missing.size === 0,
     missing: [...missing],
+    ...(limitation ? { limitation } : {}),
   };
 }
 
@@ -114,7 +136,10 @@ const SETUP: Readonly<
     screen_recording: {
       label: "Accept the desktop portal's screen capture prompt, or use an X11 session",
     },
-    display: { label: DESKTOP },
+    display: {
+      label:
+        "Unlock an active desktop that loginctl can verify. For full access use an X11 session",
+    },
   },
 };
 
@@ -264,7 +289,7 @@ export class ConsentStore {
     if (!ALWAYS_ASK_REASONS.has(c.reason) && (auto || this.always.has(this.alwaysKey(c)))) {
       return undefined;
     }
-    const existing = [...this.pending.values()].find(
+    const existing = this.list().find(
       (p) =>
         p.threadId === c.threadId &&
         p.appId === c.appId &&
@@ -309,6 +334,7 @@ export class ConsentStore {
     const request = this.pending.get(requestId);
     if (!request) return false;
     this.pending.delete(requestId);
+    if (this.now() - request.createdAt >= ONCE_MS) return false;
     const alwaysAsk = ALWAYS_ASK_REASONS.has(request.reason);
     const effective: ConsentScope = alwaysAsk && scope !== "deny" ? "once" : scope;
     const now = this.now();
@@ -335,6 +361,10 @@ export class ConsentStore {
   }
 
   list(): ReadonlyArray<ConsentRequest> {
+    const now = this.now();
+    for (const [id, request] of this.pending) {
+      if (now - request.createdAt >= ONCE_MS) this.pending.delete(id);
+    }
     return [...this.pending.values()];
   }
 
@@ -356,6 +386,14 @@ export class ConsentStore {
   audit(entry: Record<string, unknown>): void {
     try {
       ensurePrivateDir(this.home);
+      try {
+        const stat = NodeFS.lstatSync(this.auditPath);
+        if (stat.isFile() && stat.size >= 10 * 1024 * 1024) {
+          NodeFS.renameSync(this.auditPath, `${this.auditPath}.1`);
+        }
+      } catch {
+        // File does not exist yet or cannot be rotated; append directly.
+      }
       const flags =
         NodeFS.constants.O_WRONLY |
         NodeFS.constants.O_APPEND |
@@ -377,13 +415,17 @@ export class ConsentStore {
   }
 
   tailAudit(limit = 50): ReadonlyArray<Record<string, unknown>> {
+    const safeLimit =
+      typeof limit === "number" && Number.isFinite(limit)
+        ? Math.max(1, Math.min(Math.trunc(limit), 500))
+        : 50;
     try {
       const lines = NodeFS.readFileSync(this.auditPath, "utf8")
         .trimEnd()
         .split("\n")
         .filter(Boolean);
       const out: Record<string, unknown>[] = [];
-      for (const line of lines.slice(-Math.max(1, Math.min(limit, 500)))) {
+      for (const line of lines.slice(-safeLimit)) {
         try {
           const parsed = JSON.parse(line) as unknown;
           if (typeof parsed === "object" && parsed !== null) {
