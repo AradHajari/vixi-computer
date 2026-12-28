@@ -69,9 +69,11 @@ final class Session {
 
   /// A panel stays on the Space of its window when the user goes to another. One of another kind would go along.
   private static func behavior(on spaces: Set<UInt64>) -> NSWindow.CollectionBehavior {
-    let place: NSWindow.CollectionBehavior =
-      !WindowServer.isKnown ? .moveToActiveSpace : spaces.count > 1 ? .canJoinAllSpaces : .managed
-    return [place, .fullScreenAuxiliary, .ignoresCycle]
+    guard WindowServer.isKnown else { return [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle] }
+    guard spaces.count > 1 else { return [.managed, .fullScreenAuxiliary, .ignoresCycle] }
+    // One that the user has assigned to all desktops is not with the full screen windows of other apps.
+    return spaces.contains(where: WindowServer.isFullScreen)
+      ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.canJoinAllSpaces, .ignoresCycle]
   }
 
   func apply(_ strings: Strings) {
@@ -124,7 +126,7 @@ final class Session {
     // The border is still there, or on the Space that the window has left, and goes without a question.
     if change == .gone { hide() }
     guard !isAsking else {
-      if waiting != .gone, change == .gone || waiting != .order { waiting = change }
+      waiting = max(waiting ?? change, change)
       return
     }
     isAsking = true
@@ -246,15 +248,12 @@ final class Session {
 
   private var panels: [NSPanel] { [glass, bar.panel] + (banner.open ? [banner.panel] : []) }
 
-  /// Puts the panels right above the window, or above the app's own sheets and popovers inside it. One that is not there
+  /// Puts the panels right above the window, or above its own sheets and popovers. One that is not there
   /// yet is not to be seen.
   private func stack(_ look: Look, isRaised: Bool) {
     let (order, ours) = (look.order ?? WindowServer.order(of: id, isHere: isHere), panels.map(\.windowNumber))
     let sheets = order.above.filter { !ours.contains(Int($0.id)) }
-      .prefix {
-        $0.pid == order.window?.pid && $0.layer == order.window?.layer
-          && frame.insetBy(dx: -8, dy: -8).contains($0.frame)
-      }
+      .prefix { order.attached.contains($0.id) }
     let wanted = sheets.map { Int($0.id) } + ours
     let isInOrder = isHere ? order.above.prefix(wanted.count).map { Int($0.id) } == wanted : !isRaised
     var below = sheets.last.map { Int($0.id) } ?? Int(id)

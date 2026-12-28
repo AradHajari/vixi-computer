@@ -66,10 +66,11 @@ struct Order {
     let id: UInt32
     let frame: NSRect
     let layer: Int
-    let pid: Int32
   }
   var window: Window?
   var above: [Window] = []
+  /// Of these, the window's own sheets and popovers are.
+  var attached: Set<UInt32> = []
 }
 
 /// All that says where the panels of a window belong, and whether they are there.
@@ -96,13 +97,16 @@ enum WindowServer {
   /// For questions from another thread. AppKit has the first one: a question on it while AppKit moves a panel makes the window
   /// server wait for half a second. The same one where macOS gives no other.
   private static let second = {
-    var second = connection
+    var second: Int32 = 0
     _ = symbol("SLSNewConnection", as: (@convention(c) (Int32, UnsafeMutablePointer<Int32>) -> Int32).self)?(0, &second)
-    return second
+    return second == 0 ? connection : second
   }()
   private static let spacesOf = symbol(
     "SLSCopySpacesForWindows", as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
   private static let kind = symbol("SLSSpaceGetType", as: (@convention(c) (Int32, UInt64) -> Int32).self)
+  /// A window with its sheets and popovers.
+  private static let associated = symbol(
+    "SLSCopyAssociatedWindows", as: (@convention(c) (Int32, UInt32) -> Unmanaged<CFArray>?).self)
   private static let displayOf = symbol(
     "SLSCopyManagedDisplayForWindow", as: (@convention(c) (Int32, UInt32) -> Unmanaged<CFString>?).self)
   private static let current = symbol(
@@ -133,7 +137,6 @@ enum WindowServer {
   private static let tags = symbol("SLSWindowIteratorGetTags", as: ReadNumber.self)
   private static let kindsOfSpaces = symbol("SLSWindowIteratorGetSpaceTypeMask", as: ReadNumber.self)
   private static let level = symbol("SLSWindowIteratorGetLevel", as: (@convention(c) (CFTypeRef) -> Int32).self)
-  private static let owner = symbol("SLSWindowIteratorGetPID", as: (@convention(c) (CFTypeRef) -> Int32).self)
   private static let countAll = symbol(
     "SLSGetOnScreenWindowCount", as: (@convention(c) (Int32, Int32, UnsafeMutablePointer<Int32>) -> Int32).self)
   private static let listAll = symbol(
@@ -143,7 +146,7 @@ enum WindowServer {
   /// Whether it can say all that a panel needs to stay with its window wherever that goes.
   static let isKnown =
     query != nil && answer != nil && next != nil && number != nil && bounds != nil && screenRect != nil && alpha != nil
-    && attributes != nil && kindsOfSpaces != nil && level != nil && owner != nil && countAll != nil
+    && attributes != nil && kindsOfSpaces != nil && level != nil && countAll != nil
     && listAll != nil && spacesOf != nil && move != nil
 
   // MARK: Asking
@@ -185,7 +188,7 @@ enum WindowServer {
     guard isKnown else {
       let list = isHere ? CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], window) as? [[String: Any]] ?? [] : []
       let all = ([WindowInfo(window)] + list.reversed().map(WindowInfo.init)).map { info in
-        info.map { Order.Window(id: $0.id, frame: $0.frame, layer: $0.layer, pid: $0.pid) }
+        info.map { Order.Window(id: $0.id, frame: $0.frame, layer: $0.layer) }
       }
       return Order(window: all[0], above: all.dropFirst().compactMap { $0 })
     }
@@ -201,12 +204,12 @@ enum WindowServer {
     var found: [UInt32: Order.Window] = [:]
     each(of: [window] + above, on: connection) {
       let id = number!($0)
-      found[id] = Order.Window(
-        id: id, frame: WindowInfo.flip(bounds!($0)), layer: Int(level!($0)), pid: owner!($0))
+      found[id] = Order.Window(id: id, frame: WindowInfo.flip(bounds!($0)), layer: Int(level!($0)))
     }
     // Some of the system's are only a point high or wide.
     let seen = above.reversed().compactMap { found[$0] }.filter { $0.frame.width > 1 && $0.frame.height > 1 }
-    return Order(window: found[window], above: seen)
+    let group = isHere ? associated?(connection, window)?.takeRetainedValue() as? [UInt32] : nil
+    return Order(window: found[window], above: seen, attached: Set(group ?? []))
   }
   private static let questions = DispatchQueue(label: "questions", qos: .userInteractive, attributes: .concurrent)
 
@@ -250,6 +253,8 @@ enum WindowServer {
     return isMinimized
   }
 
+  static func isFullScreen(_ space: UInt64) -> Bool { kind?(connection, space) == 4 }
+
   /// None while macOS takes the window somewhere. This knows it some milliseconds before a glance does.
   static func spaces(of window: UInt32) -> Set<UInt64> { spaces(of: window, on: connection) }
   private static func spaces(of window: UInt32, on connection: Int32) -> Set<UInt64> {
@@ -260,7 +265,7 @@ enum WindowServer {
 
   /// Whether the user is on the Space of a window that is on these.
   private static func isHere(_ window: UInt32, on spaces: Set<UInt64>, _ connection: Int32) -> Bool {
-    guard let displayOf, let current, let display = displayOf(connection, window)?.takeRetainedValue() else { return true }
+    guard isKnown, let displayOf, let current, let display = displayOf(connection, window)?.takeRetainedValue() else { return true }
     return spaces.contains(current(connection, display))
   }
 
@@ -295,7 +300,8 @@ enum WindowServer {
 
   /// What may be different: a window's frame, its place among the others too, or something around it. Or it was closed or
   /// hidden, or has left a Space.
-  enum Change { case frame, order, surroundings, gone }
+  /// What comes later here counts for what comes before it.
+  enum Change: Comparable { case frame, surroundings, order, gone }
 
   private static var onChange: (UInt32?, Change) -> Void = { _, _ in }
 

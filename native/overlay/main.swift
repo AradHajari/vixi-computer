@@ -52,7 +52,10 @@ final class Overlay: NSObject, NSApplicationDelegate {
       for session in sessions.values { session.apply(strings) }
       floating.apply(strings)
     case .set(let window, let state, let app):
-      open(window, app: app).set(state, app: app, strings: strings)
+      let isNew = sessions[window] == nil
+      let session = sessions[window] ?? begin(window, app: app)
+      session.set(state, app: app, strings: strings)
+      if isNew { session.open() }
     // Only `set` starts a session: a late cursor or banner must not bring back a window that Vixi has let go of.
     case .cursor(let window, let id, let message):
       let (time, visible) = sessions[window]?.show(message) ?? (0, false)
@@ -71,14 +74,12 @@ final class Overlay: NSObject, NSApplicationDelegate {
     }
   }
 
-  private func open(_ id: UInt32, app: String) -> Session {
-    if let session = sessions[id] { return session }
+  private func begin(_ id: UInt32, app: String) -> Session {
     let session = Session(id: id, app: app, strings: strings)
     session.interactive(isInteractive)
     session.onFollowed = { [weak self] in self?.schedule() }
     sessions[id] = session
     watch()
-    session.open()
     schedule()
     return session
   }

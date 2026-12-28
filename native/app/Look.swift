@@ -176,7 +176,7 @@ struct Look {
       guard scale < 1,
         let space = CGColorSpace(name: CGColorSpace.sRGB),
         let context = CGContext(
-          data: nil, width: Int(px), height: max(1, Int(Double(image.height) * scale)), bitsPerComponent: 8, bytesPerRow: 0,
+          data: nil, width: Int(px), height: max(1, Int((Double(image.height) * scale).rounded())), bitsPerComponent: 8, bytesPerRow: 0,
           space: image.colorSpace ?? space,
           bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
       else { return image }
