@@ -203,6 +203,7 @@ final class Floating {
     private let windows = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]]) ?? []).compactMap(WindowInfo.init).filter {
         [0, Int(CGWindowLevelForKey(.modalPanelWindow))].contains($0.layer) && $0.onScreen && $0.pid != getpid()
+          && $0.frame.width > 1 && $0.frame.height > 1
       }
 
     /// Nobody is there to look at it, or more people than the user are.

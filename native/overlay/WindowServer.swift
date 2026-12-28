@@ -23,7 +23,7 @@ struct WindowInfo {
   init?(_ info: [String: Any]) {
     guard let id = info[kCGWindowNumber as String] as? UInt32,
       let box = info[kCGWindowBounds as String] as? NSDictionary,
-      let rect = CGRect(dictionaryRepresentation: box), rect.width > 1, rect.height > 1
+      let rect = CGRect(dictionaryRepresentation: box)
     else { return nil }
     self.id = id
     frame = Self.flip(rect)
@@ -66,6 +66,8 @@ struct Order {
     let id: UInt32
     let frame: NSRect
     let layer: Int
+    /// There is nothing to see of it. Some of the system's are only a point high or wide.
+    var isTiny: Bool { frame.width <= 1 || frame.height <= 1 }
   }
   var window: Window?
   var above: [Window] = []
@@ -189,10 +191,9 @@ enum WindowServer {
   private static func order(of window: UInt32, isHere: Bool, on connection: Int32) -> Order {
     guard isKnown else {
       let list = isHere ? CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], window) as? [[String: Any]] ?? [] : []
-      let all = ([WindowInfo(window)] + list.reversed().map(WindowInfo.init)).map { info in
-        info.map { Order.Window(id: $0.id, frame: $0.frame, layer: $0.layer) }
-      }
-      return Order(window: all[0], above: all.dropFirst().compactMap { $0 })
+      let described = { (info: WindowInfo) in Order.Window(id: info.id, frame: info.frame, layer: info.layer) }
+      let above = list.reversed().compactMap(WindowInfo.init).map(described).filter { !$0.isTiny }
+      return Order(window: WindowInfo(window).map(described), above: above)
     }
     var above: [UInt32] = []
     if isHere {
@@ -208,8 +209,7 @@ enum WindowServer {
       let id = number!($0)
       found[id] = Order.Window(id: id, frame: WindowInfo.flip(bounds!($0)), layer: Int(level!($0)))
     }
-    // Some of the system's are only a point high or wide.
-    let seen = above.reversed().compactMap { found[$0] }.filter { $0.frame.width > 1 && $0.frame.height > 1 }
+    let seen = above.reversed().compactMap { found[$0] }.filter { !$0.isTiny }
     let group = isHere ? associated?(connection, window)?.takeRetainedValue() as? [UInt32] : nil
     return Order(window: found[window], above: seen, attached: Set(group ?? []))
   }

@@ -250,6 +250,30 @@ private func checkQuietStart() {
   pause(0.4)
 }
 
+/// Its app makes the window so small that there is nothing to see, for longer than one that is gone is waited for.
+private func checkTiny() {
+  let size = Desk.seen(window.id).frame.size
+  window.does("size 1 1")
+  let isTiny = wait(1) { let now = Desk.seen(window.id).frame; return now.width <= 1 || now.height <= 1 }
+  pause(3)
+  window.does("size \(size.width) \(size.height)")
+  let isBack = wait(1) { overlay.panels(on: window).first.map { Desk.seen($0).isVisible && Desk.seen($0).frame.size == size } == true }
+  check("a window that was one point wide for a while has its border again", isTiny && isBack && overlay.heard("window_closed") == nil)
+  if !isTiny { print("     it was \(Desk.seen(window.id).frame.size)") }
+}
+
+/// Of an app with several windows, only the one that is asked for may come to the front, and none if it is gone.
+private func checkOnly() {
+  window.does("cover")
+  pause(0.3)
+  let front = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+  let before = front()
+  KeyWindow.bringForward(window.pid, 4_000_000_000, only: true)
+  pause(0.4)
+  check("a window that is gone brings no other of its app to the front", front() == before && before != window.pid)
+  window.does("uncover")
+}
+
 /// The bar of an idle session is only the logo, and opens under the user's pointer.
 private func checkSmallBar() {
   guard AXIsProcessTrusted() else {
@@ -480,6 +504,8 @@ Thread.detachNewThread {
   checkInPlace()
   checkQuietStart()
   checkSmallBar()
+  checkTiny()
+  checkOnly()
   checkMissionControl()
   checkElsewhere()
   checkAllDesktops()
