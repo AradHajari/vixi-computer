@@ -88,6 +88,94 @@ private func checkPicture(_ place: String) {
     seen.border && seen.green > 50 && seen.red < 50)
 }
 
+/// Looks at the window while something is done with it. No picture may be cut off, with a strip of nothing at an edge.
+private func checkWhole(_ name: String, _ act: () -> Void) {
+  // Nothing at all is white in a JPEG.
+  window.does("grey")
+  pause(0.3)
+  let looks = Looks(at: window, overlay)
+  pause(0.2)
+  act()
+  let end = CACurrentMediaTime()
+  pause(0.6)
+  let all = looks.end()
+  window.does("white")
+  let cut = all.filter { isCut($0.answer) }
+  let times = all.map(\.at)
+  let gap = zip(times, times.dropFirst()).map { $1 - $0 }.max() ?? 99
+  let next = (times.first { $0 > end } ?? end + 99) - end
+  save(cut.first.flatMap { bitmap($0.answer) }?.cgImage, as: "\(name) cut off")
+  // The card says that it is reconnecting after 3 s without any.
+  check(
+    "\(name): \(cut.count) of \(all.count) pictures are cut off, \(Int(gap * 1000)) ms without one at most,"
+      + " and one \(Int(next * 1000)) ms after the end", all.count > 5 && cut.isEmpty && gap < 1 && next <= 0.2)
+}
+private func isCut(_ answer: [String: Any?]) -> Bool {
+  guard let bitmap = bitmap(answer) else { return true }
+  let (width, height) = (bitmap.pixelsWide, bitmap.pixelsHigh)
+  return [(2, height / 2), (width - 3, height / 2), (width / 3, height - 3)].contains { x, y in
+    let color = bitmap.colorAt(x: x, y: y)!
+    return min(color.redComponent, color.greenComponent, color.blueComponent) > 0.95
+  }
+}
+
+/// While it moves, and where it is partly outside the display.
+private func checkMoved() {
+  checkWhole("moved fast") {
+    let end = CACurrentMediaTime() + 2
+    var step = 0
+    while CACurrentMediaTime() < end {
+      step += 1
+      window.does("move \(100 + abs(step % 20 - 10) * 40) 200")
+      pause(0.002)
+    }
+  }
+  let display = ui { NSScreen.screens[0].frame.width }
+  for (edge, x, y) in [("left", -300, 200), ("right", display - 600, 200), ("lower", 220, -300)] {
+    checkWhole("over the \(edge) edge of the display") {
+      window.does("move \(x) \(y)")
+      pause(0.3)
+    }
+  }
+  window.does("move 220 200")
+  pause(0.3)
+}
+
+/// A popover reaches over the window's edge. What of it is beside the window is not in the picture, and does not change it.
+private func checkBeside() {
+  let name = "a popover over the window's edge"
+  let size = { (answer: [String: Any?]) in bitmap(answer).map { [$0.pixelsWide, $0.pixelsHigh] } }
+  let rest = { () -> [String: Any?] in
+    var answer = look(at: window, overlay)
+    wait {
+      answer = look(at: window, overlay, hash: answer["hash"] as? String, ms: 1500)
+      return answer["sharp"] as? Bool == true && answer["data"] != nil
+    }
+    return answer
+  }
+  let before = rest()
+  window.does("reach 40")
+  pause(0.1)
+  let first = rest()
+  save(bitmap(first)?.cgImage, as: "popover over the edge")
+  check(
+    "\(name): there is a sharp picture, as large as without",
+    first["sharp"] as? Bool == true && size(first) != nil && size(first) == size(before)
+      && first["corner"] as? Double == before["corner"] as? Double)
+  var (last, changes) = (first["hash"] as? String, 0)
+  for step in 0..<30 {
+    window.does("reach \(step % 2 == 0 ? 140 : 40)")
+    pause(0.03)
+    let hash = look(at: window, overlay)["hash"] as? String
+    if hash != last { changes += 1 }
+    last = hash
+  }
+  // Meanwhile the bar becomes small and the cursor goes.
+  check("\(name): what changes beside the window does not change the picture: \(changes) times in 30", last != nil && changes <= 5)
+  window.does("popover")
+  pause(0.3)
+}
+
 /// While things move, a picture has no more pixels across than somebody can see, and at rest it has all.
 private func checkPixels() {
   let px = 700.0
@@ -176,6 +264,8 @@ private func checkInPlace() {
     }
   }
   window.does("move 220 200")
+  checkMoved()
+  checkBeside()
   checkPixels()
   checkParts()
   scene("sheet", late: 0.05) {
@@ -393,6 +483,16 @@ private func checkElsewhere() {
     }
   }
   if !hasGone { skip("the user goes there and back: macOS did not go to the other Space") }
+
+  let place = Desk.seen(window.id).frame
+  checkWhole("the user comes back to it") {
+    window.does("front")
+    // Its Space slides in, and the window with it.
+    wait { Desk.here == home && Desk.seen(window.id).drawn == place }
+  }
+  window.does("there")
+  wait { Desk.here == other }
+  pause(0.4)
 
   window.does("guest")
   scene("the window moves to the user's Space and away", late: 0.5, after: 0.4) {

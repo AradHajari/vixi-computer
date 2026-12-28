@@ -1,6 +1,6 @@
 // What a window looks like on the screen, for the live preview: the window with the app's sheets and menus on it, and Vixi's
-// own border, cursor and bar over it, as the window server draws them, whatever else covers the window. One snapshot has them
-// all, so they always belong together.
+// own border, cursor and bar over it, as the window server draws them, whatever else covers the window, and also where it
+// reaches over the edge of the screen. One snapshot has them all, so they always belong together.
 import AppKit
 import ImageIO
 
@@ -45,9 +45,10 @@ struct Look {
       let shot = SkyLight.isKept(request.windowId, pid: request.pid) ? Shot(info, request) : nil
       // Behind the lock screen there is nothing to see, and nobody to say that it may be shown. It may have come up just now.
       guard isLocked == false else { return ["locked": true] }
-      guard let shot else {
-        if now >= end { break }
-        Thread.sleep(forTimeInterval: resting)
+      guard let shot, shot.isWhole else {
+        // Somebody who does not wait gets a picture too when one more look is all it takes.
+        if now >= (shot == nil ? end : max(end, start + resting)) { break }
+        Thread.sleep(forTimeInterval: shot == nil ? resting : moving)
         continue
       }
       let since = lock.withLock {
@@ -84,15 +85,18 @@ struct Look {
     let hash: UInt64
     /// In points.
     let width: Double
+    /// It is all in the picture. When it moves meanwhile, macOS may draw it beside its place, or nobody knows where it is.
+    let isWhole: Bool
     private let image: CGImage
     private let bytes: CFData
 
     init?(_ info: [String: Any], _ request: Request) {
-      guard let frame = Self.frame(info) else { return nil }
       let isHere = info[kCGWindowIsOnscreen as String] as? Bool == true
       // On a Space the user is not in there is no telling what is above it.
-      let list: CGWindowListOption = isHere ? .optionOnScreenAboveWindow : .optionAll
-      let others = CGWindowListCopyWindowInfo(list, isHere ? request.windowId : 0) as? [[String: Any]] ?? []
+      let list: CGWindowListOption = isHere ? [.optionOnScreenAboveWindow, .optionIncludingWindow] : .optionAll
+      let all = CGWindowListCopyWindowInfo(list, isHere ? request.windowId : 0) as? [[String: Any]] ?? []
+      // The window may be on the move. What is on it is told from where all of them are at the same moment.
+      guard let frame = Self.frame(of: request.windowId, in: all) ?? Self.frame(info) else { return nil }
       let attached = SkyLight.attached(to: request.windowId)
       let menu = Int(CGWindowLevelForKey(.popUpMenuWindow))
       let layer = info[kCGWindowLayer as String] as? Int
@@ -101,38 +105,96 @@ struct Look {
       // Nothing says whose window a menu is on. It is the front one's: with another one of the app above, none is shown.
       var hasMenus = isHere
       // From the window up: its sheets and popovers, the app's menu on it, and what Vixi draws over it, which has its name.
-      for part in others.reversed() {
-        guard let id = part[kCGWindowNumber as String] as? CGWindowID, let box = Self.frame(part) else { continue }
+      for part in all.reversed() {
+        guard let id = part[kCGWindowNumber as String] as? CGWindowID, id != request.windowId, let box = Self.frame(part)
+        else { continue }
+        // What lies beside the window would only make the picture larger.
+        let isOnIt = frame.intersects(box)
         let owner = part[kCGWindowOwnerPID as String] as? pid_t
         let level = part[kCGWindowLayer as String] as? Int
         if let owner, owner == request.overlay {
-          if part[kCGWindowName as String] as? String == "vixi:\(request.windowId)" { panels.append(id) }
+          if part[kCGWindowName as String] as? String == "vixi:\(request.windowId)", isOnIt { panels.append(id) }
         } else if attached.contains(id) {
-          own.append(id)
+          if isOnIt { own.append(id) }
         } else if owner == request.pid, level == layer {
           hasMenus = false
-        } else if owner == request.pid, level == menu, hasMenus, frame.intersects(box) {
+        } else if owner == request.pid, level == menu, hasMenus, isOnIt {
           own.append(id)
         }
       }
       if !isHere { (own, panels) = (own.filter(SkyLight.isOpen), panels.filter(SkyLight.isOpen)) }
       // Quartz wants bare numbers, the front one first.
       var ids = ([request.windowId] + own + panels).reversed().map { UnsafeRawPointer(bitPattern: UInt($0)) }
-      guard let windows = CFArrayCreate(nil, &ids, ids.count, nil),
-        let image = CGImage(
-          windowListFromArrayScreenBounds: frame, windowArray: windows,
-          imageOption: [.boundsIgnoreFraming, .bestResolution]),
+      guard let windows = CFArrayCreate(nil, &ids, ids.count, nil), let before = Place(request.windowId, windows),
+        // Without bounds macOS draws the windows themselves. With them it would be a part of the screen, and nothing of a
+        // window that reaches over its edge.
+        let picture = CGImage(
+          windowListFromArrayScreenBounds: .null, windowArray: windows, imageOption: [.boundsIgnoreFraming, .bestResolution]),
+        let after = Place(request.windowId, windows)
+      else { return nil }
+      // The border follows the window a moment later. How large the picture is says where they were in it.
+      let place = before.isOf(picture) ? before : after
+      guard let image = place.window(in: picture),
         image.width > 1, image.bitsPerPixel == 32, let bytes = image.dataProvider?.data
       else { return nil }
       title = info[kCGWindowName as String] as? String
-      width = frame.width
+      width = place.window.width
       self.image = image
       self.bytes = bytes
       hash = Self.hash(bytes, seed: UInt64(image.width) << 32 | UInt64(image.height))
+      let stands = {
+        Thread.sleep(forTimeInterval: moving)
+        return Place(request.windowId, windows) == before
+      }
+      // Of a window that slides in with its Space macOS may draw a part beside its place. Few have an empty edge at rest.
+      isWhole = place.isOf(picture) && (!Self.hasEmptyEdge(image, bytes) || stands())
     }
 
     private static func frame(_ info: [String: Any]) -> CGRect? {
       (info[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
+    }
+
+    private static func frame(of window: CGWindowID, in all: [[String: Any]]) -> CGRect? {
+      all.first { $0[kCGWindowNumber as String] as? CGWindowID == window }.flatMap(frame)
+    }
+
+    /// Where the window is in the picture of all that belongs to it. A sheet, a popover or a menu may reach over its edges.
+    private struct Place: Equatable {
+      let origin: CGPoint
+      let whole: CGSize
+      let window: CGRect
+
+      init?(_ window: CGWindowID, _ windows: CFArray) {
+        let all = CGWindowListCreateDescriptionFromArray(windows) as? [[String: Any]] ?? []
+        guard let place = frame(of: window, in: all) else { return nil }
+        let whole = all.compactMap(frame).reduce(place) { $0.union($1) }
+        origin = whole.origin
+        self.whole = whole.size
+        self.window = place.offsetBy(dx: -whole.minX, dy: -whole.minY)
+      }
+
+      /// A point has one, two or three whole pixels.
+      func isOf(_ picture: CGImage) -> Bool {
+        let scale = (Double(picture.width) / whole.width).rounded()
+        return abs(whole.width * scale - Double(picture.width)) <= 1 && abs(whole.height * scale - Double(picture.height)) <= 1
+      }
+
+      func window(in picture: CGImage) -> CGImage? {
+        guard window.size != whole else { return picture }
+        let scale = Double(picture.width) / whole.width
+        let at = CGPoint(x: (window.minX * scale).rounded(), y: (window.minY * scale).rounded())
+        let size = CGSize(width: (window.width * scale).rounded(), height: (window.height * scale).rounded())
+        // It gets pixels of its own: a part of an image still has the bytes of all of it.
+        guard let part = picture.cropping(to: CGRect(origin: at, size: size)),
+          let space = picture.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+          let context = CGContext(
+            data: nil, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        context.setBlendMode(.copy)
+        context.draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
+        return context.makeImage()
+      }
     }
 
     /// Whether two pictures are the same, in the time of one more look at them.
@@ -147,14 +209,22 @@ struct Look {
 
     /// The radius of the window's corners, as a part of its width: a JPEG knows no transparency.
     var corner: Double {
-      let pointer = CFDataGetBytePtr(bytes)!
-      let isAlphaFirst = image.byteOrderInfo != .order32Little && [.premultipliedFirst, .first].contains(image.alphaInfo)
-      let alpha = isAlphaFirst ? 0 : 3
       let most = min(image.width, image.height, 200)
       // A circle in a corner leaves this much of its radius free on the diagonal. macOS's corners are not quite circles: a
       // pixel more, and nothing of what is behind the window is left.
-      let free = (0..<most).first { pointer[$0 * image.bytesPerRow + $0 * 4 + alpha] == 255 } ?? 0
+      let free = (0..<most).first { Self.alpha(image, bytes, $0, $0) == 255 } ?? 0
       return free == 0 ? 0 : Double(free + 1) / 0.293 / Double(image.width)
+    }
+
+    /// Nothing at all in the middle of an edge.
+    private static func hasEmptyEdge(_ image: CGImage, _ bytes: CFData) -> Bool {
+      let (right, bottom) = (image.width - 1, image.height - 1)
+      return [(0, bottom / 2), (right, bottom / 2), (right / 2, 0), (right / 2, bottom)].contains { alpha(image, bytes, $0, $1) == 0 }
+    }
+
+    private static func alpha(_ image: CGImage, _ bytes: CFData, _ x: Int, _ y: Int) -> UInt8 {
+      let isFirst = image.byteOrderInfo != .order32Little && [.premultipliedFirst, .first].contains(image.alphaInfo)
+      return CFDataGetBytePtr(bytes)![y * image.bytesPerRow + x * 4 + (isFirst ? 0 : 3)]
     }
 
     func picture(isSharp: Bool, px: Double?) -> (mime: String, data: Data)? {

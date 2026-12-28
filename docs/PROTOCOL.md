@@ -302,8 +302,10 @@ the last one, it waits. It ends when the connection does.
 The picture is one snapshot of what belongs to the window: its sheets, popovers and other attached
 windows, its app's menu on it and, from process `overlay`, the panels named `vixi:<windowId>`. Nothing
 else is in it, not even another window of the same app right over it. A sheet or menu that sticks out is
-cut off at the window's edge. On macOS it works on another Space and for a minimized window too,
-there without the overlay. So it does for the windows of a hidden app.
+cut off at the window's edge, but the edge of the screen cuts nothing off. A picture in which the window is
+not in its place, because it moved meanwhile, is dropped, and the next one follows 16 ms later. On macOS
+it works on another Space and for a minimized window too, there without the overlay. So it does for the
+windows of a hidden app.
 
 It is JPEG at quality 90 (`sharp: false`), scaled down to `px` pixels across, or at 70 or 40 if it is
 too large. Once the window has looked the same for 0.6 s, one PNG

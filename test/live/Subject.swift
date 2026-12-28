@@ -67,6 +67,9 @@ final class Subject {
       case "uncover": secret.orderOut(nil)
       case "move": window.setFrameOrigin(NSPoint(x: numbers[0], y: numbers[1]))
       case "size": window.setFrame(NSRect(x: window.frame.minX, y: window.frame.minY, width: numbers[0], height: numbers[1]), display: true)
+      // The popover reaches over the left edge. What of it is on the window stays as it is.
+      case "reach": popover.setFrame(NSRect(x: window.frame.minX - numbers[0], y: 280, width: numbers[0] + 100, height: 80), display: true)
+      case "popover": popover.setFrame(NSRect(x: 260, y: 280, width: 200, height: 80), display: true)
       case "minimize": window.miniaturize(nil)
       case "restore": window.deminiaturize(nil)
       case "hide": app.hide(nil)

@@ -227,6 +227,7 @@ The chat shows the window an agent works in as it is, in clients with
 - [`Look.swift`](../native/app/Look.swift) takes the pictures inside the app that has Screen
   Recording. It snapshots the window with what belongs to it: its sheets, its menus and Vixi's overlay,
   so the border and the cursor in the picture are the real ones. Other windows of the app are not in it.
+  The window is whole in it, also where it reaches over the edge of the screen.
 - On Windows, [`look.rs`](../native/platform/windows-helper/src/look.rs) uses Windows Graphics
   Capture for the window, its dialogs and menus and that window's overlay panels. It combines
   their pixels in stacking order, even when another app covers the window. Each watched window

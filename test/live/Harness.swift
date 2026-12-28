@@ -115,6 +115,30 @@ func look(at window: Subject, _ overlay: Overlay, hash: String? = nil, ms: Doubl
     Look.Request(pid: window.pid, windowId: window.id, overlay: overlay.pid, hash: hash, sharp: false, ms: ms, px: px)
   ) { false }
 }
+
+/// Looks at it all the time, as the card in the chat does, until the end.
+final class Looks {
+  private var all: [(at: Double, answer: [String: Any?])] = []
+  private var isOver = false
+  private let lock = NSLock()
+  private let done = DispatchSemaphore(value: 0)
+
+  init(at window: Subject, _ overlay: Overlay) {
+    Thread.detachNewThread { [self] in
+      while !lock.withLock({ isOver }) {
+        let answer = look(at: window, overlay, ms: 1000, px: 700)
+        if answer["data"] != nil { all.append((CACurrentMediaTime(), answer)) }
+      }
+      done.signal()
+    }
+  }
+  func end() -> [(at: Double, answer: [String: Any?])] {
+    lock.withLock { isOver = true }
+    done.wait()
+    return all
+  }
+}
+
 func bitmap(_ answer: [String: Any?]) -> NSBitmapImageRep? {
   (answer["data"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { NSBitmapImageRep(data: $0) }
 }
