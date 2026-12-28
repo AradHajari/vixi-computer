@@ -69,6 +69,10 @@ enum Desk {
     let displays = displays(connection)?.takeRetainedValue() as? [[String: Any]] ?? []
     return Set(displays.flatMap { ($0["Spaces"] as? [[String: Any]] ?? []).compactMap { $0["id64"] as? UInt64 } })
   }
+  /// All that are on the screen, from the front to the back.
+  static var order: [CGWindowID] {
+    (CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []).compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
+  }
   /// The windows of a program that are on the screen, from the front to the back.
   static func order(of program: pid_t) -> [(id: CGWindowID, size: CGSize)] {
     let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
@@ -218,6 +222,13 @@ final class Film: NSObject, SCStreamOutput {
   var end: CGImage? { last.flatMap(Self.image) }
   /// One with the window and without the border, for somebody to look at.
   private(set) var between: CGImage?
+  /// How many of those there are after the first with the border.
+  private(set) var bare = 0
+  /// Another window over an edge of this one, from the top left of the screen, and in how many frames in a row, at most, the
+  /// border was seen on it.
+  static let cover = CGRect(x: frame.minX - 80, y: frame.minY + 60, width: 300, height: frame.height - 120)
+  private(set) var (over, isCovered) = (0, false)
+  private var overNow = 0
 
   /// Made while all of it is on the screen: a program that has nothing there cannot be asked for.
   private static var filters: [[pid_t]: SCContentFilter] = [:]
@@ -288,7 +299,10 @@ final class Film: NSObject, SCStreamOutput {
       return at.red > 120 && at.green > 80 && at.blue > 80
     }
     // Below the title and above the bar. Wherever the border is, the window has to be next to it on one side.
-    var (hasBorder, isAlone) = (false, false)
+    var (hasBorder, isAlone, isOver) = (false, false, false)
+    let its = color(Int(Self.frame.minX) + 100, Int(Self.cover.midY - Self.area.minY))
+    let hasCover = its.blue > 150 && its.red < 100
+    if hasCover { isCovered = true }
     for part in [0.2, 0.35, 0.5, 0.65, 0.8] {
       let y = Int(Self.frame.minY - Self.area.minY + part * Self.frame.height)
       var x = 0
@@ -302,12 +316,15 @@ final class Film: NSObject, SCStreamOutput {
         // Not a line, but the window's red button.
         guard x - start < 8 else { continue }
         hasBorder = true
+        if hasCover, Self.cover.contains(CGPoint(x: Double(start), y: Double(y) + Self.area.minY)) { isOver = true }
         if !(1...reach).contains(where: { isWindow(start - $0, y) || isWindow(x - 1 + $0, y) }) { isAlone = true }
       }
     }
     hasWindow = isWindow(Int(Self.frame.midX), Int(Self.frame.midY - Self.area.minY))
-    if hasBorder { hasSeenBorder = true }
+    if hasBorder { hasSeenBorder = true } else if hasWindow, hasSeenBorder { bare += 1 }
     if hasWindow, !hasBorder, between == nil { between = Self.image(pixels) }
+    overNow = isOver ? overNow + 1 : 0
+    over = max(over, overNow)
     if isAlone { alone = alone ?? Self.image(pixels).map { (now, $0) } } else { noteAlone(until: now) }
   }
 

@@ -15,6 +15,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
   private var missing: [UInt32: Double] = [:]
   private var timer: Timer?
   private var lookedAt = 0.0
+  private var watched: Set<UInt32> = []
   private var isInteractive = true
   private let floating = Floating()
 
@@ -23,8 +24,11 @@ final class Overlay: NSObject, NSApplicationDelegate {
       guard let self else { return }
       guard let window else { return self.follow() }
       if let session = self.sessions[window] { return session.follow(change) }
-      guard change == .surroundings || change == .gone else { return }
-      self.sessions.values.first { $0.ours.contains(window) }?.panelMoved()
+      if let session = self.sessions.values.first(where: { $0.ours.contains(window) }) {
+        if change == .surroundings || change == .gone { session.panelMoved() }
+      } else {
+        for session in self.sessions.values { session.follow(other: change) }
+      }
     }
     let workspace = NSWorkspace.shared.notificationCenter
     for name in [
@@ -77,7 +81,10 @@ final class Overlay: NSObject, NSApplicationDelegate {
   private func begin(_ id: UInt32, app: String) -> Session {
     let session = Session(id: id, app: app, strings: strings)
     session.interactive(isInteractive)
-    session.onFollowed = { [weak self] in self?.schedule() }
+    session.onFollowed = { [weak self] in
+      self?.watch()
+      self?.schedule()
+    }
     sessions[id] = session
     watch()
     schedule()
@@ -91,7 +98,12 @@ final class Overlay: NSObject, NSApplicationDelegate {
     schedule()
   }
 
-  private func watch() { WindowServer.watch(sessions.flatMap { [$0.key] + $0.value.ours }) }
+  private func watch() {
+    let all = Set(sessions.flatMap { [$0.key] + $0.value.ours + $0.value.around })
+    guard all != watched else { return }
+    watched = all
+    WindowServer.watch(Array(all))
+  }
 
   /// Looks at everything.
   private func follow() {

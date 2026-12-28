@@ -60,7 +60,7 @@ struct Glance: Equatable {
   }
 }
 
-/// A window's own level and app, and what lies over it, from the back to the front.
+/// A window's own level and app, and what lies over it, from the back to the front, on the Space where it is.
 struct Order {
   struct Window {
     let id: UInt32
@@ -73,6 +73,10 @@ struct Order {
   var above: [Window] = []
   /// Of these, the window's own sheets and popovers are.
   var attached: Set<UInt32> = []
+  /// Every window there on the same level.
+  var all: [UInt32] = []
+  /// Within that level, of the window and what is attached to it. macOS gives them higher ones on a Space in full screen.
+  var subLevels: [UInt32: Int32] = [:]
 }
 
 /// All that says where the panels of a window belong, and whether they are there.
@@ -120,6 +124,10 @@ enum WindowServer {
   private static let begin = symbol("SLSTransactionCreate", as: (@convention(c) (Int32) -> Unmanaged<CFTypeRef>?).self)
   private static let order = symbol(
     "SLSTransactionOrderWindow", as: (@convention(c) (CFTypeRef, UInt32, Int32, UInt32) -> Int32).self)
+  /// Of the windows on one level, those with a higher one stay over all others, whatever is raised.
+  private static let setSubLevel = symbol(
+    "SLSTransactionSetWindowSubLevel", as: (@convention(c) (CFTypeRef, UInt32, Int32) -> Int32).self)
+  private static let subLevel = symbol("SLSGetWindowSubLevel", as: (@convention(c) (Int32, UInt32) -> Int32).self)
   private static let setAlpha = symbol(
     "SLSTransactionSetWindowAlpha", as: (@convention(c) (CFTypeRef, UInt32, Float) -> Int32).self)
   private static let commit = symbol("SLSTransactionCommit", as: (@convention(c) (CFTypeRef, Int32) -> Int32).self)
@@ -146,6 +154,13 @@ enum WindowServer {
   private static let listAll = symbol(
     "SLSGetOnScreenWindowList",
     as: (@convention(c) (Int32, Int32, Int32, UnsafeMutablePointer<UInt32>, UnsafeMutablePointer<Int32>) -> Int32).self)
+
+  /// Those of a Space that the user is not in, in their order too.
+  private static let listOf = symbol(
+    "SLSCopyWindowsWithOptionsAndTags",
+    as: (@convention(c) (
+      Int32, UInt32, CFArray, UInt32, UnsafeMutablePointer<UInt64>, UnsafeMutablePointer<UInt64>
+    ) -> Unmanaged<CFArray>?).self)
 
   /// Whether it can say all that a panel needs to stay with its window wherever that goes.
   static let isKnown =
@@ -185,9 +200,17 @@ enum WindowServer {
   }
 
   static func order(of window: UInt32, isHere: Bool) -> Order { order(of: window, isHere: isHere, on: connection) }
+  /// Of one on the user's Space. The main thread does not wait.
+  static func order(of window: UInt32, _ tell: @escaping (Order) -> Void) {
+    guard isKnown, second != connection else { return tell(order(of: window, isHere: true)) }
+    questions.async {
+      let order = order(of: window, isHere: true, on: second)
+      DispatchQueue.main.async { tell(order) }
+    }
+  }
 
-  /// There is a list only of the Space that the user is in. Read on another thread, the public one keeps AppKit waiting more
-  /// often, and it takes longer.
+  /// The public list is only of the Space that the user is in. Read on another thread, it keeps AppKit waiting more often, and
+  /// it takes longer.
   private static func order(of window: UInt32, isHere: Bool, on connection: Int32) -> Order {
     guard isKnown else {
       let list = isHere ? CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow], window) as? [[String: Any]] ?? [] : []
@@ -195,23 +218,32 @@ enum WindowServer {
       let above = list.reversed().compactMap(WindowInfo.init).map(described).filter { !$0.isTiny }
       return Order(window: WindowInfo(window).map(described), above: above)
     }
-    var above: [UInt32] = []
+    var all: [UInt32] = []
     if isHere {
       var count: Int32 = 0
       _ = countAll!(connection, 0, &count)
       // Another one may open between the two questions.
-      var all = [UInt32](repeating: 0, count: Int(count) + 16)
+      all = [UInt32](repeating: 0, count: Int(count) + 16)
       _ = listAll!(connection, 0, Int32(all.count), &all, &count)
-      above = all.prefix(Int(count)).firstIndex(of: window).map { Array(all[..<$0]) } ?? []
+      all = Array(all.prefix(Int(count)))
+    } else if let space = spaces(of: window, on: connection).first {
+      let (onlyShown, none) = (UInt32(2), UInt32(0))
+      var (with, without) = (UInt64(0), UInt64(0))
+      all = listOf?(connection, none, [space] as CFArray, onlyShown, &with, &without)?.takeRetainedValue() as? [UInt32] ?? []
     }
+    let above = all.firstIndex(of: window).map { Array(all[..<$0]) } ?? []
     var found: [UInt32: Order.Window] = [:]
-    each(of: [window] + above, on: connection) {
+    each(of: all.isEmpty ? [window] : all, on: connection) {
       let id = number!($0)
       found[id] = Order.Window(id: id, frame: WindowInfo.flip(bounds!($0)), layer: Int(level!($0)))
     }
     let seen = above.reversed().compactMap { found[$0] }.filter { !$0.isTiny }
-    let group = isHere ? associated?(connection, window)?.takeRetainedValue() as? [UInt32] : nil
-    return Order(window: found[window], above: seen, attached: Set(group ?? []))
+    let group = Set(associated?(connection, window)?.takeRetainedValue() as? [UInt32] ?? [])
+    let level = found[window]?.layer
+    let subLevels = group.union([window]).map { ($0, subLevel?(connection, $0) ?? 0) }
+    return Order(
+      window: found[window], above: seen, attached: group, all: all.filter { found[$0]?.layer == level },
+      subLevels: Dictionary(uniqueKeysWithValues: subLevels))
   }
   private static let questions = DispatchQueue(label: "questions", qos: .userInteractive, attributes: .concurrent)
 
@@ -296,6 +328,21 @@ enum WindowServer {
       _ = order(changes, UInt32(panel.windowNumber), 0, 0)
     }
     _ = commit(changes, 0)
+  }
+
+  /// Keeps panels that are in over all other windows like this one, or puts them right above it, all in one frame. False where
+  /// macOS cannot.
+  static func lift(_ panels: [NSPanel], _ isLifted: Bool, above window: UInt32, on level: Int32) -> Bool {
+    guard isKnown, let setSubLevel, subLevel != nil, let order, let commit, let changes = begin?(connection)?.takeRetainedValue()
+    else { return false }
+    var below = window
+    for number in panels.map({ UInt32($0.windowNumber) }) {
+      _ = setSubLevel(changes, number, isLifted ? level + 1 : level)
+      if !isLifted { _ = order(changes, number, 1, below) }
+      below = number
+    }
+    _ = commit(changes, 0)
+    return true
   }
 
   // MARK: Being told

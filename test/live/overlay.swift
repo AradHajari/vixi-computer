@@ -1,5 +1,5 @@
 // Checks the overlay, the live preview's pictures and the floating window with real windows: `npm run test:overlay`. It draws
-// on the screen for about two minutes, so it is not part of `npm test`. The one rule above all: no border without its window, and
+// on the screen for about five minutes, so it is not part of `npm test`. The one rule above all: no border without its window, and
 // none missing on it. The pictures it leaves in the folder of its second argument are for somebody to look at.
 import AppKit
 
@@ -371,6 +371,7 @@ private func checkInPlace() {
   checkHoles()
   checkPixels()
   checkParts()
+  checkRaises()
   scene("sheet", late: 0.05) {
     window.does("sheet")
     pause(0.6)
@@ -548,6 +549,110 @@ private func checkSpaces(_ name: String, _ spaces: Set<UInt64>, isHere: Bool) {
   if !isRight { print("     the window is on \(Desk.spaces(of: window.id).sorted()), the overlay on \(seen())") }
 }
 
+/// An app that raises its window puts it over the border, which has to be back before the display shows that.
+private func checkRaised(_ name: String, _ act: () -> Void) {
+  let film = run { [window, overlay] in try await Film(of: [getpid(), window.pid, overlay.pid], reach: 5) }
+  pause(0.8)
+  act()
+  // At every moment between two frames.
+  for step in 0..<40 {
+    window.does("raise")
+    pause(0.1 + Double(step % 9) * 0.0019)
+  }
+  run { await film.stop() }
+  check("\(name), and its app raises it 40 times: \(film.bare) of \(film.count) frames without the border", film.hasSeenBorder && film.bare == 0)
+  if film.bare > 0 { save(film.between, as: "\(name) raised") }
+}
+/// While no other window is over it, the border is over all windows of its level, so that one that comes over it is seen below
+/// the border until the overlay is told.
+private func checkCovered() {
+  let place = Film.cover
+  let cover = ui { () -> NSWindow in
+    let top = NSScreen.screens[0].frame.height
+    let cover = NSWindow(
+      contentRect: NSRect(x: place.minX, y: top - place.maxY, width: place.width, height: place.height),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    cover.isReleasedWhenClosed = false
+    cover.backgroundColor = NSColor(srgbRed: 0.1, green: 0.3, blue: 0.9, alpha: 1)
+    return cover
+  }
+  defer { ui { cover.close() } }
+  let show = { ui { cover.orderFrontRegardless() } }
+  let films = { (name: String, frames: Int, act: () -> Void) in
+    window.does("raise")
+    let film = run { [window, overlay] in try await Film(of: [getpid(), window.pid, overlay.pid], reach: 5) }
+    pause(0.8)
+    act()
+    pause(0.3)
+    run { await film.stop() }
+    ui { cover.orderOut(nil) }
+    check("\(name): the border is on it for \(film.over) frames in a row at most", film.isCovered && film.over <= frames)
+  }
+
+  let comes = { (times: Int) in
+    for step in 0..<times {
+      show()
+      pause(0.2 + Double(step % 9) * 0.0019)
+      // Opened in front, raised, and moved there from beside it.
+      if step % 3 == 0 { window.does("raise") } else if step % 3 == 1 { ui { cover.orderOut(nil) } } else {
+        let beside = NSPoint(x: place.minX - 320, y: cover.frame.minY)
+        ui { cover.setFrameOrigin(beside) }
+        pause(0.5)
+        for part in 1...20 {
+          ui { cover.setFrameOrigin(NSPoint(x: beside.x + 16 * Double(part), y: beside.y)) }
+          pause(0.016)
+        }
+      }
+      pause(0.2)
+    }
+  }
+  films("another window comes over it 12 times", 2) { comes(12) }
+
+  // Twice as many threads as there are processors.
+  var isBusy = true
+  let lock = NSLock()
+  for _ in 0..<ProcessInfo.processInfo.activeProcessorCount * 2 {
+    Thread.detachNewThread { while lock.withLock({ isBusy }) { for _ in 0..<100_000 { _ = CACurrentMediaTime() } } }
+  }
+  films("the same 6 times while all processors are busy", 6) { comes(6) }
+  lock.withLock { isBusy = false }
+
+  // Nothing can take it down before the overlay runs again.
+  var time: Double?
+  films("the overlay hangs for half a second", 36) {
+    kill(overlay.pid, SIGSTOP)
+    show()
+    pause(0.5)
+    kill(overlay.pid, SIGCONT)
+    let start = CACurrentMediaTime()
+    let panels = overlay.panels(on: window).filter { Desk.seen($0).isVisible }
+    let place = { (id: CGWindowID) in Desk.order.firstIndex(of: id) ?? 0 }
+    if wait(1, until: { panels.allSatisfy { place($0) > place(CGWindowID(cover.windowNumber)) } }) { time = CACurrentMediaTime() - start }
+  }
+  check("the overlay hangs: below the other window \(time.map { "\(Int($0 * 1000))" } ?? "more than 1000") ms after that", time.map { $0 < 0.1 } == true)
+
+  let levels: [(String, NSWindow.Level)] = [
+    ("a floating panel", .floating), ("a modal panel", .modalPanel), ("the Dock", .init(Int(CGWindowLevelForKey(.dockWindow)))),
+    ("the menu bar", .mainMenu), ("a status window", .statusBar), ("a menu", .popUpMenu),
+    ("a tooltip", .init(Int(CGWindowLevelForKey(.helpWindow)))),
+  ]
+  for (name, level) in levels {
+    ui { cover.level = level }
+    films("on the level of \(name)", 0) {
+      show()
+      pause(0.2)
+      window.does("raise")
+    }
+  }
+}
+private func checkRaises() {
+  checkRaised("the window is in front") {}
+  window.does("cover")
+  checkRaised("a window of the same app is over it") { window.does("cover") }
+  window.does("uncover")
+  checkCovered()
+}
+
 private func checkElsewhere() {
   let home = Desk.here
   scene("the user goes to another Space", after: 1) {
@@ -592,6 +697,13 @@ private func checkElsewhere() {
     window.does("front")
     // Its Space slides in, and the window with it.
     return wait { Desk.here == home && Desk.seen(window.id).drawn == place }
+  }
+  window.does("there")
+  wait { Desk.here == other }
+  pause(0.4)
+  checkRaised("the user comes back") {
+    window.does("front")
+    wait { Desk.here == home }
   }
   window.does("there")
   check("the user goes there again", wait { Desk.here == other })

@@ -20,6 +20,16 @@ final class Session {
   /// All is as it should be until something changes.
   private var isSettled = false
   private var last: Glance?
+  /// The panels are over all windows of this level, and not only right above the window: an app that raises its window would
+  /// put it over them, and the display shows that before anybody is told. Only while no other window is over this one. The
+  /// first to come over it is below the border for a frame, which is where that was already: nothing blinks.
+  private var (isLifted, subLevel) = (false, Int32(0))
+  /// What the panels lie on, the window or the topmost of its own sheets, and what else is over it.
+  private var (base, others): (UInt32, [Order.Window])
+  /// Every window of its level on its Space, for the window server to tell of them too.
+  private(set) var around: [UInt32] = []
+  /// Since another window was moved, whether that is being looked at, and whether there was more in the meantime.
+  private var (othersMovedAt, isAskingOrder, isOrderOld) = (0.0, false, false)
   /// One question at a time, and what was told in the meantime.
   private var isAsking = false
   private var waiting: WindowServer.Change?
@@ -40,6 +50,7 @@ final class Session {
 
   init(id: UInt32, app: String, strings: Strings) {
     self.id = id
+    (base, others) = (id, [])
     self.app = app
     outline = Outline(radius: Session.windowRadius)
     // Measured from the top, like the window. Not the view's own layer: AppKit sets that one's orientation itself.
@@ -142,6 +153,21 @@ final class Session {
     }
   }
 
+  /// Another window was raised, moved, opened or closed. A question of its own: the small look at every frame does not wait.
+  func follow(other change: WindowServer.Change) {
+    let now = CACurrentMediaTime()
+    if change == .frame { othersMovedAt = now }
+    guard isShown, isHere, now - movedAt > Self.still else { return }
+    guard !isAskingOrder else { return isOrderOld = true }
+    (isAskingOrder, isOrderOld) = (true, false)
+    WindowServer.order(of: id) { [self] order in
+      isAskingOrder = false
+      if isShown, isSettled, isHere, order.all.contains(id) { stack(order, isRaised: false) { _ in true } }
+      if isOrderOld { follow(other: .order) }
+      onFollowed()
+    }
+  }
+
   /// At once: the first cursor comes right after.
   func open() {
     follow(.surroundings, WindowServer.look(at: id, panels.map { UInt32($0.windowNumber) }, withOrder: true))
@@ -160,6 +186,7 @@ final class Session {
     isHere = look.isHere
     if now.frame != frame {
       movedAt = CACurrentMediaTime()
+      if isLifted, !isFree(at: now.frame) { lift(false) }
       fit(now.frame)
     }
     cursor.scale = glass.backingScaleFactor
@@ -167,7 +194,9 @@ final class Session {
     let areThere = panels.allSatisfy { isThere($0, look) }
     // The order of the windows comes with the answer. Asked for here, it could keep the overlay from hearing that macOS takes
     // the window to full screen: only when it is needed now, and otherwise not while the window is being dragged.
-    if change == .order || !areThere || look.order != nil { stack(look, isRaised: change == .order) }
+    if change == .order || !areThere || look.order != nil {
+      stack(look.order ?? WindowServer.order(of: id, isHere: isHere), isRaised: change == .order) { isThere($0, look) }
+    }
     // Now, not at the end of this turn: the window is where it is now, and what comes next asks the window server.
     CATransaction.flush()
     if !areThere {
@@ -244,22 +273,40 @@ final class Session {
 
   private var panels: [NSPanel] { [glass, bar.panel] + (banner.open ? [banner.panel] : []) }
 
+  /// Whether no other window is over it there, nor about to be: one that is being moved comes some way until it is heard of.
+  private func isFree(at frame: NSRect) -> Bool {
+    let margin = CACurrentMediaTime() - max(othersMovedAt, movedAt) < Self.still ? 80.0 : 0
+    let place = frame.union(bar.panel.frame).insetBy(dx: -margin, dy: -margin)
+    return !others.contains { $0.frame.intersects(place) }
+  }
+
+  private func lift(_ isFree: Bool) { isLifted = WindowServer.lift(panels, isFree, above: base, on: subLevel) && isFree }
+
   /// Puts the panels right above the window, or above its own sheets and popovers. One that is not there
   /// yet is not to be seen.
-  private func stack(_ look: Look, isRaised: Bool) {
-    let (order, ours) = (look.order ?? WindowServer.order(of: id, isHere: isHere), panels.map(\.windowNumber))
-    let sheets = order.above.filter { !ours.contains(Int($0.id)) }
-      .prefix { order.attached.contains($0.id) }
+  private func stack(_ order: Order, isRaised: Bool, _ isThere: (NSPanel) -> Bool) {
+    let (ours, level) = (panels.map(\.windowNumber), order.window?.layer ?? 0)
+    let rest = order.above.filter { !ours.contains(Int($0.id)) }
+    let sheets = rest.prefix { order.attached.contains($0.id) }
     let wanted = sheets.map { Int($0.id) } + ours
-    let isInOrder = isHere ? order.above.prefix(wanted.count).map { Int($0.id) } == wanted : !isRaised
-    var below = sheets.last.map { Int($0.id) } ?? Int(id)
+    let above = order.above.map { Int($0.id) }
+    let isInOrder = isHere ? (isLifted ? above.filter(wanted.contains) : Array(above.prefix(wanted.count))) == wanted : !isRaised
+    around = order.all
+    base = sheets.last?.id ?? id
+    others = rest.dropFirst(sheets.count).filter { $0.layer == level }
+    let isFree = !order.all.isEmpty && isFree(at: frame)
+    let its = order.subLevels[base] ?? 0
+    let isAsBefore = isFree == isLifted && its == subLevel && isInOrder
+    subLevel = its
+    defer { if !isAsBefore { lift(isFree) } }
+    var below = Int(base)
     for panel in panels {
-      let isThere = isThere(panel, look)
+      let isThere = isThere(panel)
       if !isThere {
         panel.alphaValue = 0
       }
       if !isThere || !isInOrder {
-        panel.level = NSWindow.Level(order.window?.layer ?? 0)
+        panel.level = NSWindow.Level(level)
         panel.order(.above, relativeTo: below)
       }
       below = panel.windowNumber
