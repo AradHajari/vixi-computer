@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -105,18 +111,21 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "vixi-helper"
-version = "2.0.6"
+version = "2.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "vixi-protocol",
  "windows",
+ "xxhash-rust",
 ]
 
 [[package]]
 name = "vixi-overlay"
-version = "2.0.6"
+version = "2.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
  "vixi-protocol",
@@ -125,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "vixi-protocol"
-version = "2.0.6"
+version = "2.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -258,6 +267,12 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "zmij"

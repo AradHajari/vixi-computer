@@ -63,8 +63,11 @@ import Carbon.HIToolbox
 
   private var kept: [Entry] = []
   private var lifts = 0
-  /// The app the user is in.
+  /// The app the user is in, and its content window (remembered across Space changes so push-back returns there).
   private var users: NSRunningApplication?
+  private var usersWindow: CGWindowID?
+  /// When FrontGuard last pushed a kept app back behind the user's app (to avoid treating an agent-induced Space switch as user choice).
+  private var pushedBackAt = Date.distantPast
   private var choseAt = Date.distantPast
   /// The specific app the user clicked, or nil when a shortcut/Dock/Finder click may activate any app.
   private var chosePid: pid_t?
@@ -76,8 +79,11 @@ import Carbon.HIToolbox
   private var lastTapMouseDown: (at: Date, pid: pid_t?)?
   /// A kept app the user just clicked away from: refuse stale bring_to_front bounces back to it.
   private var leftApp: (pid: pid_t, until: Date)?
-  /// When the user last clicked on something that is not the app they are in.
+  /// When the user last clicked on something that is not the app they are in, and which pid they clicked (nil for menu bar/launchers).
   private var clickedAt = Date.distantPast
+  private var clickedPid: pid_t?
+  /// Whether the current menu taker was confirmed to be opened by a direct user click on that app (or its host app).
+  private var confirmedUserMenu = false
   /// A window of a kept app that the user just clicked or switched to.
   private var userChoice: UserChoice?
   private var choiceSeq: UInt64 = 0
@@ -166,17 +172,22 @@ import Carbon.HIToolbox
     if staying {
       choseAt = Date()
       chosePid = nil
+    } else {
+      // Returning from a foreground burst may switch Space back; do not treat that Space change as user choice.
+      pushedBackAt = Date()
     }
     if let front = NSWorkspace.shared.frontmostApplication,
       staying || !kept.contains(where: { $0.app.isSame(as: front) })
     {
       users = front
+      usersWindow = SkyLight.topWindow(of: front.processIdentifier)
     }
   }
 
   private func start() {
     let workspace = NSWorkspace.shared
     users = workspace.frontmostApplication
+    usersWindow = users.flatMap { SkyLight.topWindow(of: $0.processIdentifier) }
     let observe = { (name: Notification.Name, then: @escaping @MainActor (Notification) -> Void) in
       workspace.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { note in
         MainActor.assumeIsolated { then(note) }
@@ -188,11 +199,28 @@ import Carbon.HIToolbox
         app.map(cameToFront)
       },
       observe(NSWorkspace.activeSpaceDidChangeNotification) { [unowned self] _ in
+        let userGesture = hadUserSpaceGesture()
+        // Always ignore Space changes during a foreground lift; otherwise only grant a wildcard switch exemption
+        // when there is evidence of a user Space-switch gesture (trackpad swipe, switch shortcut, or launcher click).
+        if lifts > 0 || (!userGesture && (-pushedBackAt.timeIntervalSinceNow < Self.choiceTime || !kept.isEmpty)) {
+          return
+        }
         if let old = userChoice { notifyLeft(old.pid) }
         userChoice = nil
         leftApp = nil
         choseAt = Date()
         chosePid = nil
+        if let front = NSWorkspace.shared.frontmostApplication,
+          !kept.contains(where: { $0.app.isSame(as: front) })
+        {
+          let sameApp = users?.processIdentifier == front.processIdentifier
+          users = front
+          if let top = SkyLight.topWindow(of: front.processIdentifier) {
+            usersWindow = top
+          } else if !sameApp {
+            usersWindow = nil
+          }
+        }
       },
     ]
     startInputWatch()
@@ -250,20 +278,37 @@ import Carbon.HIToolbox
     detour = nil
     taker = nil
     isAgentsMenu = false
+    confirmedUserMenu = false
     userChoice = nil
+    choseAt = Date.distantPast
     chosePid = nil
     explicitSwitchAt = Date.distantPast
+    pushedBackAt = Date.distantPast
+    usersWindow = nil
     sawSwitchKey = false
     lastTapMouseDown = nil
     leftApp = nil
+    clickedAt = Date.distantPast
+    clickedPid = nil
     held = []
   }
 
   /// Sends the user's keys on to their app while a menu has them that an agent opened. One that the user opened may have them.
   private func keepKeys() {
-    if case let now = SkyLight.keyTaker, now != taker {
+    let now = SkyLight.keyTaker
+    if now != taker {
       taker = now
-      isAgentsMenu = now.map(isAgents) == true && -clickedAt.timeIntervalSinceNow > Self.choiceTime
+      let responsible = now.flatMap { Self.responsible?($0) }
+      let matchesTaker = clickedPid != nil && (clickedPid == now || clickedPid == responsible)
+      let recentClick = -clickedAt.timeIntervalSinceNow <= Self.choiceTime
+      confirmedUserMenu = recentClick && matchesTaker
+      let userClickedTaker = recentClick && (clickedPid == nil || matchesTaker)
+      isAgentsMenu = now.map(isAgents) == true && !userClickedTaker
+    } else if let now, !isAgentsMenu, !confirmedUserMenu, isAgents(now),
+      -clickedAt.timeIntervalSinceNow > Self.choiceTime
+    {
+      // Re-evaluate once a temporary wildcard click exemption expires so an agent menu is never exempt indefinitely.
+      isAgentsMenu = true
     }
     if let taker, isAgentsMenu, lifts == 0 {
       if detour == nil || detour?.isDone == true || detour?.owner != taker {
@@ -359,6 +404,7 @@ import Carbon.HIToolbox
             self.userChoice = c
             if let keptApp = NSRunningApplication(processIdentifier: c.pid) {
               self.users = keptApp
+              self.usersWindow = c.window
             }
             self.notifyChosen(c, force: true)
             self.scheduleKeyRepair(c)
@@ -416,6 +462,7 @@ import Carbon.HIToolbox
       chosePid = pid
       leftApp = nil
       clickedAt = now
+      clickedPid = pid
       choiceSeq += 1
       userChoice = UserChoice(
         id: choiceSeq, pid: pid, window: directClick.window,
@@ -435,6 +482,7 @@ import Carbon.HIToolbox
       userChoice = choice
       if let keptApp = NSRunningApplication(processIdentifier: choice.pid) {
         users = keptApp
+        usersWindow = choice.window
       }
       notifyChosen(choice, force: true)
       let choiceId = choice.id
@@ -474,6 +522,7 @@ import Carbon.HIToolbox
         if var choice = userChoice, choice.pid == pid {
           choice.activated = true
           userChoice = choice
+          usersWindow = choice.window
           notifyChosen(choice)
           scheduleKeyRepair(choice)
         } else if wasExplicitSwitch || hadSwitchHeld || directClick != nil,
@@ -487,23 +536,41 @@ import Carbon.HIToolbox
             previousPid: prevPid == pid ? nil : prevPid, at: now, cgPoint: nil,
             pendingUntil: now.addingTimeInterval(Self.pendingTime), activated: true)
           userChoice = choice
+          usersWindow = top
           notifyChosen(choice)
           scheduleKeyRepair(choice)
+        } else {
+          if let top = SkyLight.topWindow(of: pid) {
+            usersWindow = top
+          } else if prevPid != pid {
+            usersWindow = nil
+          }
         }
-      } else if lifts == 0, isChosen, userChoice == nil, let prevPid, prevPid != pid, keeps(prevPid) {
-        // The user switched away from a kept app (e.g. via Cmd+Tab to App B): consume the wildcard switch window
-        // and block stale driver bring_to_front bounces back to `prevPid`.
-        choseAt = Date.distantPast
-        chosePid = nil
-        explicitSwitchAt = Date.distantPast
-        leftApp = (pid: prevPid, until: now.addingTimeInterval(Self.protectTime))
-        notifyLeft(prevPid)
+      } else {
+        if let top = SkyLight.topWindow(of: pid) {
+          usersWindow = top
+        } else if prevPid != pid {
+          usersWindow = nil
+        }
+        if lifts == 0, isChosen, userChoice == nil, let prevPid, prevPid != pid, keeps(prevPid) {
+          // The user switched away from a kept app (e.g. via Cmd+Tab to App B): consume the wildcard switch window
+          // and block stale driver bring_to_front bounces back to `prevPid`.
+          choseAt = Date.distantPast
+          chosePid = nil
+          explicitSwitchAt = Date.distantPast
+          leftApp = (pid: prevPid, until: now.addingTimeInterval(Self.protectTime))
+          notifyLeft(prevPid)
+        }
       }
       return
     }
     // Keep synchronous AX IPC off the main thread so CGEventTaps never stall or time out,
     // and revalidate choice generation + lifts before acting so a newer user choice is never undone.
+    pushedBackAt = now
     let targetPid = users.processIdentifier
+    let fallbackWindow = usersWindow.flatMap {
+      SkyLight.owner(of: $0) == targetPid ? $0 : nil
+    }
     let gen = choiceSeq
     DispatchQueue.global(qos: .userInteractive).async { [weak self] in
       let stillValid: Bool = onMain {
@@ -511,7 +578,7 @@ import Carbon.HIToolbox
         return self.lifts == 0 && self.choiceSeq == gen && self.users?.processIdentifier == targetPid
       }
       guard stillValid else { return }
-      KeyWindow.bringForward(targetPid, nil)
+      KeyWindow.bringForward(targetPid, nil, fallback: fallbackWindow)
     }
   }
 
@@ -615,6 +682,7 @@ import Carbon.HIToolbox
         .compactMap { $0 }
         .first { $0 != hit.pid }
       clickedAt = now
+      clickedPid = hit.pid
       choseAt = now
       chosePid = hit.pid
       leftApp = nil
@@ -653,32 +721,69 @@ import Carbon.HIToolbox
         }
         if hit.pid != users?.processIdentifier {
           clickedAt = now
+          clickedPid = hit.pid
           choseAt = now
           chosePid = hit.pid
           // Update users immediately so a stale driver bring_to_front arriving before AppKit activation is pushed back.
-          if !keeps(hit.pid) { users = targetApp }
+          if !keeps(hit.pid) {
+            users = targetApp
+            usersWindow = hit.window
+          }
+        } else if !keeps(hit.pid) {
+          usersWindow = hit.window
         }
       } else {
         // Modified click (e.g. Option/Cmd-click) or traffic-light button: do not lock out a return or switch `users`.
         leftApp = nil
         if !hasCommand, !inTrafficLights, hit.pid != users?.processIdentifier {
           clickedAt = now
+          clickedPid = hit.pid
           choseAt = now
           chosePid = hit.pid
         }
       }
       return
     }
-    // Dock, Finder, Spotlight, menu bar, non-layer-0, or right-click: allow switching back to any app.
+    // Right-click on an ordinary layer-0 window: record its specific pid (not a wildcard) so another app's agent menu isn't exempted.
+    if let hit, hit.layer == 0, !isLeft {
+      leftApp = nil
+      if hit.pid != users?.processIdentifier || users?.bundleIdentifier == "com.apple.finder" {
+        clickedAt = now
+        clickedPid = hit.pid
+      }
+      return
+    }
+    // Dock, Finder, Spotlight, menu bar, or non-layer-0 (e.g. floating palette / app status menu):
+    // preserve `hit.pid` for non-launcher apps so user-opened palette menus stay confirmed.
     leftApp = nil
     if hit?.pid != users?.processIdentifier || users?.bundleIdentifier == "com.apple.finder" {
       clickedAt = now
+      let hitBundle = hit.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier }
+      let isLauncher = hitBundle.map { Self.launchers.contains($0) } ?? true
+      clickedPid = isLauncher ? nil : hit?.pid
       if isLeft {
         choseAt = clickedAt
         chosePid = nil
         explicitSwitchAt = clickedAt
       }
     }
+  }
+
+  /// Whether the user recently performed a Space-switch gesture (3-finger trackpad gesture event type 30,
+  /// Space/app switch shortcut, or Mission Control / Dock click).
+  private func hadUserSpaceGesture() -> Bool {
+    if sawSwitchKey || -explicitSwitchAt.timeIntervalSinceNow <= Self.choiceTime
+      || -clickedAt.timeIntervalSinceNow <= Self.choiceTime
+    {
+      return true
+    }
+    // macOS delivers 3-finger Space swipes as CGEventType rawValue 30 (NSEvent.EventType.gesture).
+    if let gesture = CGEventType(rawValue: 30),
+      CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: gesture) < 0.8
+    {
+      return true
+    }
+    return false
   }
 
   /// Standard macOS close/minimize/zoom traffic-light buttons sit in the window's top-left titlebar corner.
@@ -722,6 +827,8 @@ import Carbon.HIToolbox
     let layer = info?[kCGWindowLayer as String] as? Int ?? 0
     let box = info?[kCGWindowBounds as String] as? NSDictionary
     let bounds = box.flatMap(CGRect.init(dictionaryRepresentation:))
-    return (pid, id, layer, bounds)
+    // Normalize fullscreen toolbar strip hits to the owning content window, while keeping original `bounds` for traffic-light checks.
+    let resolved = layer == 0 ? SkyLight.resolveContentWindow(id, pid: pid) : id
+    return (pid, resolved, layer, bounds)
   }
 }

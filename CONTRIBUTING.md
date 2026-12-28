@@ -30,7 +30,7 @@ Use `npm run format` to fix formatting.
 npm run format:check
 npm run typecheck
 npm run build:all
-npm test                  # 401 unit tests
+npm test                  # unit tests
 ```
 
 On Windows, also run the Rust protocol tests in `native/platform/`:
@@ -46,6 +46,7 @@ and running `setup`. CI skips them. Mention any you couldn't run in your pull re
 
 ```sh
 npm run test:e2e          # 12 tests in real macOS apps
+npm run test:overlay      # Border, Spaces and live pictures, with a real window
 ```
 
 **These tests stop the running daemon and interrupt all its agents.** Use an idle Mac or VM.

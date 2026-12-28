@@ -117,6 +117,13 @@ struct Focus {
     return nil
   }
 
+  /// A window of an app, also one on another Space, of which the app's own list says nothing.
+  static func window(_ window: CGWindowID, of pid: pid_t) -> AXUIElement? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.25)
+    return resolveAXWindow(pid: pid, window: window, app: app)?.win
+  }
+
   private static func resolveAXWindow(pid: pid_t, window: CGWindowID, app: AXUIElement)
     -> ResolvedWindow?
   {
@@ -299,6 +306,16 @@ struct Focus {
     return entry
   }
 
+  /// What a window says is open in it, empty if nothing, and nil if it can't be asked: with every picture, an app that is busy
+  /// is not waited for long, and a window that no check has found yet is not searched for.
+  static func document(pid: pid_t, window: CGWindowID) -> String? {
+    let key = cacheKey(pid: pid, window: window)
+    guard let found = axCacheLock.withLock({ axCache[key]?.win }) else { return nil }
+    AXUIElementSetMessagingTimeout(found, 0.05)
+    guard found.windowNumber == window else { return nil }
+    return found.checkedString(kAXDocumentAttribute).map { $0 ?? "" }
+  }
+
   /// A live check of a window's title, document, whether it exposes no non-chrome AX controls,
   /// and (when `inspect` is true) a bounded live walk of privacy-relevant controls for TypeScript's `privateIn()`.
   /// Any AX ambiguity fails closed (`blank: false, complete: false`) so the daemon falls back to a full driver read.
@@ -308,11 +325,8 @@ struct Focus {
     let empty = WindowProbe(
       blank: false, complete: false, documentKnown: false, cgTitle: nil, axTitle: nil,
       document: nil, parentDocument: nil, elements: [])
-    guard
-      let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]])?
-        .first,
-      info[kCGWindowOwnerPID as String] as? pid_t == pid
-    else {
+    // Also of a minimized one, in which an agent may be at work.
+    guard let info = SkyLight.info(of: window), info[kCGWindowOwnerPID as String] as? pid_t == pid else {
       return empty
     }
     let cgTitle = info[kCGWindowName as String] as? String

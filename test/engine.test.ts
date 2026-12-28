@@ -193,6 +193,37 @@ describe("dialogs", () => {
     }
   });
 
+  it("types nothing into another app's window that has the number of one of two untitled dialogs by then", async () => {
+    const other = { pid: 200, window_id: 19, title: "Calculator", layer: 0 };
+    let windows: Array<typeof main> = [main];
+    let asked = 0;
+    const { call, of } = world({
+      engine: {
+        focus: async ({ windowId }) => {
+          // It is asked once for each of them.
+          if (windowId !== 11 || windows.length === 1 || asked++ > 1)
+            return { password: false, here: true };
+          // Another agent looks, once the dialog has gone.
+          windows = [main, other];
+          await call("computer_list", {}, { threadId: "t2" });
+          return {};
+        },
+      },
+      tools: {
+        list_windows: () => answer({ windows }),
+        run_steps: () => {
+          const untitled = { ...dialog, layer: 0, title: "" };
+          if (windows.length === 1) windows = [main, { ...untitled, window_id: 18 }, untitled];
+          return answer({ steps: [] });
+        },
+      },
+    });
+    const steps = [click({ name: "Save" }), { tool: "type", text: "milk" }];
+    const acted = await call("computer_act", { app: "Notes", steps });
+    expect(stepsIn(of("run_steps"))).toEqual([11, 11]);
+    expect(screen(acted)).not.toContain("Calculator");
+  });
+
   it("leaves the keyboard with a dialog that a step opened", async () => {
     let open = false;
     const keyWindows: number[] = [];
@@ -271,6 +302,47 @@ describe("dialogs", () => {
       expect((await call("computer_act", { window_id: 19, steps })).status).toBe("error");
       expect(stepsIn(of("run_steps")).slice(sent)).toEqual([19]);
     }
+  });
+
+  it("does nothing in the window beneath that was meant for a dialog by its name", async () => {
+    let open = true;
+    const { call, of, press } = world({
+      tools: {
+        list_windows: () => answer({ windows: open ? [main, dialog] : [main] }),
+        run_steps: ({ window_id }) => {
+          if (window_id === 19) {
+            open = false;
+            press({ event: "window_closed", windowId: 19 });
+          }
+          return answer({ steps: [] });
+        },
+      },
+    });
+    await call("computer_observe", { window_ids: [11, 19] });
+    const steps = [click({ name: "Save" }), click({ name: "Save", window_id: 19 })];
+    const acted = await call("computer_act", { window_id: 19, steps });
+    expect(acted).toMatchObject({ status: "error", completedCount: 1 });
+    expect(stepsIn(of("run_steps"))).toEqual([19]);
+  });
+
+  it("does not read another app's window for a dialog that has closed", async () => {
+    const other = { pid: 200, window_id: 19, title: "Calculator", layer: 0 };
+    let windows: Array<typeof main> = [main];
+    const { call } = world({
+      tools: {
+        list_windows: () => answer({ windows }),
+        run_steps: () => {
+          // The first click opens the dialog, and the second one closes it.
+          windows = windows.length === 1 ? [main, dialog] : [main, other];
+          return answer({ steps: [] });
+        },
+      },
+    });
+    await call("computer_observe", { app: "Notes" });
+    const steps = [click({ name: "Save" }), click({ name: "Save" })];
+    const acted = await call("computer_act", { app: "Notes", steps });
+    expect(acted).toMatchObject({ status: "ok" });
+    expect(screen(acted)).not.toContain("Calculator");
   });
 
   it("takes only the first step's word for where the steps begin", async () => {

@@ -103,6 +103,7 @@ export interface WorldOptions {
   readonly glideMs?: number;
   readonly draw?: Pen["draw"];
   readonly press?: Pen["press"];
+  readonly click?: Pen["click"];
   readonly engine?: Partial<EngineOptions>;
 }
 
@@ -177,6 +178,7 @@ export function world(options: WorldOptions = {}): World {
     },
     interactive: (on) => log.push(`interactive ${on}`),
     remove: (windowId) => log.push(`remove ${windowId}`),
+    float: async () => false,
     onEvent: (listener) => {
       emit = listener;
     },
@@ -188,7 +190,9 @@ export function world(options: WorldOptions = {}): World {
       log.push("pen");
       await options.draw?.(job, signal, moved);
     },
-    click: async (windowId, { at, count, isRight, modifiers }) => {
+    click: async (windowId, click, signal) => {
+      await options.click?.(windowId, click, signal);
+      const { at, count, isRight, modifiers } = click;
       const what = [...modifiers, isRight ? "right" : "left"].join("+");
       byHand.push(`${windowId} ${what} ${count} at ${at.x},${at.y}`);
     },

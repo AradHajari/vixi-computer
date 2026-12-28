@@ -53,6 +53,9 @@ function finder(closeOnScroll = false) {
       owner: () => pid++,
       lock: () => (locked = true),
       unreadable: () => (unreadable = true),
+      reopened: () => {
+        desktop.press({ event: "window_closed", windowId: 7 });
+      },
       stop: () => desktop.press({ event: "button", windowId: 7, action: "stop" }),
       takeover: () => desktop.press({ event: "button", windowId: 7, action: "takeover" }),
     },
@@ -60,7 +63,7 @@ function finder(closeOnScroll = false) {
 }
 
 describe("live view of a folder whose title never changes", () => {
-  it.each(["preview", "owner", "lock", "unreadable", "stop", "takeover"] as const)(
+  it.each(["preview", "owner", "lock", "unreadable", "stop", "takeover", "reopened"] as const)(
     "ends the stream before sending another frame after %s",
     async (event) => {
       const { call, watch, change, frame, ended, engine } = finder();

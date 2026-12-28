@@ -171,10 +171,23 @@ The [cursor](../src/pointer.ts) glides for 260–450 ms. The daemon waits the re
 (up to 800 ms) before sending input. Reduce Motion makes it jump. Untargeted typing uses the
 focused control's location when available.
 
-The overlay sits directly above its window, so covering the window hides both. Buttons leave
-keyboard focus alone. Minimized windows, fully covered windows and windows on other Spaces skip
-the wait unless someone watches [live](#9-live-view). Work continues after an overlay crash or
-1.5 seconds without a reply.
+The overlay sits above its window and below any other that covers it. One that comes over it can
+have the border on it for a single frame. Buttons leave keyboard focus alone. Minimized windows,
+fully covered windows and windows on other Spaces skip the wait unless someone watches
+[live](#9-live-preview). Work continues after an overlay crash or 1.5 seconds without a reply.
+
+No panel is seen without its window. On macOS the [window server](../native/overlay/WindowServer.swift)
+tells the overlay when a window moves, is raised, hides or closes, and when it comes to a Space or
+leaves one. It does not tell when a window fades out or begins to minimize, or when Mission Control
+takes it from its place, so there is a small look at every frame while the user could see the window,
+and one at everything four times a second in case an event is missing. A look begins with one question
+about the window and the border together, and does not keep the overlay from hearing the next event: a
+busy window server answers late, and an answer from before the window left its Space no longer counts.
+The order of the windows is asked for in the same way, but not while the window moves: that can hold the
+border back for half a second. A panel is transparent until it is above its window and on the same
+Spaces, and the window still in its place. All leave the screen with one message that needs no answer.
+This uses private functions of macOS: without them the looks have to do, and the overlay follows only on
+the user's Space.
 
 ## 7. Drawing, keys and empty-tree apps
 
@@ -203,11 +216,40 @@ there's nothing to read.
 If an app replaces its process during startup, macOS can retain a dead connection. Vixi
 restarts the driver without losing refs.
 
-## 9. Live view
+## 9. Live preview
 
-A [viewer](../src/stream.ts) can follow one window and its cursor over the daemon socket.
-Capture runs only while watched. Blocked and protected apps never stream. Viewing ends on
-closure, process change, failed checks, private content, Stop, Take over or handoff.
+The chat shows the window an agent works in as it is, in clients with
+[MCP Apps](https://github.com/modelcontextprotocol/ext-apps). The
+[preview](../src/preview) is the same as in Vixi for Chrome, which
+[explains it](https://github.com/AradHajari/vixi-chrome/blob/main/docs/PREVIEW.md). With
+`mcp --chrome`, windows and tabs share one card.
+
+- [`Look.swift`](../native/app/Look.swift) takes the pictures inside the app that has Screen
+  Recording. It snapshots the window with what belongs to it: its sheets, its menus and Vixi's overlay,
+  so the border and the cursor in the picture are the real ones. Other windows of the app are not in it.
+  The window is whole in it, also where it reaches over the edge of the screen.
+- On Windows, [`look.rs`](../native/platform/windows-helper/src/look.rs) uses Windows Graphics
+  Capture for the window, its dialogs and menus and that window's overlay panels. It combines
+  their pixels in stacking order, even when another app covers the window. Each watched window
+  has its own worker. Its capture sessions close two seconds after the last request.
+- [`Views`](../src/views.ts) decides in the daemon which windows a session may see. Stop, Take over,
+  a handoff, a blocked or protected app, a private file and the lock screen each end the picture at
+  once. While somebody looks, a window that changes is checked again and again. The checks take up a
+  quarter of the time at most.
+- Capture starts only when somebody looks.
+- The floating window on [macOS](../native/overlay/Floating.swift) and
+  [Windows](../native/platform/windows-overlay/src/floating.rs) shows the same picture when the user
+  sees neither the chat nor the real window. The overlay checks what is visible and
+  [asks for pictures](PROTOCOL.md#floating-window) only while it shows them.
+
+Run `npm run test:overlay` to check the overlay with real windows. On Windows the
+[live check](../test/live/overlay.cs) samples the panels every few milliseconds while the target
+is hidden, cloaked, minimized and restored. It also tests a second virtual desktop if one is available.
+On a Mac the [live check](../test/live/overlay.swift) films its own windows while one of them is moved,
+minimized, hidden, closed, taken to another Space or to full screen, or its app killed. It fails when a
+border is on the screen without its window for more than 34 ms, or 60 ms as Mission Control opens.
+
+A separate [stream](../src/stream.ts) lets a viewer follow one window over the daemon socket.
 [Stream rules](PROTOCOL.md#streams) cover pacing, acknowledgements and resubscribing.
 
 ## 10. macOS permissions

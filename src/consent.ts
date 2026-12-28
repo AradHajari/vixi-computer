@@ -59,8 +59,28 @@ export function healthFromDriver(
   const checks = raw.checks as ReadonlyArray<{
     name?: string;
     status?: string;
+    data?: { error_detail?: unknown };
   }>;
-  const failed = new Set(checks.filter((c) => c.status === "fail").map((c) => c.name));
+  // One unresponsive provider can time out the desktop-wide UIA walk. The driver
+  // then enumerates windows with Win32 and still reads each target through UIA.
+  const active =
+    platform === "win32" && checks.some((c) => c.name === "session_active" && c.status === "pass");
+  let limitation: string | undefined;
+  const failed = new Set<string>();
+  for (const check of checks) {
+    if (check.status !== "fail" || !check.name) continue;
+    const detail = check.data?.error_detail;
+    if (
+      active &&
+      check.name === "ax_capability" &&
+      typeof detail === "string" &&
+      detail.startsWith("UI Automation desktop enumeration exceeded ") &&
+      detail.includes("fall back to Win32-only enumeration")
+    ) {
+      limitation =
+        "Windows timed out listing accessibility providers. Some windows may be unavailable.";
+    } else failed.add(check.name);
+  }
   const missing = new Set<PermissionName>();
   if (failed.has("tcc_accessibility") || failed.has("ax_capability")) missing.add("accessibility");
   if (failed.has("tcc_screen_recording") || failed.has("screen_capture_capability"))
@@ -72,6 +92,7 @@ export function healthFromDriver(
     ...(typeof raw.driver_version === "string" ? { driverVersion: raw.driver_version } : {}),
     ok: missing.size === 0,
     missing: [...missing],
+    ...(limitation ? { limitation } : {}),
   };
 }
 

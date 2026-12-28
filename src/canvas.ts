@@ -50,7 +50,8 @@ export class Canvas {
     const before = await reader.fingerprint(run, window);
     const drawing = { action: "drag", label: desk.words.drawing } as const;
     await desk.show(run, window, { ...drawing, at: paths[0]![0]! });
-    const moved = (at: WindowPoint) => pointer.follow(windowId, { ...drawing, at, live: true });
+    const moved = (at: WindowPoint) =>
+      pointer.follow(run, windowId, { ...drawing, at, live: true });
     const needsForeground =
       desk.platform === "win32" &&
       (pen as { backgroundDraw?: boolean } | undefined)?.backgroundDraw !== true;
@@ -59,8 +60,8 @@ export class Canvas {
       if (!pen) {
         throw new PenError("unavailable", "draw requires native helper or Krita bridge");
       }
-      const draw = () =>
-        pen.draw({ windowId, pid: window.pid, strokes: batch, ms }, run.signal, moved);
+      const draw = (signal: AbortSignal) =>
+        pen.draw({ windowId, pid: window.pid, strokes: batch, ms }, signal, moved);
       if (!needsForeground) {
         await desk.usePen(run, window, draw);
         return;

@@ -7,6 +7,7 @@ private struct Request: Decodable {
     let pid: pid_t
     let windowId: CGWindowID?
     let again: Bool?
+    let only: Bool?
     let at: [Double]?
     let inspect: Bool?
     let skipTableCells: Bool?
@@ -17,6 +18,7 @@ private struct Request: Decodable {
   let user: Bool?
   let lock: Bool?
   let screen: Bool?
+  let look: Look.Request?
   let focus: Window?
   let windowState: Window?
   let coverAt: Window?
@@ -99,6 +101,8 @@ final class Server {
       peer.send(["idleMs": pause * 1000, "pid": front?.pid, "windowId": front?.window, "locked": isLocked])
     } else if request.screen != nil {
       peer.send(["apps": Screen.apps?.map { ["id": $0.id, "name": $0.name] }])
+    } else if let look = request.look {
+      peer.send(Look.answer(look) { peer.isGone })
     } else if let window = request.focus {
       let focus = Focus(pid: window.pid, window: window.windowId ?? 0)
       peer.send([
@@ -125,7 +129,7 @@ final class Server {
       let point = CGPoint(x: at[0], y: at[1])
       peer.send(["cell": Focus.cell(pid: window.pid, window: window.windowId ?? 0, at: point)])
     } else if let window = request.bringForward {
-      KeyWindow.bringForward(window.pid, window.windowId)
+      KeyWindow.bringForward(window.pid, window.windowId, only: window.only == true)
       peer.send(["ok": true])
     } else if let app = request.keepBack {
       let id = onMain {
@@ -213,7 +217,7 @@ final class Server {
 
 /// Behind the lock screen macOS shows nobody what is in a window, and drops what is typed there without a word.
 /// Returns `nil` when session state cannot be queried so callers can fail closed.
-private var isLocked: Bool? {
+var isLocked: Bool? {
   guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return nil }
   return session["CGSSessionScreenIsLocked"] as? Bool ?? false
 }
@@ -230,7 +234,16 @@ private final class Peer {
 
   init(_ descriptor: Int32) { handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true) }
 
-  var isGone: Bool { lock.withLock { hasLeft } }
+  /// Also when it has closed its end, which nobody is told who does not read or write.
+  var isGone: Bool {
+    var state = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+    var byte: UInt8 = 0
+    if poll(&state, 1, 0) > 0 {
+      let count = recv(state.fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+      if count == 0 || count < 0 && errno != EAGAIN && errno != EINTR { leave() }
+    }
+    return lock.withLock { hasLeft }
+  }
 
   /// Not FileHandle's read(upToCount:), which waits until it has that many bytes.
   func readLine(max: Int) -> Data? {

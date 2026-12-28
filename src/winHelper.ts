@@ -18,13 +18,16 @@ import {
 } from "./pen.ts";
 import { bundledFile } from "./paths.ts";
 import type { AppIdentity } from "./policy.ts";
+import type { CameraRequest, Shot } from "./views.ts";
 
 const MAX_LINE = 512 * 1024;
+const MAX_PICTURE = 8 * 1024 * 1024;
 const ANSWER_MS = 2000;
 const INPUT_MS = 35_000;
 const START_MS = 5000;
 
 interface Pending {
+  maxLine: number;
   resolve(value: Record<string, unknown>): void;
   reject(error: Error): void;
   onProgress?: ((at: WindowPoint) => void) | undefined;
@@ -66,7 +69,8 @@ export class WinHelperClient implements Pen, Holds, Dock {
         return;
       }
       let ready = false;
-      let buffer = "";
+      let parts: string[] = [];
+      let length = 0;
       const timer = setTimeout(() => {
         if (!ready) {
           child.kill();
@@ -91,20 +95,28 @@ export class WinHelperClient implements Pen, Holds, Dock {
       child.stdin.on("error", onGone);
       child.stdout.setEncoding("utf8");
       child.stdout.on("data", (chunk: string) => {
-        const lines = (buffer + chunk).split("\n");
-        buffer = lines.pop() ?? "";
-        if (buffer.length > MAX_LINE) {
-          buffer = "";
-          return;
-        }
-        for (const line of lines) {
-          if (!line.trim() || line.length > MAX_LINE) continue;
+        // Accumulate a picture once. Discard an oversized line through its newline,
+        // keeping any replies to other questions that share the same read.
+        const lines = chunk.split("\n");
+        for (const [index, part] of lines.entries()) {
+          length += part.length;
+          if (length <= MAX_PICTURE) parts.push(part);
+          if (index === lines.length - 1) break;
+          const line = length <= MAX_PICTURE ? parts.join("") : "";
+          parts = [];
+          length = 0;
+          if (!line) continue;
           let msg: Record<string, unknown>;
           try {
             msg = JSON.parse(line) as Record<string, unknown>;
           } catch {
             continue;
           }
+          if (
+            line.length > MAX_LINE &&
+            (typeof msg.id !== "number" || this.pending.get(msg.id)?.maxLine !== MAX_PICTURE)
+          )
+            continue;
           if (!ready && msg.event === "ready") {
             ready = true;
             clearTimeout(timer);
@@ -166,6 +178,7 @@ export class WinHelperClient implements Pen, Holds, Dock {
     const { signal, timeoutMs = ANSWER_MS, onProgress } = options;
     if (signal?.aborted) throw new PenError("stopped", "stopped");
     const child = await this.ensureStarted();
+    if (signal?.aborted) throw new PenError("stopped", "stopped");
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -185,6 +198,7 @@ export class WinHelperClient implements Pen, Holds, Dock {
       };
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
+        maxLine: payload.op === "look" ? MAX_PICTURE : MAX_LINE,
         resolve: (val) => {
           cleanup();
           resolve(val);
@@ -210,6 +224,13 @@ export class WinHelperClient implements Pen, Holds, Dock {
     } catch {
       // Ignore broken pipe during shutdown.
     }
+  }
+
+  look(request: CameraRequest, signal?: AbortSignal): Promise<Shot> {
+    return this.request(
+      { op: "look", ...request },
+      { timeoutMs: request.ms + ANSWER_MS, ...(signal ? { signal } : {}) },
+    );
   }
 
   async isLocked(): Promise<boolean> {

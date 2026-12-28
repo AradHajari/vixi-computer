@@ -18,12 +18,15 @@ _**1× real time** (4 min 13 s). More demos at [tavix.dev/computer](https://tavi
 - **See the next click.** Native overlays on macOS (AppKit), Windows (Direct2D/DirectWrite) and
   Linux (GTK3/Cairo) draw a red outline and glide a labelled cursor into place before acting.
   **Take over** and **Stop** sit on the window in 23 languages.
+- **Watch it live in the chat.** In T3 Code, Vixi and other clients with MCP Apps, a card shows the
+  real window as the agent works in it on macOS and Windows.
+  [How it works](docs/ARCHITECTURE.md#9-live-preview).
 - **Draw and edit without stealing input.** Paint continuous strokes in Krita, build spreadsheets
   in LibreOffice Calc, or model in 3D in Blender. Cross-platform zero-interference bridges for
   Krita (`pykrita`) and LibreOffice Calc (UNO) let Vixi paint and edit live on Windows and Linux
   without moving your mouse or taking focus.
 - **Batch up to 50 steps** across windows and dialogs. Replies usually show only changes.
-  Tools and instructions take about 1,450 tokens in v2.0.6 (`o200k_base`).
+  Tools and instructions take about 1,450 tokens in v2.1.0 (`o200k_base`).
 - **Hand off sensitive steps.** Vixi blocks known password managers, OS lock/security prompts and
   typing in recognised password fields across macOS, Windows and Linux. Known terminals, system
   settings, mail clients and clipboard access always ask. Agents are told to hand logins, 2FA and
@@ -60,8 +63,19 @@ node dist/cli.mjs setup
    codex mcp add vixi-computer -- /path/to/node /path/to/vixi-computer/dist/cli.mjs mcp
    ```
 
-   In T3 Code or Vixi, use **Settings → Tools** or close the app and run
-   `node dist/cli.mjs install --write` to edit its settings.
+   In T3 Code or Vixi, add it under **Settings → Tools → Add server**: `node` as the command, and
+   `/path/to/vixi-computer/dist/cli.mjs` and `mcp` as its arguments. Or close the app and run
+   `node dist/cli.mjs install --write`.
+
+   With [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome) 1.5 or later, one server can
+   have both, and tabs and windows share one live card:
+
+   ```sh
+   claude mcp add --scope user vixi-computer -- /path/to/node /path/to/vixi-computer/dist/cli.mjs mcp --chrome /path/to/vixi-chrome/dist-mcp/index.mjs
+   ```
+
+   Remove the separate `vixi-chrome` server from your client then, or the agent has every browser
+   tool twice and you see two cards.
 
 3. **Try it.** _"Open Calculator in the background and work out 128 × 64."_
 
@@ -160,7 +174,24 @@ Stop and Take over don't undo input already sent. Stop everything with
 `node dist/cli.mjs stop`.
 
 The bar shrinks to a dot. Hover over it to reopen the bar. After 15 seconds idle the outline
-fades. After 90 the overlay disappears. Labels follow your Mac's language.
+fades. After 90 the overlay disappears. Labels follow the system's language.
+
+## Watch it live
+
+On macOS and Windows, T3 Code and Vixi show the window your agent is in, right in the chat: the real
+picture, with Vixi's border, cursor and bar. Several windows make a stack. Take over, and the picture
+goes from the card. There is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or
+later. Not on Linux yet. **[See it on macOS and Windows](https://tavix.dev/computer#live).**
+
+When you see neither the chat nor that window, a small floating window has the same picture. Click it to
+bring the real one to the front. **×** hides it for this reply. Turn it off for good with a right-click or
+`node dist/cli.mjs float off`. It stays away while you share or record the screen, as far as Vixi can
+tell: some recorders don't show themselves. If your chat is in a browser, it may also stay away while a
+see-through window covers that browser.
+
+On Windows 10, the system draws a yellow border around a window while its picture is taken.
+
+[How it works](docs/ARCHITECTURE.md#9-live-preview) · [Who can see it](SECURITY.md#the-live-preview)
 
 ## Tools
 
@@ -194,6 +225,7 @@ batches over 50 steps before anything runs, and says what to fix.
 | Variable                      | Default            | Use                                                                    |
 | ----------------------------- | ------------------ | ---------------------------------------------------------------------- |
 | `VIXI_COMPUTER_APPROVAL_MODE` | `auto`             | `ask` prompts for ordinary apps too                                    |
+| `VIXI_COMPUTER_SHARED_FLOAT`  | `0` (off)          | `1` shows the floating window in recordings. Run `stop` to apply it    |
 | `VIXI_COMPUTER_HOME`          | `~/.vixi-computer` | Sockets, approvals, log, driver, bridges and app                       |
 | `VIXI_COMPUTER_SOCKET`        | auto               | Override daemon socket or Windows named pipe (`\\.\pipe\...`)          |
 | `VIXI_ALLOW_FOREGROUND`       | `0` (off)          | Opt in to guarded foreground `SendInput` fallback on Windows (`1`)     |
@@ -208,6 +240,7 @@ batches over 50 steps before anything runs, and says what to fix.
 node dist/cli.mjs status            # Check setup
 node dist/cli.mjs grants            # List permanent approvals
 node dist/cli.mjs revoke <app..>    # Remove approvals
+node dist/cli.mjs float off         # No floating window (float on brings it back)
 ```
 
 <a name="if-something-is-wrong"></a>

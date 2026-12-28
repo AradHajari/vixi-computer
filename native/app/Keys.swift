@@ -25,7 +25,8 @@ struct Keys {
   ]
 
   private let target: Target
-  private let stopped: () -> Bool
+  /// Throws when no key may be sent now.
+  private let check: () throws -> Void
 
   /// `mouse` is where the agent's was last: such apps send keys to what is there. `stopped` is asked before every key.
   static func press(
@@ -34,26 +35,26 @@ struct Keys {
   ) throws {
     let target = try Target.find(window, expectedPid: expectedPid)
     try target.activate(mouse: mouse)
-    let keyboard = Keys(target: try target.ofKeyboard(), stopped: stopped)
-    for key in keys {
+    let keyboard = Keys(target: try target.ofKeyboard()) {
+      if stopped() { throw PenError(code: "stopped", message: "stopped") }
       if KeyWindow.isBlockedByUser(pid: target.pid, window: target.window) {
         throw PenError(
           code: "user_active",
           message: "another window of this app is in front. Wait until the user switches apps")
       }
-      try keyboard.press(key)
     }
+    for key in keys { try keyboard.press(key) }
     // Whoever asks what has the keyboard next must not get the answer from before.
     keyboard.target.waitForApp()
   }
 
-  private init(target: Target, stopped: @escaping () -> Bool) {
+  private init(target: Target, check: @escaping () throws -> Void) {
     self.target = target
-    self.stopped = stopped
+    self.check = check
   }
 
   private func press(_ press: KeyPress) throws {
-    if stopped() { throw PenError(code: "stopped", message: "stopped") }
+    try check()
     let named = Self.named[press.key.lowercased().replacingOccurrences(of: "_", with: "")]
     let typed = named == nil ? Self.layout[press.key] : nil
     // A character that is on no key goes without one.
@@ -71,11 +72,25 @@ struct Keys {
     }
     let modifiers = press.modifiers + needed.filter { !has($0) }
     try target.holding(modifiers) { flags in
+      if flags.contains(.maskCommand) {
+        letSettle()
+        // Meanwhile the user may have gone to another window of the app, and the shortcut would be for that one.
+        try check()
+      }
       for down in [true, false] {
         send(code, down: down, flags, isText ? press.key : nil)
         Thread.sleep(forTimeInterval: Self.gap)
       }
     }
+  }
+
+  /// Holds cmd for a moment, as a hand does. Text that is set, and not typed, belongs to a change of the document that ends with
+  /// the app's next event. AppKit then looks whether it may save by itself, for some milliseconds, and hears the answer on the
+  /// main thread. With cmd+w or cmd+s in the meantime the main thread waits for the answer, for ever.
+  private func letSettle() {
+    target.waitForApp()
+    Thread.sleep(forTimeInterval: 0.03)
+    target.waitForApp()
   }
 
   private func send(_ code: Int, down: Bool, _ flags: CGEventFlags, _ text: String?) {

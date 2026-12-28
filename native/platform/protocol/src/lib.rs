@@ -85,23 +85,63 @@ pub struct NativeKeysArg {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LookArg {
+    pub pid: u32,
+    pub window_id: u64,
+    pub overlay: Option<u32>,
+    pub hash: Option<String>,
+    pub sharp: Option<bool>,
+    pub ms: f64,
+    pub px: f64,
+    pub era: String,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum HelperOp {
+    Look(LookArg),
     User,
     Lock,
     Screen,
-    Focus { window: WindowRef },
-    WindowState { window: WindowRef },
-    CoverAt { window: WindowRef },
-    Cell { window: WindowRef },
-    BringForward { window: WindowRef },
-    MakeKey { window: WindowRef },
-    KeepBack { app: KeepBackArg },
-    LetForward { forward: LetForwardArg },
-    EndHold { #[serde(rename = "holdId")] hold_id: u64 },
-    Cancel { #[serde(rename = "requestId")] request_id: u64 },
-    Quit { pid: u32 },
-    Reopen { pid: u32 },
+    Focus {
+        window: WindowRef,
+    },
+    WindowState {
+        window: WindowRef,
+    },
+    CoverAt {
+        window: WindowRef,
+    },
+    Cell {
+        window: WindowRef,
+    },
+    BringForward {
+        window: WindowRef,
+    },
+    MakeKey {
+        window: WindowRef,
+    },
+    KeepBack {
+        app: KeepBackArg,
+    },
+    LetForward {
+        forward: LetForwardArg,
+    },
+    EndHold {
+        #[serde(rename = "holdId")]
+        hold_id: u64,
+    },
+    Cancel {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+    },
+    Quit {
+        pid: u32,
+    },
+    Reopen {
+        pid: u32,
+    },
     Draw(DrawArg),
     Click(NativeClickArg),
     Keys(NativeKeysArg),
@@ -123,11 +163,23 @@ pub struct HelperReply {
 
 impl HelperReply {
     pub fn ok(id: u64, value: serde_json::Value) -> Self {
-        Self { id, ok: Some(true), code: None, error: None, value: Some(value) }
+        Self {
+            id,
+            ok: Some(true),
+            code: None,
+            error: None,
+            value: Some(value),
+        }
     }
 
     pub fn ok_empty(id: u64) -> Self {
-        Self { id, ok: Some(true), code: None, error: None, value: None }
+        Self {
+            id,
+            ok: Some(true),
+            code: None,
+            error: None,
+            value: None,
+        }
     }
 
     pub fn err(id: u64, code: impl Into<String>, error: impl Into<String>) -> Self {
@@ -224,6 +276,10 @@ pub struct OverlayStrings {
     pub resume: String,
     #[serde(default = "default_dismiss")]
     pub dismiss: String,
+    #[serde(default = "default_show")]
+    pub show: String,
+    #[serde(default = "default_float_off")]
+    pub float_off: String,
     #[serde(default = "default_working")]
     pub working: String,
     #[serde(default = "default_still_working")]
@@ -234,17 +290,45 @@ pub struct OverlayStrings {
     pub rtl: bool,
 }
 
-fn default_using() -> String { "Vixi is using this window".into() }
-fn default_takeover() -> String { "Take over".into() }
-fn default_stop() -> String { "Stop".into() }
-fn default_control() -> String { "You're in control".into() }
-fn default_handback() -> String { "Hand back to Vixi".into() }
-fn default_stopped() -> String { "Vixi stopped".into() }
-fn default_resume() -> String { "Let Vixi continue".into() }
-fn default_dismiss() -> String { "Dismiss".into() }
-fn default_working() -> String { "Working…".into() }
-fn default_still_working() -> String { "Still working…".into() }
-fn default_continue() -> String { "Continue".into() }
+fn default_using() -> String {
+    "Vixi is using this window".into()
+}
+fn default_takeover() -> String {
+    "Take over".into()
+}
+fn default_stop() -> String {
+    "Stop".into()
+}
+fn default_control() -> String {
+    "You're in control".into()
+}
+fn default_handback() -> String {
+    "Hand back to Vixi".into()
+}
+fn default_stopped() -> String {
+    "Vixi stopped".into()
+}
+fn default_resume() -> String {
+    "Let Vixi continue".into()
+}
+fn default_dismiss() -> String {
+    "Dismiss".into()
+}
+fn default_show() -> String {
+    "Show it".into()
+}
+fn default_float_off() -> String {
+    "Turn off floating previews".into()
+}
+fn default_working() -> String {
+    "Working…".into()
+}
+fn default_still_working() -> String {
+    "Still working…".into()
+}
+fn default_continue() -> String {
+    "Continue".into()
+}
 
 impl Default for OverlayStrings {
     fn default() -> Self {
@@ -257,6 +341,8 @@ impl Default for OverlayStrings {
             stopped: default_stopped(),
             resume: default_resume(),
             dismiss: default_dismiss(),
+            show: default_show(),
+            float_off: default_float_off(),
             working: default_working(),
             still_working: default_still_working(),
             cont: default_continue(),
@@ -289,6 +375,45 @@ pub struct CursorMessage {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FloatMessage {
+    pub from: u32,
+    pub card: u64,
+    pub has_card: bool,
+    pub is_watched: bool,
+    pub is_lost: bool,
+    pub view: String,
+    pub kind: String,
+    pub title: String,
+    pub at: f64,
+    pub place: u32,
+    pub count: u32,
+    pub bounds: Option<[f64; 4]>,
+    pub pid: Option<u32>,
+    pub window_id: Option<u64>,
+    pub picture: Option<FloatPicture>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FloatPicture {
+    pub data: String,
+    pub width: Option<f32>,
+    pub corner: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum OverlayCommand {
+    Float {
+        chat: String,
+        id: Option<u64>,
+        #[serde(flatten)]
+        message: Option<FloatMessage>,
+    },
+    Window(RawOverlayCommand),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RawOverlayCommand {
     pub op: String,
     pub window_id: Option<u64>,
@@ -305,6 +430,16 @@ pub struct RawOverlayCommand {
 #[derive(Debug, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum OverlayEvent {
+    Float {
+        id: u64,
+        wants: bool,
+    },
+    FloatButton {
+        chat: String,
+        card: u64,
+        view: String,
+        action: &'static str,
+    },
     Cursor {
         id: u64,
         ms: u32,
@@ -326,7 +461,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn float_can_offer_a_picture_or_withdraw_a_chat() {
+        let offer: OverlayCommand = serde_json::from_str(r#"{
+            "op":"float","id":1,"chat":"a","from":77,"card":3,"hasCard":true,"isWatched":false,"isLost":true,
+            "view":"v","kind":"window","title":"Notebook","at":1,"place":1,"count":1,
+            "windowId":42,"picture":{"data":"AA==","corner":0.01}
+        }"#).unwrap();
+        assert!(matches!(
+            offer,
+            OverlayCommand::Float {
+                id: Some(1),
+                message: Some(FloatMessage {
+                    card: 3,
+                    is_lost: true,
+                    window_id: Some(42),
+                    picture: Some(_),
+                    ..
+                }),
+                ..
+            }
+        ));
+        let end: OverlayCommand = serde_json::from_str(r#"{"op":"float","chat":"a"}"#).unwrap();
+        assert!(matches!(end, OverlayCommand::Float { message: None, .. }));
+        let event = OverlayEvent::FloatButton {
+            chat: "a".into(),
+            card: 3,
+            view: "v".into(),
+            action: "off",
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            serde_json::json!({
+                "event": "float_button", "chat": "a", "card": 3, "view": "v", "action": "off"
+            })
+        );
+    }
+
+    #[test]
     fn deserializes_camel_case_helper_ops() {
+        let look: HelperRequest = serde_json::from_str(
+            r#"{"id":6,"op":"look","pid":12,"windowId":34,"ms":250,"px":640.5,"era":"1.2"}"#,
+        )
+        .unwrap();
+        assert!(matches!(look.op, HelperOp::Look(arg)
+            if arg.window_id == 34 && arg.px == 640.5 && arg.era == "1.2"));
+
         let end_hold: HelperRequest =
             serde_json::from_str(r#"{"id":7,"op":"endHold","holdId":42}"#).unwrap();
         assert!(matches!(end_hold.op, HelperOp::EndHold { hold_id: 42 }));
@@ -338,6 +517,11 @@ mod tests {
         let let_fwd: HelperRequest =
             serde_json::from_str(r#"{"id":9,"op":"letForward","forward":{"holdsKeys":true}}"#)
                 .unwrap();
-        assert!(matches!(let_fwd.op, HelperOp::LetForward { forward: LetForwardArg { holds_keys: true } }));
+        assert!(matches!(
+            let_fwd.op,
+            HelperOp::LetForward {
+                forward: LetForwardArg { holds_keys: true }
+            }
+        ));
     }
 }

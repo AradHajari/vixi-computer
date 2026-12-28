@@ -47,21 +47,23 @@ function quietEnv() {
 
 /**
  * Makes the app, unless the one there is already made of the same parts. A new one is a new app to macOS, which then asks
- * for its permissions again, unless both were signed with the same identity (VIXI_SIGN_IDENTITY, else ad-hoc).
+ * for its permissions again, unless both were signed with the same identity (VIXI_SIGN_IDENTITY, else ad-hoc). One that
+ * was signed with an identity stays, also when this process doesn't know it: it may come from another Mac, with its stamp.
  */
 export async function installMacApp(driverRoot: string): Promise<string> {
   const app = macAppPath();
   const launcher = bundledFile(LAUNCHER);
   const icon = bundledFile("AppIcon.icns");
   if (!launcher || !icon) throw new Error(`${LAUNCHER} is missing: run npm run build:all`);
-  const identity = process.env.VIXI_SIGN_IDENTITY || "-";
+  const identity = process.env.VIXI_SIGN_IDENTITY;
   const hash = NodeCrypto.createHash("sha256");
-  for (const part of [JSON.stringify(PLIST), driverRoot, identity]) hash.update(part);
+  for (const part of [JSON.stringify(PLIST), NodePath.basename(driverRoot)]) hash.update(part);
   for (const file of [launcher, icon]) hash.update(NodeFS.readFileSync(file));
-  const stamp = hash.digest("hex");
+  const parts = hash.digest("hex");
   const stampPath = `${app}.stamp`;
   if (NodeFS.existsSync(app) && NodeFS.existsSync(stampPath)) {
-    if (NodeFS.readFileSync(stampPath, "utf8") === stamp) return app;
+    const [madeOf, signedBy] = NodeFS.readFileSync(stampPath, "utf8").trim().split("\n");
+    if (madeOf === parts && (!identity || signedBy === identity)) return app;
   }
 
   await stopMacApp();
@@ -84,10 +86,10 @@ export async function installMacApp(driverRoot: string): Promise<string> {
   }
   // Never in the Dock, never frontmost.
   await execFile("plutil", ["-replace", "LSUIElement", "-bool", "true", plist]);
-  await execFile("codesign", ["--force", "--deep", "--sign", identity, staging]);
+  await execFile("codesign", ["--force", "--deep", "--sign", identity || "-", staging]);
   NodeFS.rmSync(app, { recursive: true, force: true });
   NodeFS.renameSync(staging, app);
-  NodeFS.writeFileSync(stampPath, stamp);
+  NodeFS.writeFileSync(stampPath, `${parts}\n${identity || "-"}\n`);
   return app;
 }
 

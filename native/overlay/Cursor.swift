@@ -23,6 +23,8 @@ private let repeatBeat = 0.08
 final class Cursor {
   let layer = CALayer()
   var strings = Strings()
+  /// Of Vixi's bar, in the middle at the bottom.
+  var barWidth: CGFloat = 0
 
   private let halo = CAShapeLayer()
   private let haloRing = CAShapeLayer()
@@ -45,13 +47,23 @@ final class Cursor {
   private var statusSince = 0.0
   private var statusAt = -Double.infinity
 
-  init(scale: CGFloat) {
+  /// Pixels to a point on the window's display.
+  var scale: CGFloat {
+    get { tagText.contentsScale }
+    set {
+      guard newValue != scale else { return }
+      tagText.contentsScale = newValue
+      tagText.setNeedsDisplay()
+    }
+  }
+
+  init() {
     layer.opacity = 0
     layer.actions = Self.still
     buildHalo()
     buildRipple()
     buildArrow()
-    buildTag(scale: scale)
+    buildTag()
     for part in [halo, ripple, arrow, tag] { layer.addSublayer(part) }
   }
 
@@ -283,7 +295,7 @@ final class Cursor {
 
   private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
-  private func buildTag(scale: CGFloat) {
+  private func buildTag() {
     tag.anchorPoint = .zero
     tag.backgroundColor = Brand.indigo.cgColor
     tag.shadowColor = NSColor.black.cgColor
@@ -298,7 +310,6 @@ final class Cursor {
     tagText.font = Self.font
     tagText.fontSize = Self.font.pointSize
     tagText.foregroundColor = NSColor.white.cgColor
-    tagText.contentsScale = scale
     tagText.truncationMode = .end
     tagText.actions = Self.still
     chevron.bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
@@ -375,11 +386,14 @@ final class Cursor {
     tag.position = CGPoint(x: left ? -10 - tag.bounds.width : 14, y: y)
   }
 
-  /// At a target the label goes to the side with room: left near the right edge, above near the bottom.
+  /// At a target the label goes to the side with room: left near the right edge, above near the bottom and the bar, which
+  /// would lie over it.
   private func flip(at p: CGPoint) {
     let (w, h) = (tag.bounds.width, tag.bounds.height)
     let left = p.x + 14 + w + 8 > size.width && p.x - 10 - w >= 4
-    let above = p.y + 20 + h + 8 > size.height && p.y - 14 - h >= 4
+    let middle = p.x + (left ? -10 - w / 2 : 14 + w / 2)
+    let isAtBar = abs(middle - size.width / 2) < (w + barWidth) / 2
+    let above = p.y + 20 + h + 8 > size.height - (isAtBar ? barClearance : 0) && p.y - 14 - h >= 4
     placeTag(left: left, y: above ? -14 - h : 20)
   }
 

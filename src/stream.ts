@@ -146,15 +146,22 @@ export class StreamHub {
   }
 
   stopAll(): void {
-    for (const loop of [...this.loops.values()]) {
-      const subs = [...loop.subscribers.values()];
-      this.endLoop(loop);
-      for (const sub of subs) {
-        try {
-          sub.sink.ended();
-        } catch {
-          // Isolate sink callback errors.
-        }
+    for (const windowId of [...this.loops.keys()]) this.end(windowId);
+  }
+
+  /** Whoever watches the window hears that there are no more frames. */
+  end(windowId: number): void {
+    const loop = this.loops.get(windowId);
+    if (!loop) return;
+    const subs = [...loop.subscribers.values()];
+    for (const { streamId } of subs) this.byStream.delete(streamId);
+    loop.subscribers.clear();
+    this.stopLoop(loop);
+    for (const { sink } of subs) {
+      try {
+        sink.ended();
+      } catch {
+        // Isolate sink callback errors.
       }
     }
   }
@@ -164,12 +171,6 @@ export class StreamHub {
     this.scheduler.clearTimeout(loop.timer);
     loop.timer = undefined;
     this.loops.delete(loop.windowId);
-  }
-
-  private endLoop(loop: WindowLoop): void {
-    for (const id of loop.subscribers.keys()) this.byStream.delete(id);
-    loop.subscribers.clear();
-    this.stopLoop(loop);
   }
 
   private schedule(loop: WindowLoop, ms: number): void {
@@ -191,18 +192,8 @@ export class StreamHub {
     loop.running = false;
     if (loop.stopped) return;
     // A reused window number must never move a viewer into another process.
-    if (!frame || (loop.pid !== undefined && loop.pid !== frame.pid)) {
-      const subs = [...loop.subscribers.values()];
-      this.endLoop(loop);
-      for (const sub of subs) {
-        try {
-          sub.sink.ended();
-        } catch {
-          // Isolate sink callback errors.
-        }
-      }
-      return;
-    }
+    if (!frame || (loop.pid !== undefined && loop.pid !== frame.pid))
+      return this.end(loop.windowId);
     if (frame.pid !== undefined) loop.pid = frame.pid;
     const now = this.now();
     const hash = frameHash(frame.data);

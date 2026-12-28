@@ -5,14 +5,9 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::System::RemoteDesktop::{
-    WTSFreeMemory, WTSQuerySessionInformationW, WTSConnectState, WTSSessionInfoEx, WTSActive,
-    WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSINFOEXW,
-};
-use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
@@ -21,14 +16,14 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindowAsync,
-    ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GW_ENABLEDPOPUP, GW_HWNDPREV, LWA_ALPHA, SW_RESTORE,
-    WM_CLOSE, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GA_ROOT,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_ENABLEDPOPUP, GW_HWNDPREV, LWA_ALPHA, SW_RESTORE, WM_CLOSE,
+    WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WinRect {
     pub x: i32,
     pub y: i32,
@@ -92,7 +87,12 @@ pub fn window_bounds(hwnd: HWND) -> Option<WinRect> {
     if width <= 0 || height <= 0 {
         return None;
     }
-    Some(WinRect { x: rect.left, y: rect.top, width, height })
+    Some(WinRect {
+        x: rect.left,
+        y: rect.top,
+        width,
+        height,
+    })
 }
 
 pub fn window_pid(hwnd: HWND) -> Option<u32> {
@@ -154,7 +154,12 @@ pub fn process_image_path(pid: u32) -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
     let ok = unsafe {
-        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
     }
     .is_ok();
     let _ = unsafe { CloseHandle(handle) };
@@ -195,7 +200,10 @@ pub fn resolve_effective_pid(hwnd: HWND) -> Option<u32> {
         }
         BOOL(1)
     }
-    let mut search = Search { host_pid, found_pid: None };
+    let mut search = Search {
+        host_pid,
+        found_pid: None,
+    };
     let _ = unsafe { EnumChildWindows(hwnd, Some(cb), LPARAM(&mut search as *mut _ as isize)) };
     Some(search.found_pid.unwrap_or(host_pid))
 }
@@ -229,94 +237,18 @@ pub fn system_idle_ms() -> u64 {
     now_tick.wrapping_sub(info.dwTime) as u64
 }
 
-/// Fail-closed lock and interactive desktop verification:
-/// requires active WTS session, unlocked session flags, AND accessible "Default" input desktop.
-pub fn is_desktop_locked() -> bool {
-    unsafe {
-        // 1. Check WTS connection state is Active.
-        let mut conn_ptr = PWSTR::null();
-        let mut conn_bytes: u32 = 0;
-        let conn_ok = WTSQuerySessionInformationW(
-            WTS_CURRENT_SERVER_HANDLE,
-            WTS_CURRENT_SESSION,
-            WTSConnectState,
-            &mut conn_ptr,
-            &mut conn_bytes,
-        )
-        .is_ok();
-        if !conn_ok || conn_ptr.0.is_null() || (conn_bytes as usize) < size_of::<i32>() {
-            if !conn_ptr.0.is_null() {
-                WTSFreeMemory(conn_ptr.0 as *mut _);
-            }
-            return true;
-        }
-        let conn_state = *(conn_ptr.0 as *const i32);
-        WTSFreeMemory(conn_ptr.0 as *mut _);
-        if conn_state != WTSActive.0 {
-            return true;
-        }
-
-        // 2. Check WTS session lock flag (WTS_SESSIONSTATE_LOCK == 0 on Windows 8+).
-        let mut info_ptr = PWSTR::null();
-        let mut info_bytes: u32 = 0;
-        let info_ok = WTSQuerySessionInformationW(
-            WTS_CURRENT_SERVER_HANDLE,
-            WTS_CURRENT_SESSION,
-            WTSSessionInfoEx,
-            &mut info_ptr,
-            &mut info_bytes,
-        )
-        .is_ok();
-        if !info_ok || info_ptr.0.is_null() || (info_bytes as usize) < size_of::<WTSINFOEXW>() {
-            if !info_ptr.0.is_null() {
-                WTSFreeMemory(info_ptr.0 as *mut _);
-            }
-            return true;
-        }
-        let ex = &*(info_ptr.0 as *const WTSINFOEXW);
-        let level = ex.Level;
-        let flags = ex.Data.WTSInfoExLevel1.SessionFlags;
-        WTSFreeMemory(info_ptr.0 as *mut _);
-        // WTS_SESSIONSTATE_LOCK = 0, WTS_SESSIONSTATE_UNLOCK = 1, WTS_SESSIONSTATE_UNKNOWN = 0xFFFFFFFF
-        if level != 1 || flags != 1 {
-            return true;
-        }
-
-        // 3. Check active input desktop is "Default" (not Winlogon / UAC secure desktop / Screen-saver).
-        let desk = match OpenInputDesktop(
-            Default::default(),
-            false,
-            windows::Win32::System::StationsAndDesktops::DESKTOP_ACCESS_FLAGS(0x0001),
-        ) {
-            Ok(h) if !h.is_invalid() => h,
-            _ => return true,
-        };
-        let mut name_buf = [0u16; 128];
-        let mut needed: u32 = 0;
-        let got_name = GetUserObjectInformationW(
-            windows::Win32::Foundation::HANDLE(desk.0),
-            UOI_NAME,
-            Some(name_buf.as_mut_ptr() as *mut _),
-            (name_buf.len() * 2) as u32,
-            Some(&mut needed),
-        )
-        .is_ok();
-        let _ = CloseDesktop(desk);
-        if !got_name {
-            return true;
-        }
-        let nul = name_buf.iter().position(|&c| c == 0).unwrap_or(name_buf.len());
-        let desk_name = String::from_utf16_lossy(&name_buf[..nul]);
-        !desk_name.eq_ignore_ascii_case("Default")
-    }
-}
+#[path = "../../desktop.rs"]
+mod desktop;
+pub use desktop::is_desktop_locked;
 
 pub fn is_window_transparent_clickthrough(hwnd: HWND) -> bool {
     let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
     if (ex & WS_EX_LAYERED.0) != 0 {
         let mut alpha: u8 = 255;
         let mut flags = windows::Win32::UI::WindowsAndMessaging::LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
-        if unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }.is_ok() {
+        if unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }
+            .is_ok()
+        {
             if (flags.0 & LWA_ALPHA.0) != 0 && alpha == 0 {
                 return true;
             }
@@ -364,7 +296,10 @@ pub fn screen_apps() -> Vec<(String, String)> {
         }
         BOOL(1)
     }
-    let mut collect = Collect { seen: HashSet::new(), out: Vec::new() };
+    let mut collect = Collect {
+        seen: HashSet::new(),
+        out: Vec::new(),
+    };
     let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut collect as *mut _ as isize)) };
     collect.out
 }
@@ -475,9 +410,12 @@ pub fn bring_forward(pid: u32, window_id: Option<u64>) -> bool {
         }
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let _ = SetForegroundWindow(hwnd);
-        // Verify foreground actually landed on hwnd (or owned popup of hwnd).
+        // Another window of the same app in front will only do if any was meant.
         let fg = GetForegroundWindow();
-        fg == hwnd || GetAncestor(fg, GA_ROOT) == hwnd || pid_matches_window(fg, pid)
+        fg == hwnd
+            || GetAncestor(fg, GA_ROOT) == hwnd
+            || GetAncestor(fg, GA_ROOTOWNER) == hwnd
+            || window_id.is_none() && pid_matches_window(fg, pid)
     }
 }
 
@@ -488,7 +426,10 @@ pub fn top_window_of_pid(pid: u32) -> Option<HWND> {
     }
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let state = &mut *(lparam.0 as *mut Search);
-        if IsWindowVisible(hwnd).as_bool() && !is_cloaked(hwnd) && pid_matches_window(hwnd, state.pid) {
+        if IsWindowVisible(hwnd).as_bool()
+            && !is_cloaked(hwnd)
+            && pid_matches_window(hwnd, state.pid)
+        {
             if let Some(b) = window_bounds(hwnd) {
                 if b.width > 10 && b.height > 10 {
                     state.found = Some(hwnd);
@@ -531,7 +472,9 @@ pub fn has_enabled_popup(hwnd: HWND) -> bool {
         return false;
     }
     match unsafe { GetWindow(hwnd, GW_ENABLEDPOPUP) } {
-        Ok(popup) => !popup.0.is_null() && popup != hwnd && unsafe { IsWindowVisible(popup).as_bool() },
+        Ok(popup) => {
+            !popup.0.is_null() && popup != hwnd && unsafe { IsWindowVisible(popup).as_bool() }
+        }
         Err(_) => false,
     }
 }

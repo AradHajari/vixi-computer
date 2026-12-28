@@ -98,6 +98,8 @@ private func words(_ text: String, weight: NSFont.Weight) -> NSTextField {
 
 final class Bar: NSObject {
   private static let compactAfter = 9.0
+  /// Of a title that has less room than this, there is nothing to read.
+  private static let leastTitle: CGFloat = 60
   let panel = QuietPanel(clicks: true)
   var onButton: (String) -> Void = { _ in }
 
@@ -107,6 +109,7 @@ final class Bar: NSObject {
   private var compact = false
   private var hovered = false
   private var compactTimer: DispatchWorkItem?
+  private var title: NSTextField?
 
   /// Shows a state, at full size. An active bar shrinks to the logo after a few seconds, an idle one at once.
   func show(_ state: OverlayState, strings: Strings) {
@@ -137,12 +140,13 @@ final class Bar: NSObject {
 
   private func render() {
     var views = [logo()]
+    title = nil
     if !compact || hovered {
-      let title: String
+      let text: String
       let buttons: [NSView]
       switch state {
       case .active, .idle:
-        title = strings.using
+        text = strings.using
         buttons = [
           button(strings.takeover, "takeover"),
           CapsuleButton(
@@ -150,16 +154,18 @@ final class Bar: NSObject {
           ) { [weak self] in self?.onButton("stop") },
         ]
       case .takeover:
-        title = strings.control
+        text = strings.control
         buttons = [button(strings.handback, "handback")]
       case .stopped:
-        title = strings.stopped
+        text = strings.stopped
         buttons = [button(strings.resume, "handback"), button(strings.dismiss, "dismiss")]
       }
       let group = NSStackView(views: buttons)
       group.spacing = 4
       group.userInterfaceLayoutDirection = strings.rtl ? .rightToLeft : .leftToRight
-      views += [words(title, weight: .semibold), group]
+      let label = words(text, weight: .semibold)
+      title = label
+      views += [label, group]
     }
     let row = capsule(views, rtl: strings.rtl)
     if views.count == 1 { row.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12) }
@@ -172,7 +178,10 @@ final class Bar: NSObject {
 
   private func layout() {
     guard window.width > 0, let content = panel.contentView else { return }
-    let width = min(ceil(content.fittingSize.width), window.width * 0.92, 560)
+    let most = min(window.width * 0.92, 560)
+    title?.isHidden = false
+    if let title, title.fittingSize.width - (content.fittingSize.width - most) < Self.leastTitle { title.isHidden = true }
+    let width = min(ceil(content.fittingSize.width), most)
     panel.setFrame(
       NSRect(x: (window.midX - width / 2).rounded(), y: window.minY + 16, width: width, height: 44),
       display: true)
@@ -183,8 +192,9 @@ final class Bar: NSObject {
     CapsuleButton(title) { [weak self] in self?.onButton(action) }
   }
 
-  @objc func mouseEntered(with event: NSEvent) { hover(true) }
-  @objc func mouseExited(with event: NSEvent) { hover(false) }
+  // AppKit knows them by these names. An object that is no NSResponder has to give them itself.
+  @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { hover(true) }
+  @objc(mouseExited:) func mouseExited(with event: NSEvent) { hover(false) }
 
   private func hover(_ inside: Bool) {
     guard hovered != inside else { return }

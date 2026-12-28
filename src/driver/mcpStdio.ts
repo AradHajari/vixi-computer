@@ -72,6 +72,9 @@ const MAX_LINE_BYTES = 32 * 1024 * 1024; // 32 MiB (accommodates high-res PNG sc
 /** A cancelled call may never be answered. After this long the next one goes ahead. */
 const CANCEL_MS = 2000;
 
+/** cua-driver draws a cursor of its own unless told not to, and Vixi's overlay has one. The Mac app says the same. */
+const ARGS = ["mcp", "--legacy-mcp", "--no-overlay"];
+
 const defaultSpawn: SpawnLike = (command, args, options) =>
   NodeChildProcess.spawn(command, [...args], {
     env: options.env,
@@ -144,7 +147,7 @@ export class McpStdioDriver implements Driver {
   }): Promise<McpStdioDriver> {
     const driver = new McpStdioDriver();
     const spawn = options.spawn ?? defaultSpawn;
-    const child = spawn(options.command, options.args ?? ["mcp", "--legacy-mcp"], {
+    const child = spawn(options.command, options.args ?? ARGS, {
       env: { ...process.env, ...options.env },
     });
     driver.attach(child);

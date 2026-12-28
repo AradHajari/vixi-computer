@@ -22,6 +22,7 @@ import {
 } from "./driver/macApp.ts";
 import { McpStdioDriver, type Drivers } from "./driver/mcpStdio.ts";
 import { ComputerEngine } from "./engine.ts";
+import { Floats } from "./float.ts";
 import { NativeOverlay, noOverlay } from "./overlay.ts";
 import { computerHome, ensurePrivateDir } from "./paths.ts";
 import { blockApps } from "./policy.ts";
@@ -330,7 +331,10 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
             ...(process.platform === "win32" ? { isLocked: async () => true } : {}),
           }),
     reloadBlocked: () => blockApps(readBlocked(home)),
+    ...(native ? { camera: (request, signal) => native.look(request, signal) } : {}),
   });
+
+  const floats = new Floats(overlay, engine.views);
 
   let shuttingDown = false;
   let server: NodeNet.Server;
@@ -373,6 +377,8 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     streams: Set<string>,
     threads: Set<string>,
     request: DaemonRequest,
+    /** The client has gone. */
+    left: AbortSignal,
   ): Promise<unknown> => {
     switch (request.method) {
       case "version":
@@ -435,6 +441,18 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
         if (!streams.has(request.params.streamId)) return { ok: false };
         engine.stream.ack(request.params.streamId, request.params.seq);
         return { ok: true };
+      case "views.list":
+        return engine.views.list(request.params.threadId);
+      case "views.look": {
+        const { threadId, view, wish } = request.params;
+        return engine.views.look(threadId, view, { ...wish, ms: Math.min(wish.ms, 5000) }, left);
+      }
+      case "views.show":
+        engine.views.show(request.params.threadId, request.params.view);
+        return { ok: true };
+      case "float":
+        threads.add(request.params.threadId);
+        return floats.say(request.params);
       case "audit.tail":
         return consent.tailAudit(request.params?.limit);
       case "grants.list":
@@ -454,6 +472,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     clearTimeout(idle);
     const streams = new Set<string>();
     const threads = new Set<string>();
+    const leaving = new AbortController();
     let buffer = "";
     let bufferBytes = 0;
     let searchFrom = 0;
@@ -491,7 +510,7 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
           continue;
         }
         const request = parsed as DaemonRequest;
-        handle(socket, streams, threads, request).then(
+        handle(socket, streams, threads, request, leaving.signal).then(
           (result) => send(socket, { id: request.id, ok: true, result }),
           (error: unknown) =>
             send(socket, {
@@ -508,9 +527,13 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     });
     socket.on("close", () => {
       connections.delete(socket);
+      leaving.abort();
       for (const id of streams) engine.stream.unsubscribe(id);
       streams.clear();
-      for (const threadId of threads) void engine.stop(threadId).catch(() => undefined);
+      for (const threadId of threads) {
+        floats.end(threadId);
+        void engine.stop(threadId).catch(() => undefined);
+      }
       threads.clear();
       exitWhenIdle();
     });

@@ -56,13 +56,10 @@ const vixiHome = join(out, "vixi-home");
 const toolsDir = join(out, "tools");
 const seconds = Number(opt.seconds);
 
-const SOFFICE_EXE =
-  process.env.VIXI_SOFFICE ??
-  "C:/Users/hajar/dev/demo-apps/LibreOffice/SourceDir/LibreOffice/program/soffice.exe";
+const SOFFICE_EXE = process.env.VIXI_SOFFICE ?? "C:/Program Files/LibreOffice/program/soffice.exe";
 const SOFFICE_COM = SOFFICE_EXE.replace(/soffice\.exe$/i, "soffice.com");
 const LO_PYTHON = SOFFICE_EXE.replace(/soffice\.exe$/i, "python.exe");
-const KRITA_EXE =
-  process.env.VIXI_KRITA ?? "C:/Users/hajar/dev/demo-apps/Krita/krita-x64-5.3.5/bin/krita.exe";
+const KRITA_EXE = process.env.VIXI_KRITA ?? "C:/Program Files/Krita (x64)/bin/krita.exe";
 const CSC_EXE = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe";
 const CLI_MJS = join(root, "dist", "cli.mjs");
 

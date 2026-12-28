@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { healthFromDriver } from "../src/consent.ts";
 import { isBlank, outlineOf, write } from "../src/outline.ts";
 import { isPasswordField } from "../src/passwords.ts";
 import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "../src/policy.ts";
@@ -7,6 +8,32 @@ import { privateIn } from "../src/private.ts";
 import { answer, png, result, world } from "./helpers.ts";
 
 describe("Windows compatibility & safety parity", () => {
+  it("distinguishes a desktop enumeration timeout with Win32 fallback from a permission failure", () => {
+    const active = { name: "session_active", status: "pass" };
+    const ax = { name: "ax_capability", status: "fail" };
+    const timeout = {
+      ...ax,
+      data: {
+        error_detail:
+          "UI Automation desktop enumeration exceeded 4000ms; a UIA provider may be hung. Window tools will fall back to Win32-only enumeration until it recovers.",
+      },
+    };
+    const report = { checks: [active, timeout] };
+    expect(healthFromDriver(report, "win32")).toMatchObject({
+      ok: true,
+      limitation: expect.any(String),
+    });
+    expect(healthFromDriver(report, "darwin").ok).toBe(false);
+    expect(healthFromDriver({ checks: [timeout] }, "win32").ok).toBe(false);
+    expect(healthFromDriver({ checks: [active, ax] }, "win32").missing).toEqual(["accessibility"]);
+    expect(
+      healthFromDriver(
+        { ...report, status: "refused", refusal: { code: "permissions_pending" } },
+        "win32",
+      ).ok,
+    ).toBe(false);
+  });
+
   it("recognizes cua-driver Windows is_password=true fields even without 'password' in their label", () => {
     expect(isPasswordField({ role: "Edit", label: "Secret", is_password: true })).toBe(true);
     expect(isPasswordField({ role: "Edit", label: "Name", is_password: false })).toBe(false);

@@ -255,41 +255,67 @@ class Trail {
   private pictured: number;
   /** The windows that were on the screen at the last look. */
   private readonly shown = new Set<number>();
+  /** Windows of the app that already existed when the trail began (never newly opened dialogs after a Space switch). */
+  private readonly initial = new Set<number>();
+  /** Whose each window was when the steps first had to do with it. */
+  private readonly owners = new Map<number, number>();
+  /** Whether the current top window was on screen at the last look (to detect Space switches). */
+  private topShown: boolean;
   private readonly desk: Desk;
 
-  constructor(desk: Desk, start: AppWindow) {
+  /** `named`: the windows that steps name. */
+  constructor(desk: Desk, start: AppWindow, named: ReadonlyArray<number>) {
     this.desk = desk;
+    this.owners.set(start.windowId, start.pid);
+    for (const id of named) this.known(id);
     this.pictured = start.windowId;
-    // Under a dialog is the app's main window.
-    const main = desk.windows.ofApp(start)[0] ?? start;
+    this.topShown = start.isShown;
+    // Only put the app's main window underneath `start` if it shares the same Space (not another Space's window).
+    const peers = desk.windows.ofApp(start);
+    const sameSpace = (w: AppWindow) =>
+      !start.spaceIds?.length ||
+      !w.spaceIds?.length ||
+      w.spaceIds.some((id) => start.spaceIds!.includes(id));
+    const main = peers.find((w) => sameSpace(w)) ?? start;
     this.stack = [...new Set([main.windowId, start.windowId])];
-    this.know(start);
+    this.know(start, true);
+  }
+
+  /** The window with a number, unless that is another app's by now: then the one that was meant is gone. */
+  known(windowId: number): AppWindow | undefined {
+    const window = this.desk.windows.known(windowId);
+    if (window && !this.owners.has(windowId)) this.owners.set(windowId, window.pid);
+    return window?.pid === this.owners.get(windowId) ? window : undefined;
   }
 
   /** The windows that have opened and are still there. */
   get left(): AppWindow[] {
-    const windows = [...this.opened].flatMap((id) => this.desk.windows.known(id) ?? []);
-    return windows.filter(({ isShown }) => isShown);
+    return [...this.opened].flatMap((id) => this.known(id) ?? []).filter(({ isShown }) => isShown);
   }
 
-  /** The window a step goes to when it does not say. */
-  top(step?: Step): AppWindow | undefined {
-    const { windows } = this.desk;
-    if (step && onPicture(step)) return windows.known(this.pictured);
-    return this.stack.flatMap((id) => windows.known(id) ?? []).at(-1);
+  /** The window a step goes to: the one it names and no other, or else the one that is on top. */
+  top(step?: Step, named?: number): AppWindow | undefined {
+    if (named !== undefined) return this.known(named);
+    if (step && onPicture(step)) return this.known(this.pictured);
+    return this.stack.flatMap((id) => this.known(id) ?? []).at(-1);
   }
 
   goTo(windowId: number): void {
     this.pictured = windowId;
     const at = this.stack.indexOf(windowId);
     this.stack = at < 0 ? [windowId] : this.stack.slice(0, at + 1);
-    const window = this.desk.windows.known(windowId);
-    if (at < 0 && window) this.know(window);
+    const window = this.known(windowId);
+    if (window) {
+      this.topShown = window.isShown;
+      if (at < 0) this.know(window, true);
+    }
   }
 
   /** An app's windows are not news. */
-  private know(window: AppWindow): void {
+  private know(window: AppWindow, seedInitial = false): void {
     for (const { windowId, isShown } of this.desk.windows.ofApp(window)) {
+      this.known(windowId);
+      if (seedInitial) this.initial.add(windowId);
       if (isShown) this.shown.add(windowId);
     }
   }
@@ -299,21 +325,49 @@ class Trail {
     const { windows } = this.desk;
     const before = this.stack.at(-1);
     const app = this.top();
-    await windows.list();
+    await windows.listWindows();
+    const appNow = app && this.known(app.windowId);
     // An app may keep a dialog it has closed off the screen, to show it again.
-    const closed = [...this.shown].filter((id) => !windows.known(id)?.isShown);
+    const closed = [...this.shown].filter((id) => !this.known(id)?.isShown);
     for (const id of closed) this.shown.delete(id);
-    // The user may also hide the window under them all, and the steps go on there.
-    this.stack = this.stack.filter(
-      (id, at) => windows.known(id) && (at === 0 || !closed.includes(id)),
-    );
-    for (const window of app ? windows.ofApp(app) : []) {
-      if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window)) continue;
-      if (!window.title && app && (await this.hasKeyboard(app))) continue;
+    // Drop a hidden window from the stack only when the window beneath it is still on screen (so leaving a Space
+    // does not pop the active window or a dialog back to another window).
+    this.stack = this.stack.filter((id, at) => {
+      if (!this.known(id)) return false;
+      if (at === 0) return true;
+      if (!closed.includes(id)) return true;
+      return this.known(this.stack[at - 1]!)?.isShown !== true;
+    });
+    // Keep any on-screen window still in the stack tracked in `shown` (so a dialog surviving a Space round-trip
+    // is properly popped when it later closes, and the active window returning to view is never re-opened).
+    for (const id of this.stack) {
+      if (this.known(id)?.isShown) this.shown.add(id);
+    }
+    const current = appNow ?? app;
+    const peers = current ? windows.ofApp(current) : [];
+    // All before the app is asked anything: by the time it answers, their numbers may be other windows'.
+    for (const { windowId } of peers) this.known(windowId);
+    const isDarwin = this.desk.platform === "darwin";
+    for (const window of peers) {
+      if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window, peers, isDarwin))
+        continue;
+      // Ignore pre-existing windows on other Spaces that appear during a Space switch, while still detecting
+      // genuine newly-opened dialogs even if macOS places them on the user's active Space.
+      if (
+        this.initial.has(window.windowId) &&
+        current?.spaceIds?.length &&
+        window.spaceIds?.length &&
+        !window.spaceIds.some((id) => current.spaceIds!.includes(id))
+      ) {
+        continue;
+      }
+      if (!window.title && current && (await this.hasKeyboard(current))) continue;
       this.shown.add(window.windowId);
       this.stack.push(window.windowId);
       this.opened.add(window.windowId);
     }
+    const nextTop = this.top();
+    if (nextTop) this.topShown = nextTop.isShown;
     return this.stack.at(-1) !== before;
   }
 
@@ -392,7 +446,7 @@ export class StepRunner {
     delayMs: number,
   ): Promise<StepsOutcome> {
     const { windows } = this.desk;
-    const trail = new Trail(this.desk, start);
+    const trail = new Trail(this.desk, start, this.windowsOf(run, steps));
     const used = new Map<number, AppWindow>();
     const unverified = new Set<number>();
     let foreground = false;
@@ -425,11 +479,11 @@ export class StepRunner {
       { step, index }: Task,
       circumstances: Omit<Circumstances, "latest">,
     ) => {
-      const isBound = this.windowOf(run, step) !== undefined;
+      const wanted = this.windowOf(run, step);
       if (!window) return GONE;
       const latest = async () => {
-        if (!isBound) await trail.update();
-        return enter(trail.top());
+        if (wanted === undefined) await trail.update();
+        return enter(trail.top(undefined, wanted));
       };
       const aimed = await this.aimed(run, window, step, field);
       const done = await this.perform(run, window, aimed, {
@@ -473,7 +527,7 @@ export class StepRunner {
       if (wanted !== undefined) trail.goTo(wanted);
       // The keyboard stays with a dialog that has opened since.
       else if (moves) await trail.update();
-      const target = enter(trail.top(step));
+      const target = enter(trail.top(step, wanted));
       // Rewrite pixel clicks on spreadsheet cells before privacy inspection so rewritten clicks are checked once right before input.
       const isOnTop = target !== undefined && target.windowId === trail.top()?.windowId;
       const cell = isOnTop && (await this.cellUnder(run, target, step));
@@ -546,7 +600,8 @@ export class StepRunner {
         still,
         byHand: startsSpan(step, next?.step),
       });
-      const instead = isOpen && failure && this.instead(run, trail.top(step), step, failure, field);
+      const meant = trail.top(step, wanted);
+      const instead = isOpen && failure && this.instead(run, meant, step, failure, field);
       if (instead) {
         insert(instead);
         continue;
@@ -716,8 +771,8 @@ export class StepRunner {
     const { pen } = desk;
     if (!pen || !frame) return false;
     const press = async (...keys: KeyPress[]) => {
-      await desk.usePen(run, window, () =>
-        pen.press(window.windowId, { keys }, run.signal, window.pid),
+      await desk.usePen(run, window, (signal) =>
+        pen.press(window.windowId, { keys }, signal, window.pid),
       );
       await pause(FOCUS_MS, run.signal);
     };
@@ -844,12 +899,15 @@ export class StepRunner {
     const { desk } = this;
     const done = (failure?: Failure, foreground = false) => ({ failure, foreground });
     if (step.tool === "wait") return done(await this.wait(run, latest, step.args));
-    // The step before may have changed the window's size, and then the pixels of its picture mean nothing.
+    // The step before may have changed the window's size, and then the pixels of its picture mean nothing. But one that has
+    // been closed and opened again since the step began is another window.
     const now = () => {
       const current = desk.windows.known(window.windowId);
-      if (!current || current.pid !== window.pid || current.appId !== window.appId)
-        throw new WindowGone(window);
-      return current;
+      const isIt = current?.windowId === window.windowId && current.pid === window.pid;
+      if (!isIt) throw new WindowGone(window);
+      const target = { ...current, closings: window.closings };
+      desk.checkStillOpen(target);
+      return target;
     };
     if (step.tool === "draw") {
       if (!(await still())) return done(MOVED);
@@ -864,7 +922,7 @@ export class StepRunner {
     const current = now();
     const isBlind = () => !desk.memory(run).shot(current.windowId, current.bounds);
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
-    const watch = seen ? this.accompany(current, message, step) : undefined;
+    const watch = seen ? this.accompany(run, current, message, step) : undefined;
     const stepHow = markUnverified ? { last, byHand, markUnverified } : { last, byHand };
     try {
       // Never bypass password checks before routing unqualified keyboard steps to app bridges.
@@ -1153,7 +1211,7 @@ export class StepRunner {
     step: Step,
     must = false,
     recentFocus?: Focus,
-  ): Promise<(() => Promise<void>) | undefined> {
+  ): Promise<((signal: AbortSignal) => Promise<void>) | undefined> {
     const { desk } = this;
     const { pen } = desk;
     const { tool, args } = step;
@@ -1166,7 +1224,8 @@ export class StepRunner {
     const at = memory.toPoint(windowId, args.x, args.y, window.bounds);
     const click = (at: WindowPoint, count: Click["count"], isRight = false) => {
       const modifiers = (args.modifiers ?? []) as string[];
-      return () => pen.click(windowId, { at, count, isRight, modifiers }, run.signal, window.pid);
+      return (signal: AbortSignal) =>
+        pen.click(windowId, { at, count, isRight, modifiers }, signal, window.pid);
     };
     if (tool === "hover") return at && click(at, 0);
     if (named(step)) {
@@ -1201,8 +1260,8 @@ export class StepRunner {
             key: held.length > 0 ? key.toLowerCase() : key,
             modifiers: held.reverse(),
           });
-    return () =>
-      pen.press(windowId, { keys: press, mouse: memory.mouse(windowId) }, run.signal, window.pid);
+    return (signal) =>
+      pen.press(windowId, { keys: press, mouse: memory.mouse(windowId) }, signal, window.pid);
   }
 
   /** A step in the driver's words. */
@@ -1278,7 +1337,7 @@ export class StepRunner {
     for (const until = desk.now() + (num(args.timeout_ms) ?? WAIT_MS); ;) {
       const window = await latest();
       if (!window) return GONE;
-      desk.pointer.follow(window.windowId, { action: "move", label: desk.words.working });
+      desk.pointer.follow(run, window.windowId, { action: "move", label: desk.words.working });
       const { title, nodes } = await this.reader.refresh(run, window);
       const texts = [title, ...[...everyNode(nodes)].map((n) => `${n.label} ${n.value ?? ""}`)];
       const there = texts.some((text) => text.toLowerCase().includes(part));
@@ -1320,9 +1379,14 @@ export class StepRunner {
    * Keeps the cursor true while a step runs: along with text that fills one cell or field after another, and otherwise
    * "Still working…" after a while. Returns what ends it.
    */
-  private accompany({ pid, windowId }: AppWindow, message: CursorMessage, { args }: Step) {
+  private accompany(
+    run: Run,
+    { pid, windowId }: AppWindow,
+    message: CursorMessage,
+    { args }: Step,
+  ) {
     const { pointer, focus } = this.desk;
-    if (!/[\t\n]./s.test(String(args.text ?? ""))) return pointer.stillWorking(windowId);
+    if (!/[\t\n]./s.test(String(args.text ?? ""))) return pointer.stillWorking(run, windowId);
     let { at } = message;
     const ended = new AbortController();
     const follow = async () => {
@@ -1332,7 +1396,7 @@ export class StepRunner {
         if (ended.signal.aborted || !now) return;
         // Said again now and then, or the cursor would go back to rest.
         if (now.x === at?.x && now.y === at.y && quiet * FOLLOW_MS < 400) continue;
-        pointer.follow(windowId, { ...message, at: (at = now) });
+        pointer.follow(run, windowId, { ...message, at: (at = now) });
         quiet = 0;
       }
     };

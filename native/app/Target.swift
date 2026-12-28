@@ -49,6 +49,12 @@ enum SkyLight {
   private static let connectionOfProcess = symbol(
     "SLSGetConnectionIDForPSN",
     as: (@convention(c) (Int32, UnsafeRawPointer, UnsafeMutablePointer<Int32>) -> Int32).self)
+  private static let spacesOfWindows = symbol(
+    "SLSCopySpacesForWindows",
+    as: (@convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?).self)
+
+  private static let associated = symbol(
+    "SLSCopyAssociatedWindows", as: (@convention(c) (Int32, UInt32) -> Unmanaged<CFArray>?).self)
 
   private static func connection(of window: UInt32) -> Int32? {
     var owner: Int32 = 0
@@ -75,12 +81,178 @@ enum SkyLight {
     return pid
   }
 
-  /// The one on top, among those on screen. An app without a window may still have the desktop or a menu.
+  private static let isOrderedIn = symbol(
+    "SLSWindowIsOrderedIn",
+    as: (@convention(c) (Int32, CGWindowID, UnsafeMutablePointer<UInt8>) -> Int32).self)
+
+  /// Whether a window is open somewhere, also on a Space the user is not in. Apps keep sheets they have closed.
+  static func isOpen(_ window: CGWindowID) -> Bool {
+    var isIn: UInt8 = 0
+    guard let mainConnection, let isOrderedIn else { return false }
+    return isOrderedIn(mainConnection(), window, &isIn) == 0 && isIn != 0
+  }
+
+  private static let query = symbol(
+    "SLSWindowQueryWindows", as: (@convention(c) (Int32, CFArray, Int32) -> Unmanaged<CFTypeRef>?).self)
+  private static let found = symbol(
+    "SLSWindowQueryResultCopyWindows", as: (@convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?).self)
+  private static let advance = symbol("SLSWindowIteratorAdvance", as: (@convention(c) (CFTypeRef) -> Bool).self)
+  private static let tags = symbol("SLSWindowIteratorGetTags", as: (@convention(c) (CFTypeRef) -> UInt64).self)
+  private typealias ReadFrame = @convention(c) (CFTypeRef) -> CGRect
+  private static let bounds = symbol("SLSWindowIteratorGetBounds", as: ReadFrame.self)
+  private static let screenRect = symbol("SLSWindowIteratorGetScreenRect", as: ReadFrame.self)
+
+  /// Reads something of a window, all of it at the same moment.
+  private static func read<T>(_ window: CGWindowID, _ read: (CFTypeRef) -> T) -> T? {
+    guard let mainConnection, let query, let found, let advance,
+      let result = query(mainConnection(), [window] as CFArray, 1)?.takeRetainedValue(),
+      let windows = found(result)?.takeRetainedValue(), advance(windows)
+    else { return nil }
+    return read(windows)
+  }
+
+  /// What macOS says about a window, wherever it is. Nil only when there is none.
+  static func info(of window: CGWindowID) -> [String: Any]? {
+    var ids = [UnsafeRawPointer(bitPattern: UInt(window))]
+    return (CGWindowListCreateDescriptionFromArray(CFArrayCreate(nil, &ids, 1, nil)) as? [[String: Any]])?.first
+  }
+
+  /// Open, or only minimized or hidden with its app, where macOS goes on drawing it. Otherwise the app may just have kept it.
+  static func isKept(_ window: CGWindowID, pid: pid_t) -> Bool {
+    if isOpen(window) || NSRunningApplication(processIdentifier: pid)?.isHidden == true { return true }
+    let minimized: UInt64 = 0x1000_0000_0000_0000
+    return tags.flatMap { tags in read(window) { tags($0) & minimized != 0 } } ?? false
+  }
+
+  /// Whether macOS draws a window beside its place, as it does while its Space slides in or away. One that is only moved is
+  /// drawn where it is, and so is one of which macOS says anything else.
+  static func isBesideItsPlace(_ window: CGWindowID) -> Bool {
+    guard let bounds, let screenRect, let (its, drawn) = read(window, { (bounds($0), screenRect($0)) }) else { return false }
+    return !its.isEmpty && its.size == drawn.size && (abs(its.minX - drawn.minX) > 1 || abs(its.minY - drawn.minY) > 1)
+  }
+
+  /// The windows that belong to one: its sheets, popovers and toolbars.
+  static func attached(to window: CGWindowID) -> Set<CGWindowID> {
+    guard let mainConnection, let all = associated?(mainConnection(), window)?.takeRetainedValue() else { return [] }
+    return Set(all as? [CGWindowID] ?? []).subtracting([window])
+  }
+
+  struct WindowDesc {
+    let id: CGWindowID
+    let pid: pid_t
+    let layer: Int
+    let title: String
+    let alpha: Double
+    let onScreen: Bool
+    let frame: CGRect
+    let spaces: Set<UInt64>
+  }
+
+  /// Pure helper: returns the owning main content window when `win` is an untitled macOS fullscreen toolbar strip
+  /// (e.g. NSToolbarFullScreenWindow or Chrome's stacked tab/omnibox/container strips).
+  static func fullscreenToolbarOwner(of win: WindowDesc, in peers: [WindowDesc]) -> WindowDesc? {
+    guard win.layer == 0, win.title.isEmpty, win.frame.height > 0, win.frame.height <= 220 else {
+      return nil
+    }
+    let candidates = peers.filter { peer in
+      guard peer.id != win.id,
+        peer.pid == win.pid,
+        peer.layer == 0,
+        peer.alpha > 0.05,
+        !peer.title.isEmpty
+      else { return false }
+      if win.onScreen && !peer.onScreen { return false }
+      if !win.spaces.isEmpty, !peer.spaces.isEmpty, win.spaces.isDisjoint(with: peer.spaces) {
+        return false
+      }
+      return abs(peer.frame.minX - win.frame.minX) <= 2
+        && abs(peer.frame.width - win.frame.width) <= 2
+        && peer.frame.width >= 600
+        && peer.frame.height >= max(240, win.frame.height * 2)
+        && win.frame.minY <= peer.frame.minY + 40
+        && win.frame.maxY >= peer.frame.minY - 220
+    }
+    return candidates.min { abs($0.frame.minY - win.frame.maxY) < abs($1.frame.minY - win.frame.maxY) }
+  }
+
+  /// Pure helper: picks the top real content window from a PID's on-screen windows (front-to-back order).
+  static func pickTopWindow(from own: [WindowDesc], preferred: CGWindowID? = nil) -> CGWindowID? {
+    let layer0 = own.filter { $0.layer == 0 }
+    let real = layer0.filter {
+      $0.alpha > 0.05
+        && $0.frame.width > 2
+        && $0.frame.height > 2
+        && fullscreenToolbarOwner(of: $0, in: layer0) == nil
+    }
+    if let preferred, real.contains(where: { $0.id == preferred }) {
+      return preferred
+    }
+    if let first = real.first {
+      return first.id
+    }
+    if let nonToolbar = layer0.first(where: { fullscreenToolbarOwner(of: $0, in: layer0) == nil }) {
+      return nonToolbar.id
+    }
+    return own.first?.id
+  }
+
+  private static func spaceSet(of id: CGWindowID) -> Set<UInt64> {
+    guard let mainConnection, let spacesOfWindows,
+      let list = spacesOfWindows(mainConnection(), 7, [id] as CFArray)?.takeRetainedValue()
+        as? [UInt64]
+    else { return [] }
+    return Set(list)
+  }
+
+  private static func describe(_ list: [[String: Any]], includeSpaces: Bool = false) -> [WindowDesc] {
+    list.compactMap {
+      guard let id = $0[kCGWindowNumber as String] as? CGWindowID,
+        let pid = $0[kCGWindowOwnerPID as String] as? pid_t,
+        let box = $0[kCGWindowBounds as String] as? NSDictionary,
+        let frame = CGRect(dictionaryRepresentation: box)
+      else { return nil }
+      let layer = $0[kCGWindowLayer as String] as? Int ?? 0
+      let title = ($0[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let alpha = $0[kCGWindowAlpha as String] as? Double ?? 1.0
+      let onScreen = $0[kCGWindowIsOnscreen as String] as? Bool ?? false
+      let spaces = includeSpaces ? spaceSet(of: id) : []
+      return WindowDesc(
+        id: id, pid: pid, layer: layer, title: title, alpha: alpha, onScreen: onScreen,
+        frame: frame, spaces: spaces)
+    }
+  }
+
+  /// Normalizes a fullscreen toolbar strip window ID to its owning main content window ID on the same Space.
+  static func resolveContentWindow(_ window: CGWindowID, pid: pid_t) -> CGWindowID {
+    let all = CGWindowListCopyWindowInfo([.optionAll], 0) as? [[String: Any]] ?? []
+    let pidLayer0 = all.filter {
+      $0[kCGWindowOwnerPID as String] as? pid_t == pid && ($0[kCGWindowLayer as String] as? Int ?? 0) == 0
+    }
+    let own = describe(pidLayer0, includeSpaces: true)
+    guard let target = own.first(where: { $0.id == window }),
+      let owner = fullscreenToolbarOwner(of: target, in: own)
+    else { return window }
+    return owner.id
+  }
+
+  /// The window that `pid` reports as its focused AX window (normalized off any fullscreen toolbar strip).
+  static func focusedWindow(of pid: pid_t) -> CGWindowID? {
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 0.15)
+    guard let id = app.element(kAXFocusedWindowAttribute)?.windowNumber, owner(of: id) == pid else {
+      return nil
+    }
+    return resolveContentWindow(id, pid: pid)
+  }
+
+  /// The one on top, among those on screen (pure CoreGraphics, safe on the main thread). Skips untitled
+  /// macOS fullscreen toolbar strips (e.g. NSToolbarFullScreenWindow and Chrome's tab/omnibox strips)
+  /// and tiny invisible helpers so keyboard restoration always targets the real window.
   static func topWindow(of pid: pid_t) -> CGWindowID? {
     let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], 0) as? [[String: Any]] ?? []
-    let own = all.filter { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
-    let top = own.first { $0[kCGWindowLayer as String] as? Int == 0 } ?? own.first
-    return top?[kCGWindowNumber as String] as? CGWindowID
+    let own = describe(all).filter { $0.pid == pid }
+    guard !own.isEmpty else { return nil }
+    return pickTopWindow(from: own)
   }
 
   static func showsMenu(of pid: pid_t) -> Bool {
@@ -221,7 +393,13 @@ struct Target {
       let pid = info[kCGWindowOwnerPID as String] as? pid_t,
       let box = info[kCGWindowBounds as String] as? NSDictionary,
       let frame = CGRect(dictionaryRepresentation: box)
-    else { throw PenError(code: "not_found", message: "the window is gone") }
+    else {
+      // The app would take keys and clicks for one of its windows that are on the screen.
+      guard SkyLight.info(of: window) == nil else {
+        throw PenError(code: "failed", message: "the window is minimized: name the element, or bring the window to the front")
+      }
+      throw PenError(code: "not_found", message: "the window is gone")
+    }
     if let expectedPid, pid != expectedPid {
       throw PenError(code: "not_found", message: "window owner changed")
     }

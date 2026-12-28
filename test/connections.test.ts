@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { copyFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,29 @@ import type { DaemonRequest } from "../src/protocol.ts";
 import { DAEMON_PROTOCOL, VERSION } from "../src/version.ts";
 import { tempDir } from "./helpers.ts";
 
+/** Vixi for Chrome with one tab, once `chrome_open` has run. */
+const CHROME = `export function startChrome({ preview }) {
+  const views = [];
+  const answer = {
+    initialize: () => ({ instructions: "Chrome too." }),
+    "tools/list": () => ({ tools: [{ name: "chrome_open" }, { name: "chrome_status" }] }),
+    "tools/call": () => {
+      views.push({ id: "tab-1", kind: "tab", title: "Docs", at: Date.now(), state: "live" });
+      return { content: [{ type: "text", text: "preview: " + preview }] };
+    },
+  };
+  return {
+    source: {
+      views: async () => views,
+      look: async () => ({
+        state: "live", hash: "t", sharp: true, picture: { mime: "image/png", data: "VEFC" },
+      }),
+    },
+    handle: async ({ id, method }) => ({ jsonrpc: "2.0", id, result: answer[method]() }),
+    close: async () => undefined,
+  };
+}`;
+
 async function bundle() {
   const home = tempDir();
   const cli = join(home, "cli.mjs");
@@ -29,6 +53,7 @@ async function bundle() {
     platform: "node",
     format: "esm",
   });
+  copyFileSync("src/preview/card.html", join(home, "card.html"));
   return {
     cli,
     home,
@@ -111,6 +136,96 @@ describe("connections", () => {
           child.stdin.end();
           await closed;
         }
+        server.close();
+      }
+    },
+  );
+
+  // On Linux no pictures are taken of windows, and the daemon has no socket file on Windows.
+  it.runIf(process.platform === "darwin")(
+    "shows Mac windows and browser tabs in one card",
+    async () => {
+      const { cli, env, home } = await bundle();
+      const chrome = join(home, "chrome.mjs");
+      writeFileSync(chrome, CHROME);
+      const threads = new Set<string>();
+      let at = 0;
+      const server = createServer((socket) => {
+        createInterface({ input: socket }).on("line", (line) => {
+          const req = JSON.parse(line) as DaemonRequest;
+          if (req.method === "tool.call") {
+            threads.add(req.params.caller.threadId);
+            at = Date.now();
+          }
+          if (req.method === "views.list" || req.method === "views.look") {
+            threads.add(req.params.threadId);
+          }
+          const answers: Record<string, unknown> = {
+            version: { version: VERSION, protocol: DAEMON_PROTOCOL },
+            "tool.call": { status: "ok", result: {} },
+            "views.list": {
+              views: [{ id: "win-1", kind: "window", title: "Notes", at, state: "live" }],
+              closed: [],
+            },
+            "views.look": {
+              state: "live",
+              hash: "w",
+              sharp: true,
+              picture: { mime: "image/png", data: "V0lO" },
+            },
+          };
+          const result = answers[req.method] ?? {};
+          socket.write(JSON.stringify({ id: req.id, ok: true, result }) + "\n");
+        });
+      });
+      server.listen(join(home, "daemon.sock"));
+      await once(server, "listening");
+      const child = spawn(process.execPath, [cli, "mcp", "--chrome", chrome], {
+        env: { ...env, VIXI_PREVIEW_HOST: "t3" },
+      });
+      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      let id = 0;
+      const ask = async (method: string, params: object = {}) => {
+        child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
+        const reply = JSON.parse((await lines.next()).value);
+        expect(reply).toMatchObject({ id, result: {} });
+        return reply.result;
+      };
+      const read = async (uri: string) =>
+        (await ask("resources/read", { uri })).contents[0]?.text as string | undefined;
+      const look = async (base: string, params: string) =>
+        JSON.parse((await read(`${base}?viewer=v&card=1${params}`))!);
+      try {
+        expect((await ask("initialize")).instructions).toMatch(/Chrome too\.$/);
+        const { tools } = await ask("tools/list");
+        const card = (name: string) =>
+          tools.find((tool: { name: string }) => tool.name === name)._meta?.ui.resourceUri;
+        expect(card("computer_list")).toBeUndefined();
+        expect(card("chrome_status")).toBeUndefined();
+        expect(card("computer_act")).toBe("ui://vixi-computer/preview.html");
+        expect(card("chrome_open")).toBe(card("computer_act"));
+
+        await ask("tools/call", {
+          name: "computer_app",
+          arguments: { action: "launch", app: "Notes" },
+        });
+        const page = (await read(card("computer_act")))!;
+        const base = /ui:\/\/vixi-preview\/[\w-]{36}\/look/.exec(page)![0];
+        const window = await look(base, "");
+        expect(window).toMatchObject({ state: "live", view: "win-1", picture: { data: "V0lO" } });
+
+        const opened = await ask("tools/call", { name: "chrome_open", arguments: {} });
+        expect(opened.content[0].text).toBe("preview: false");
+        // The reply has its card.
+        expect(await read(card("computer_act"))).toBeUndefined();
+        const both = await look(base, `&version=${window.version}&seen=${window.seen}`);
+        expect(both.views.map((view: { id: string }) => view.id)).toEqual(["win-1", "tab-1"]);
+        expect(both).toMatchObject({ view: "tab-1", picture: { data: "VEFC" } });
+        expect(threads.size).toBe(1);
+      } finally {
+        const closed = once(child, "close");
+        child.stdin.end();
+        await closed;
         server.close();
       }
     },

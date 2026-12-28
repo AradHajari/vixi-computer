@@ -110,6 +110,10 @@ export class WindowMemory {
     return isNew;
   }
 
+  forgetShot(windowId: number): void {
+    delete this.windows.get(windowId)?.shot;
+  }
+
   /** The size of the last screenshot the agent was given, as long as the window still has the size it had then. */
   shot(windowId: number, bounds: Size | undefined): Size | undefined {
     const shot = this.windows.get(windowId)?.shot;

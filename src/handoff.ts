@@ -9,19 +9,31 @@ type End = "continued" | "window_closed" | "timed_out";
 
 export class Handoffs {
   private readonly desk: Desk;
-  private readonly waiting = new Map<number, (end: End) => void>();
+  private readonly waiting = new Map<
+    number,
+    { readonly message: string; readonly end: (end: End) => void }
+  >();
+  /** Counts up when a window becomes the user's to do something in. */
+  turns = 0;
 
   constructor(desk: Desk) {
     this.desk = desk;
+    desk.onEnd.add((windowId, isClosed) => void (isClosed && this.end(windowId, "window_closed")));
   }
 
   waitingFor(windowId: number): boolean {
     return this.waiting.has(windowId);
   }
 
-  /** The user pressed Continue, or closed the window. */
+  /** The user pressed Continue, or the window has been closed. */
   end(windowId: number, end: End): void {
-    this.waiting.get(windowId)?.(end);
+    this.waiting.get(windowId)?.end(end);
+  }
+
+  /** Tells an overlay that has started again about the banners. */
+  redraw(): void {
+    for (const [windowId, { message }] of this.waiting)
+      this.desk.overlay.handoff(windowId, message);
   }
 
   async wait(run: Run, args: Args): Promise<ToolOutcome> {
@@ -42,7 +54,9 @@ export class Handoffs {
     const ended = new Promise<End>((resolve) => {
       resolveEnd = resolve;
     });
-    this.waiting.set(windowId, (end) => resolveEnd?.(end));
+    this.waiting.set(windowId, { message, end: (end) => resolveEnd?.(end) });
+    this.turns++;
+    desk.pointer.hush(windowId);
     // Renew the write lease periodically for the duration of the handoff (which can outlast HOLD_MS = 60s).
     const renew = setInterval(() => {
       if (run.signal.aborted) return;

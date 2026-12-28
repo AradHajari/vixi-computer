@@ -21,7 +21,7 @@ import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
 import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
-import { orStopped, pause } from "./presence.ts";
+import { orStopped, pause, Turns } from "./presence.ts";
 import { kindOf, privateInTitle } from "./private.ts";
 import {
   Refused,
@@ -37,27 +37,37 @@ import { Reader, WindowGone, together, type Reading } from "./reader.ts";
 import { PASSWORD_FIELD, StepRunner, type StepsOutcome } from "./steps.ts";
 import { StreamHub, type CapturedFrame } from "./stream.ts";
 import { stepsOf, validateToolArgs } from "./tools.ts";
+import { Views, type Camera } from "./views.ts";
 import { imageSize } from "./windowMemory.ts";
 import { blocked, type AppWindow } from "./windows.ts";
 
-const HEALTH_OK_TTL_MS = 60_000;
+/**
+ * How long a good report counts. A Mac's permissions can be taken away at any time. Windows has none, it is asked on each call
+ * anyway whether it is locked, and the report may take seconds there.
+ */
+const HEALTHY_MS = { darwin: 60_000, linux: 60_000, win32: 10 * 60_000 };
 /** How long a step without a visible effect gets to have one after all. */
 const LATE_MS = 250;
 
-const USES_WINDOWS: ReadonlySet<ComputerToolName> = new Set([
+/** What a locked screen stops on a Mac. Elsewhere it stops everything. */
+const NEEDS_DISPLAY: ReadonlySet<ComputerToolName> = new Set([
   "computer_observe",
   "computer_act",
   "computer_app",
+  "computer_clipboard",
 ]);
 
 export interface EngineOptions extends DeskOptions {
   readonly streamScheduler?: ConstructorParameters<typeof StreamHub>[0]["scheduler"];
   /** Reload user-blocked apps (blocked.json) before live stream capture. */
   readonly reloadBlocked?: () => void;
+  /** Takes the pictures of the live preview. There is none without it. */
+  readonly camera?: Camera;
 }
 
 export class ComputerEngine {
   readonly stream: StreamHub;
+  readonly views: Views;
   private readonly desk: Desk;
   private readonly reader: Reader;
   private readonly apps: Apps;
@@ -66,7 +76,7 @@ export class ComputerEngine {
   private readonly reloadBlocked: (() => void) | undefined;
   /** The calls under way, with their ids. */
   private readonly runs = new Map<Run, string | undefined>();
-  private readonly actQueues = new Map<string, Promise<void>>();
+  private readonly acts = new Turns();
   private healthyUntil = 0;
 
   constructor(options: EngineOptions) {
@@ -77,11 +87,22 @@ export class ComputerEngine {
       ...(options.streamScheduler ? { scheduler: options.streamScheduler } : {}),
       ...(options.now ? { now: options.now } : {}),
     });
-    this.desk = new Desk(options, this.stream);
+    this.desk = new Desk(options, {
+      isWatching: (windowId) => this.stream.isWatching(windowId) || this.views.isWatching(windowId),
+      bump: (windowId) => this.stream.bump(windowId),
+    });
     this.reader = new Reader(this.desk);
     this.apps = new Apps(this.desk, this.reader);
     this.steps = new StepRunner(this.desk, this.reader, new Canvas(this.desk, this.reader));
     this.handoffs = new Handoffs(this.desk);
+    this.views = new Views(
+      this.desk,
+      this.reader,
+      this.handoffs,
+      options.camera,
+      options.reloadBlocked,
+    );
+    this.desk.onEnd.add((windowId, isClosed) => void (isClosed && this.stream.end(windowId)));
     this.desk.overlay.onEvent((event) => this.onOverlay(event));
   }
 
@@ -123,7 +144,7 @@ export class ComputerEngine {
     } catch (error) {
       if (signal?.aborted) throw error;
     }
-    this.healthyUntil = report.ok ? now() + HEALTH_OK_TTL_MS : 0;
+    this.healthyUntil = report.ok ? now() + HEALTHY_MS[platform] : 0;
     return { ...report, actions: setupActions(report.platform, report.missing) };
   }
 
@@ -165,17 +186,18 @@ export class ComputerEngine {
       const setup = setupOutcome(this.desk.consent.device, await this.driverHealth(run.signal));
       if (setup) return setup;
     }
-    if (USES_WINDOWS.has(name) || name === "computer_clipboard" || this.desk.platform === "linux") {
+    if (NEEDS_DISPLAY.has(name) || this.desk.platform !== "darwin") {
       await this.desk.requireDisplay(args.full_screen === true);
     }
     run.signal.throwIfAborted();
     switch (name) {
       case "computer_list":
-        return this.apps.list(str(args.app));
+        return orStopped(this.apps.list(str(args.app)), run.signal);
       case "computer_observe":
         return args.full_screen === true ? this.observeScreen(run, args) : this.observe(run, args);
       case "computer_act":
-        return this.serializeAct(run, () => this.act(run, args));
+        // Two calls of one agent never mix their steps.
+        return this.acts.take(run.caller.threadId, run.signal, () => this.act(run, args));
       case "computer_app":
         return this.apps.act(run, args);
       case "computer_clipboard":
@@ -270,29 +292,6 @@ export class ComputerEngine {
     if (isError || !image) return fail("driver_error", text || "No picture was returned.");
     desk.consent.audit({ type: "observe", threadId: run.caller.threadId, appId: "desktop" });
     return { status: "ok", result: { screenshots: [image] } };
-  }
-
-  /** Serializes `computer_act` per thread so concurrent calls from one agent never interleave, while Stop aborts queued calls immediately. */
-  private async serializeAct<T>(run: Run, work: () => Promise<T>): Promise<T> {
-    const key = run.caller.threadId;
-    const prev = this.actQueues.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = prev.then(() => gate);
-    this.actQueues.set(key, tail);
-    try {
-      await orStopped(prev, run.signal);
-      run.signal.throwIfAborted();
-      return await work();
-    } finally {
-      release();
-      // Only remove our tail from the map once BOTH earlier calls (`prev`) and our gate have settled.
-      void tail.finally(() => {
-        if (this.actQueues.get(key) === tail) this.actQueues.delete(key);
-      });
-    }
   }
 
   private async act(run: Run, args: Args): Promise<ToolOutcome> {
@@ -418,7 +417,8 @@ export class ComputerEngine {
     // A window with a dialog on it has not changed, and one that has closed is gone or no longer on the screen.
     const still = used.flatMap(({ windowId, pid, isShown }) => {
       const window = desk.windows.known(windowId);
-      return window && (window.isShown || !isShown) && pid !== top?.pid ? [window] : [];
+      const isIt = window?.pid === pid && window.windowId === windowId;
+      return isIt && (window.isShown || !isShown) && pid !== top?.pid ? [window] : [];
     });
     const busy = failure && desk.windows.known(busyWindow(failure.message));
     const windows = busy ? [busy] : [...still, ...opened];
@@ -521,20 +521,25 @@ export class ComputerEngine {
 
   private onOverlay(event: OverlayEvent): void {
     const { control } = this.desk;
-    if (event.event === "disconnected") return control.redraw();
+    if (event.event === "disconnected") {
+      control.redraw();
+      return this.handoffs.redraw();
+    }
+    if (event.event === "float_button") return;
     const { windowId } = event;
     if (event.event === "window_closed") {
-      this.handoffs.end(windowId, "window_closed");
-      return control.release(windowId);
+      const window = control.held(windowId);
+      return window && this.desk.forget(window);
     }
     switch (event.action) {
       case "stop":
       case "takeover":
         control.take(windowId, event.action === "stop" ? "stopped" : "takeover");
+        this.desk.pointer.hush(windowId);
         for (const run of this.runs.keys()) {
           if (run.held.has(windowId)) run.abort(event.action === "takeover" && TAKEN_OVER);
         }
-        if (event.action === "takeover") this.desk.bringForward(windowId);
+        if (event.action === "takeover") void this.desk.bringForward(windowId);
         return;
       case "handback":
         return control.handBack(windowId);
@@ -548,8 +553,8 @@ export class ComputerEngine {
   // Live view
 
   private async captureWindow(windowId: number): Promise<CapturedFrame | undefined> {
-    const { windows, control } = this.desk;
-    const available = () => !control.refusal(windowId) && !this.handoffs.waitingFor(windowId);
+    const { windows } = this.desk;
+    const available = () => !this.desk.refusal(windowId) && !this.handoffs.waitingFor(windowId);
     if (!available()) return undefined;
     // Reload user blocklist before every stream capture so adding an app to blocked.json ends active streams immediately.
     this.reloadBlocked?.();
