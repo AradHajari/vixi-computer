@@ -199,10 +199,32 @@ it("does not take an app for one whose id only ends differently", async () => {
     app("Editor", "com.example.editor.app", 500),
     app("Studio", "com.example.editor", 600),
   ];
-  now.windows = [window(51, 500, "Editor", "First"), window(61, 600, "Studio", "Second")];
-  const seen = screen(await call("computer_observe", { app: "com.example.editor" }));
-  expect(seen).toContain("Second");
-  expect(seen).not.toContain("First");
+  now.windows = [window(61, 600, "Studio", "Second"), window(51, 500, "Editor", "First")];
+  for (const [id, own, other] of [
+    ["com.example.editor", "Second", "First"],
+    ["com.example.editor.app", "First", "Second"],
+  ] as const) {
+    for (const args of [{ app: id }, { app: id, action: "launch" }]) {
+      const tool = "action" in args ? "computer_app" : "computer_observe";
+      const seen = screen(await call(tool, args));
+      expect(seen).toContain(own);
+      expect(seen).not.toContain(other);
+    }
+  }
+  expect(screen(await call("computer_observe", { app: "Editor.app" }))).toContain("First");
+});
+
+it("starts an app by its id, also when that ends like a file", async () => {
+  const { call, now, of } = desktop("darwin");
+  const editor = app("Editor", "com.example.editor.app", 500);
+  now.apps = [...now.apps, { ...editor, pid: 0, running: false }];
+  now.launch = () => {
+    now.apps = [...now.apps.slice(0, -1), editor];
+    now.windows = [...now.windows, window(51, 500, "Editor", "First")];
+    return 500;
+  };
+  await call("computer_app", { app: "com.example.editor.app", action: "launch" });
+  expect(of("launch_app")).toMatchObject([{ bundle_id: "com.example.editor.app" }]);
 });
 
 it("finds an app by another of its names, though one that has ended was called so", async () => {

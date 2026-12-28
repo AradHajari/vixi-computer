@@ -176,12 +176,17 @@ interface Snapshot {
   readonly isNamed: boolean;
 }
 
-/** The id of a Mac app may end in ".app", and the same without it be another one. */
-const isCalled = ({ appId, name }: ComputerApp, wanted: unknown) =>
-  typeof wanted === "string" &&
-  [appId, name].some(
-    (own) => own.toLowerCase().replace(/\.exe$/, "") === plainName(wanted).toLowerCase(),
+const isSame = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+
+/** The apps with this very id, which may end in ".app" on a Mac, or else those with this name, where such an ending is a file's. */
+function appsCalled(apps: ReadonlyArray<ComputerApp>, wanted: string): ComputerApp[] {
+  const exact = apps.filter(({ appId }) => isSame(appId, wanted));
+  if (exact.length > 0) return exact;
+  const name = plainName(wanted);
+  return apps.filter((app) =>
+    [app.appId, app.name].some((own) => isSame(own.replace(/\.exe$/i, ""), name)),
   );
+}
 
 export class WindowDirectory {
   /** Selectable windows of the last listing, blocked apps included (fullscreen toolbar strips excluded). */
@@ -415,8 +420,9 @@ export class WindowDirectory {
   async installed(wanted: string): Promise<Target> {
     const name = plainName(wanted);
     const apps = ((await this.read("list_apps")).data.apps ?? []) as RawApp[];
-    const same = (known: string | undefined) => known?.toLowerCase() === name.toLowerCase();
+    const same = (known: string | undefined) => isSame(known, name);
     const app =
+      apps.find((a) => isSame(a.bundle_id, wanted)) ??
       apps.find((a) => same(a.bundle_id)) ??
       apps.find((a) => same(a.name) || a.launch_path === wanted) ??
       // What its file is called stays the same in every language.
@@ -442,11 +448,10 @@ export class WindowDirectory {
     const ids = Array.isArray(window_ids) ? [...new Set(window_ids as number[])] : undefined;
     const quick = await this.listSnapshot(true);
     const named = ids ?? [args.window_id];
-    const own = quick.apps.filter((one) =>
-      args.app === undefined
-        ? one.windows.some(({ windowId }) => named.includes(windowId))
-        : isCalled(one, args.app),
-    );
+    const own =
+      typeof args.app === "string"
+        ? appsCalled(quick.apps, args.app)
+        : quick.apps.filter((one) => one.windows.some(({ windowId }) => named.includes(windowId)));
     // An app without a window may have been started or have ended meanwhile.
     const isThere = own.length > 0 && own.every(({ windows }) => windows.length > 0);
     // Before the agent may touch windows, now or in a later step, the driver is asked again about those of apps that it has not
@@ -461,7 +466,7 @@ export class WindowDirectory {
   /** An app may be called something else on this Mac than everywhere else: Preview is Aperçu on a French one. */
   private async idOf(apps: ReadonlyArray<ComputerApp>, app: unknown): Promise<unknown> {
     if (typeof app !== "string" || isBlockedApp({ appId: plainName(app) })) return app;
-    if (apps.some((one) => isCalled(one, app))) return app;
+    if (appsCalled(apps, app).length > 0) return app;
     const known = await this.installed(app).catch(() => undefined);
     return apps.some((one) => one.appId === known?.appId) ? known?.appId : app;
   }
@@ -472,10 +477,8 @@ export class WindowDirectory {
     const windowId =
       rawWindowId !== undefined ? (this.stripOwners.get(rawWindowId) ?? rawWindowId) : undefined;
     if (named && isBlockedApp({ appId: plainName(named) })) throw new Refused(blocked(named));
-    const match = apps.find(
-      (a) =>
-        (!named || isCalled(a, named)) &&
-        (windowId === undefined || a.windows.some((w) => w.windowId === windowId)),
+    const match = (named ? appsCalled(apps, named) : apps).find(
+      (a) => windowId === undefined || a.windows.some((w) => w.windowId === windowId),
     );
     if (!match) {
       const what = windowId === undefined ? `app ${named}` : `window ${windowId}`;
