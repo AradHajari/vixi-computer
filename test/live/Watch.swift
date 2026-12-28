@@ -138,7 +138,8 @@ final class Watch {
         && spaces == Desk.spaces(of: window)
       return { worst in
         worst.alone.see(isSeen && !its.isThere && !areTogether || areElsewhere)
-        worst.bare.see(its.isWhole && !border.isVisible)
+        // A Space slides sideways. Mission Control moves a window that is alone down, and leaves it its size.
+        worst.bare.see(its.isWhole && its.drawn.minY == its.frame.minY && !border.isVisible)
         guard its.isWhole, border.isVisible else { return }
         let now = CACurrentMediaTime()
         if let last = path.last, last.frame != its.frame { path[path.count - 1].left = now }
