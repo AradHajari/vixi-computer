@@ -694,6 +694,59 @@ describe("the windows of an agent's live preview", () => {
   });
 });
 
+describe("what is said of one", () => {
+  const start = async (options?: Parameters<typeof desktop>[0]) => {
+    const w = desktop(options);
+    const read = (threadId = "t1") => w.call("computer_observe", { app: "Notes" }, { threadId });
+    await read();
+    const { id } = w.list()[0]!;
+    const doing = async (threadId = "t1") => {
+      const look = await w.look(id, threadId);
+      return look.state === "live" ? look.doing : look.state;
+    };
+    expect(await doing()).toBe("Reading the window");
+    return { ...w, read, doing };
+  };
+
+  it("is what its own agent does there, not another one's", async () => {
+    const { read, doing } = await start();
+    await vi.advanceTimersByTimeAsync(2000);
+    await read("t2");
+    expect([await doing("t1"), await doing("t2")]).toEqual([undefined, "Reading the window"]);
+  });
+
+  it("is over once the user has had it, however short, or let Vixi go of it", async () => {
+    for (const buttons of [["takeover", "handback"], ["stop", "handback"], ["dismiss"]] as const) {
+      const { press: event, read, doing, list } = await start();
+      for (const action of buttons) event({ event: "button", windowId: 11, action });
+      if (buttons.length > 1) expect(await doing()).toBeUndefined();
+      else expect(list()).toEqual([]);
+      await read();
+      if (buttons.length > 1) expect(await doing()).toBe("Reading the window");
+    }
+  });
+
+  it("is over once something private has been found in it", async () => {
+    const { set, doing } = await start();
+    set({ document: "/Users/me/.ssh/id_ed25519" });
+    expect(await doing()).toBe("private");
+    set({ document: "/Users/me/notes.txt", picture: "two" });
+    expect(await doing()).toBeUndefined();
+  });
+
+  it("is over once its app was blocked, though nobody has looked meanwhile", async () => {
+    let isBlocked = false;
+    const reloadBlocked = () => {
+      if (isBlocked) throw new Error("nobody can tell which apps are blocked");
+    };
+    const { list, doing } = await start({ engine: { reloadBlocked } });
+    isBlocked = true;
+    expect(list()).toMatchObject([{ state: "private" }]);
+    isBlocked = false;
+    expect(await doing()).toBeUndefined();
+  });
+});
+
 describe("a private file in one", () => {
   it("is not shown when the title says so, and not named", async () => {
     const { call, look, list, set } = desktop();

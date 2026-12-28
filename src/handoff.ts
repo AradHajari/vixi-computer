@@ -56,6 +56,7 @@ export class Handoffs {
     });
     this.waiting.set(windowId, { message, end: (end) => resolveEnd?.(end) });
     this.turns++;
+    desk.pointer.hush(windowId);
     // Renew the write lease periodically for the duration of the handoff (which can outlast HOLD_MS = 60s).
     const renew = setInterval(() => {
       if (run.signal.aborted) return;

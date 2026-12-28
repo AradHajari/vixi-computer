@@ -21,6 +21,8 @@ export interface FloatState extends Glance {
   readonly isLost: boolean;
   /** The user has what it was about before, or it is not Vixi's any more: no picture of it may stay until the next one. */
   readonly mustClear?: boolean;
+  /** What the agent is doing in the view. */
+  readonly doing?: string;
   /** A new picture of the view, once `wants` has been answered. */
   readonly picture?: Picture;
 }
@@ -76,6 +78,7 @@ export class Floats {
 
   async say(state: FloatState): Promise<FloatAnswer> {
     const { threadId, from, card, isOver, isWatched, isLost, hasCard, view, picture } = state;
+    const { doing } = state;
     const opened = this.opened.get(threadId);
     this.opened.delete(threadId);
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
@@ -97,7 +100,9 @@ export class Floats {
     const shown = isPast ? undefined : picture;
     // Also when there is another picture: the overlay may not show that one yet.
     if ((isPrivate || state.mustClear) && this.told.get(threadId)) this.clear(threadId);
-    const message = { ...who, ...about, view: id, isLost, pid, windowId, picture: shown };
+    // There is room for one line, and the picture shows which tab or window it is.
+    const title = doing && !isPrivate && !isPast ? doing : about.title;
+    const message = { ...who, ...about, title, view: id, isLost, pid, windowId, picture: shown };
     this.told.set(threadId, !isPrivate && (!!shown || !!this.told.get(threadId)));
     const wants = await this.overlay.float(threadId, message);
     return { wants, ...answer, ...(isPast ? { isPast } : {}) };
@@ -146,10 +151,8 @@ export function floatFor(
       const picture = isSame ? look.picture : undefined;
       const isLost = look?.state === "lost";
       const mustClear = shown !== undefined && shown !== now.view?.id && !session.mayKeep(shown);
-      // There is room for one line, and the picture shows which tab or window it is.
       const doing = isSame && !isLost ? look.doing : undefined;
-      const view = now.view && { ...now.view, title: doing ?? now.view.title };
-      const state = { ...now, ...(view ? { view } : {}), isLost, mustClear };
+      const state = { ...now, isLost, mustClear, ...(doing ? { doing } : {}) };
       const answer = await say({ ...state, ...(picture ? { picture } : {}) });
       hasSaid = true;
       if (answer.opened) void session.show(answer.opened).catch(() => undefined);

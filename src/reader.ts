@@ -230,7 +230,8 @@ export class Reader {
   /** Reads a window with Vixi's status on it. */
   async look(run: Run, window: AppWindow, look: Look): Promise<Reading> {
     const { words, pointer } = this.desk;
-    const done = pointer.look(window.windowId, look.screenshot ? words.viewing : words.reading);
+    const label = look.screenshot ? words.viewing : words.reading;
+    const done = pointer.look(run, window.windowId, label);
     try {
       return await this.read(run, window, look);
     } finally {

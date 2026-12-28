@@ -922,7 +922,7 @@ export class StepRunner {
     const current = now();
     const isBlind = () => !desk.memory(run).shot(current.windowId, current.bounds);
     if (byPixel(step) && isBlind()) return done(NO_SCREENSHOT);
-    const watch = seen ? this.accompany(current, message, step) : undefined;
+    const watch = seen ? this.accompany(run, current, message, step) : undefined;
     const stepHow = markUnverified ? { last, byHand, markUnverified } : { last, byHand };
     try {
       // Never bypass password checks before routing unqualified keyboard steps to app bridges.
@@ -1337,7 +1337,7 @@ export class StepRunner {
     for (const until = desk.now() + (num(args.timeout_ms) ?? WAIT_MS); ;) {
       const window = await latest();
       if (!window) return GONE;
-      desk.pointer.follow(window.windowId, { action: "move", label: desk.words.working });
+      desk.pointer.follow(run, window.windowId, { action: "move", label: desk.words.working });
       const { title, nodes } = await this.reader.refresh(run, window);
       const texts = [title, ...[...everyNode(nodes)].map((n) => `${n.label} ${n.value ?? ""}`)];
       const there = texts.some((text) => text.toLowerCase().includes(part));
@@ -1379,9 +1379,14 @@ export class StepRunner {
    * Keeps the cursor true while a step runs: along with text that fills one cell or field after another, and otherwise
    * "Still working…" after a while. Returns what ends it.
    */
-  private accompany({ pid, windowId }: AppWindow, message: CursorMessage, { args }: Step) {
+  private accompany(
+    run: Run,
+    { pid, windowId }: AppWindow,
+    message: CursorMessage,
+    { args }: Step,
+  ) {
     const { pointer, focus } = this.desk;
-    if (!/[\t\n]./s.test(String(args.text ?? ""))) return pointer.stillWorking(windowId);
+    if (!/[\t\n]./s.test(String(args.text ?? ""))) return pointer.stillWorking(run, windowId);
     let { at } = message;
     const ended = new AbortController();
     const follow = async () => {
@@ -1391,7 +1396,7 @@ export class StepRunner {
         if (ended.signal.aborted || !now) return;
         // Said again now and then, or the cursor would go back to rest.
         if (now.x === at?.x && now.y === at.y && quiet * FOLLOW_MS < 400) continue;
-        pointer.follow(windowId, { ...message, at: (at = now) });
+        pointer.follow(run, windowId, { ...message, at: (at = now) });
         quiet = 0;
       }
     };

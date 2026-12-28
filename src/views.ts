@@ -157,6 +157,7 @@ export class Views {
   /** Something private has been found in it: nobody waits for a picture any longer, or keeps one. */
   private hide(known: Known): void {
     known.isPrivate = true;
+    for (const [windowId, one] of this.known) if (one === known) this.desk.pointer.hush(windowId);
     for (const [stop, id] of this.waiting) if (id === known.id) stop();
   }
 
@@ -232,7 +233,7 @@ export class Views {
       this.name(known, window, title);
       const picture = data !== undefined &&
         mime && { mime, data, era, ...(width ? { width } : {}), ...(corner ? { corner } : {}) };
-      const doing = this.desk.pointer.doing(windowId);
+      const doing = this.desk.pointer.doing(windowId, threadId);
       return {
         state: "live",
         hash: `${era}.${hash}`,
@@ -323,7 +324,7 @@ export class Views {
   private standing(known: Known, window: AppWindow): View["state"] {
     const state = this.stateOf(window);
     if (state !== "live") this.forget(known);
-    if (state === "private") known.isPrivate = true;
+    if (state === "private") this.hide(known);
     return state;
   }
 

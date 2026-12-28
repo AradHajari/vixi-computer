@@ -129,6 +129,8 @@ and, of a tab on top in its window, `bounds`: left, top, width and height on the
 - When the agent has closed the last view, the server is silent until there is another: if that comes
   within those 2 s, the floating window stays.
 - Its title gives way to what the agent is doing, for as long as `doing` does.
+- `doing` is what this agent does in the window, not another one. It is over at once when the user takes the window or
+  something private is found in it.
 - × hides it until the session's next `card`, the one after that of the view shown. `vixi-computer float off` leaves the file
   `no-floating-window` in Vixi's folder, and no window appears until `float on`.
 

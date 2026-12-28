@@ -572,7 +572,7 @@ export class Desk {
 
   /** Shows a step and waits for its cursor to arrive. Returns whether anyone could see it. */
   show(run: Run, { windowId }: AppWindow, message: CursorMessage): Promise<boolean> {
-    const seen = this.pointer.aim(windowId, message, (ms) => pause(ms, run.signal));
+    const seen = this.pointer.aim(run, windowId, message, (ms) => pause(ms, run.signal));
     this.live.bump(windowId);
     return seen;
   }

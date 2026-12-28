@@ -529,6 +529,7 @@ export class ComputerEngine {
       case "stop":
       case "takeover":
         control.take(windowId, event.action === "stop" ? "stopped" : "takeover");
+        this.desk.pointer.hush(windowId);
         for (const run of this.runs.keys()) {
           if (run.held.has(windowId)) run.abort(event.action === "takeover" && TAKEN_OVER);
         }

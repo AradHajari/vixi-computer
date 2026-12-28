@@ -109,6 +109,20 @@ it("passes on no picture of a window in which something private has been found s
   expect(heard).toHaveLength(4);
 });
 
+it("has what the agent is doing in place of the title, unless it was in a window that has changed hands", async () => {
+  const { floats, heard, eraOf, isPrivate } = daemon();
+  const title = async (more: object) => {
+    await floats.say({ ...state, doing: "Typing in To", ...more });
+    return heard.at(-1)![1]!.title;
+  };
+  expect(await title({ picture })).toBe("Typing in To");
+  expect(await title({ doing: undefined })).toBe("Notes");
+  eraOf.mockReturnValue("2");
+  expect(await title({ picture })).toBe("Notes");
+  isPrivate.mockReturnValue(true);
+  expect(await title({})).toBe("Notes");
+});
+
 it("asks for another picture when the one it gets is from before the window changed hands", async () => {
   const { floats, heard, eraOf } = daemon();
   await floats.say({ ...state, picture });
@@ -312,18 +326,18 @@ it.each([
   expect(said.find(({ view }) => view?.id === "y")).toMatchObject({ mustClear: true });
 });
 
-it("says what the agent is doing in place of the title, while it is wanted", async () => {
+it("says what the agent is doing while the window is wanted", async () => {
   const { start, said, set } = server();
   set({ doing: "Clicking Save" });
   start();
   await vi.advanceTimersByTimeAsync(600);
-  expect(said.at(-1)!.view!.title).toBe("Notes");
+  expect(said.at(-1)).not.toHaveProperty("doing");
   set({ answer: { wants: true } });
   await vi.advanceTimersByTimeAsync(1200);
-  expect(said.at(-1)!.view!.title).toBe("Clicking Save");
+  expect(said.at(-1)).toMatchObject({ doing: "Clicking Save", view: { title: "Notes" } });
   set({ doing: undefined });
   await vi.advanceTimersByTimeAsync(1200);
-  expect(said.at(-1)!.view!.title).toBe("Notes");
+  expect(said.at(-1)).not.toHaveProperty("doing");
 });
 
 it("is silent between a window that was closed and the next one", async () => {
