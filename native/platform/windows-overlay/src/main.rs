@@ -122,7 +122,7 @@ impl CursorAnim {
             opacity: 0.0,
             target_opacity: 0.0,
             fade_start: now,
-            fade_dur: 0.25,
+            fade_dur: 0.0,
             from_x: 0.0,
             from_y: 0.0,
             to_x: 0.0,
@@ -364,8 +364,11 @@ impl CursorAnim {
         {
             animating = true;
         }
-        if self.fade_dur > 0.0 && now.duration_since(self.fade_start).as_secs_f32() < self.fade_dur
-        {
+        if self.fade_dur > 0.0 {
+            // Paint the final opacity once, even when a late tick missed the end of the fade.
+            if now.duration_since(self.fade_start).as_secs_f32() >= self.fade_dur {
+                self.fade_dur = 0.0;
+            }
             animating = true;
         }
         if let Some(c) = self.click_at {
@@ -726,8 +729,8 @@ impl AppState {
                         w: 0,
                         h: 0,
                     });
-                    // Not while the user has the window, or Vixi was stopped.
-                    let visible = matches!(sess.state, OverlayState::Active | OverlayState::Idle)
+                    // Every new call wakes the window before sending its first cursor step.
+                    let visible = sess.state == OverlayState::Active
                         && b.w > 0
                         && b.h > 0
                         && on_desktop(&self.desktops, sess.target_hwnd);
@@ -1021,6 +1024,30 @@ fn cursor_goes_when_the_user_takes_over_and_says_what_the_agent_does_after_a_cli
     cursor.hide(later, false);
     assert!(!cursor.shown);
     assert_eq!(cursor.current_opacity(later + Duration::from_secs(1)), 0.0);
+}
+
+#[test]
+fn a_late_tick_paints_the_end_of_the_cursor_fade_once() {
+    for reduced in [false, true] {
+        let mut cursor = CursorAnim::new();
+        cursor.shown = true;
+        cursor.target_opacity = 1.0;
+        let start = Instant::now() + Duration::from_secs(1);
+        cursor.hide(start, reduced);
+        let mid = start + Duration::from_millis(if reduced { 48 } else { 128 });
+        assert!(cursor.tick(mid, 800., 600., "Working", reduced));
+        assert!(cursor.current_opacity(mid) > 0.1);
+        let late = start + Duration::from_millis(400);
+        assert!(cursor.tick(late, 800., 600., "Working", reduced));
+        assert_eq!(cursor.current_opacity(late), 0.0);
+        assert!(!cursor.tick(
+            late + Duration::from_millis(16),
+            800.,
+            600.,
+            "Working",
+            reduced
+        ));
+    }
 }
 
 #[test]
