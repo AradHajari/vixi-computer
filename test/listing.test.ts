@@ -214,6 +214,14 @@ it("does not take an app for one whose id only ends differently", async () => {
   expect(screen(await call("computer_observe", { app: "Editor.app" }))).toContain("First");
 });
 
+it("finds the window of an app that has a helper with the same name and no id", async () => {
+  const { call, now } = desktop("darwin");
+  now.apps = [app("Notes", undefined, 90), app("Notes", "com.apple.Notes", 100)];
+  now.windows = [...now.windows, window(9, 90, "Notes", "Helper")];
+  const seen = await call("computer_observe", { app: "Notes", window_id: 11 });
+  expect(screen(seen)).toContain("Groceries");
+});
+
 it("starts an app by its id, also when that ends like a file", async () => {
   const { call, now, of } = desktop("darwin");
   const editor = app("Editor", "com.example.editor.app", 500);

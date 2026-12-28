@@ -180,7 +180,8 @@ const isSame = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLo
 
 /** The apps with this very id, which may end in ".app" on a Mac, or else those with this name, where such an ending is a file's. */
 function appsCalled(apps: ReadonlyArray<ComputerApp>, wanted: string): ComputerApp[] {
-  const exact = apps.filter(({ appId }) => isSame(appId, wanted));
+  // One without an id has its name for one.
+  const exact = apps.filter(({ appId, name }) => appId !== name && isSame(appId, wanted));
   if (exact.length > 0) return exact;
   const name = plainName(wanted);
   return apps.filter((app) =>
