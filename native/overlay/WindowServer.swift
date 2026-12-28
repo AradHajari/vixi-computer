@@ -113,6 +113,8 @@ enum WindowServer {
     "SLSManagedDisplayGetCurrentSpace", as: (@convention(c) (Int32, CFString) -> UInt64).self)
   private static let move = symbol(
     "SLSMoveWindowsToManagedSpace", as: (@convention(c) (Int32, CFArray, UInt64) -> Void).self)
+  private static let add = symbol(
+    "SLSAddWindowsToSpaces", as: (@convention(c) (Int32, CFArray, CFArray) -> Void).self)
   private static let begin = symbol("SLSTransactionCreate", as: (@convention(c) (Int32) -> Unmanaged<CFTypeRef>?).self)
   private static let order = symbol(
     "SLSTransactionOrderWindow", as: (@convention(c) (CFTypeRef, UInt32, Int32, UInt32) -> Int32).self)
@@ -281,8 +283,10 @@ enum WindowServer {
   /// Takes a panel that is in to these Spaces. AppKit puts it on the one that the user is in.
   static func take(_ panel: NSPanel, to spaces: Set<UInt64>) {
     let number = UInt32(panel.windowNumber)
-    guard isKnown, let space = spaces.first, self.spaces(of: number) != spaces else { return }
-    move!(connection, [number] as CFArray, space)
+    let now = self.spaces(of: number)
+    guard isKnown, let space = spaces.first, now != spaces else { return }
+    if now.isEmpty || !now.isSubset(of: spaces) { move!(connection, [number] as CFArray, space) }
+    if spaces.count > 1 { add?(connection, [number] as CFArray, Array(spaces) as CFArray) }
   }
 
   /// Takes panels off the screen with one message that needs no answer. AppKit waits for many, and the window server is at its

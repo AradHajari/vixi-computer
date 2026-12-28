@@ -70,10 +70,10 @@ final class Session {
   /// A panel stays on the Space of its window when the user goes to another. One of another kind would go along.
   private static func behavior(on spaces: Set<UInt64>) -> NSWindow.CollectionBehavior {
     guard WindowServer.isKnown else { return [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle] }
-    guard spaces.count > 1 else { return [.managed, .fullScreenAuxiliary, .ignoresCycle] }
-    // One that the user has assigned to all desktops is not with the full screen windows of other apps.
-    return spaces.contains(where: WindowServer.isFullScreen)
-      ? [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle] : [.canJoinAllSpaces, .ignoresCycle]
+    // One that the user has assigned to all desktops is not with the full screen windows of other apps. A panel that joins
+    // all Spaces is, whatever it says, so it is taken to each of the desktops.
+    let isEverywhere = spaces.count > 1 && spaces.contains(where: WindowServer.isFullScreen)
+    return [isEverywhere ? .canJoinAllSpaces : .managed, .fullScreenAuxiliary, .ignoresCycle]
   }
 
   func apply(_ strings: Strings) {
