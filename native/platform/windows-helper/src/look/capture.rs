@@ -100,8 +100,9 @@ impl Layer {
             frames: Arc::default(),
             pixels: Vec::new(),
         };
-        layer.session.SetIsCursorCaptureEnabled(false)?;
-        layer.session.SetIsBorderRequired(false)?;
+        // Windows 10 can't leave out its own yellow border around the window, and an early one not the cursor either.
+        let _ = layer.session.SetIsCursorCaptureEnabled(false);
+        let _ = layer.session.SetIsBorderRequired(false);
         let worker = thread::current();
         let frames = Arc::clone(&layer.frames);
         layer.pool.FrameArrived(&TypedEventHandler::new(
