@@ -79,6 +79,16 @@ final class Overlay {
     lock.withLock { events.last { $0["event"] as? String == kind } }
   }
   func end() { process.terminate() }
+  /// The seconds that a processor has worked for it.
+  var work: Double {
+    var usage = rusage_info_current()
+    _ = withUnsafeMutablePointer(to: &usage) {
+      $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_CURRENT, $0) }
+    }
+    var clock = mach_timebase_info()
+    mach_timebase_info(&clock)
+    return Double(usage.ri_user_time + usage.ri_system_time) * Double(clock.numer) / Double(clock.denom) / 1e9
+  }
 
   /// Its panels of which something is so, the largest first.
   private func panels(where isMeant: ([String: Any]) -> Bool) -> [CGWindowID] {

@@ -116,16 +116,20 @@ private func checkPixels() {
 private func checkOutOfSight(_ name: String) {
   let panels = overlay.panels(on: window)
   check("\(name): nothing of the overlay is on the screen", !panels.contains { Desk.seen($0).isVisible })
-  let before = look(at: window, overlay)
+  let first = look(at: window, overlay)
   window.does("grey")
   pause(0.2)
-  let after = look(at: window, overlay, hash: before["hash"] as? String)
-  save(bitmap(after)?.cgImage, as: name)
-  check("\(name): the picture is still live", bitmap(before) != nil && bitmap(after) != nil)
+  let second = look(at: window, overlay, hash: first["hash"] as? String)
+  save(bitmap(second)?.cgImage, as: name)
+  check("\(name): the picture is still live", bitmap(first) != nil && bitmap(second) != nil)
   window.does("white")
-  // Longer than the overlay waits for a window that is closed.
+  // Longer than the overlay waits for a window that is closed, and than it looks at every frame.
   pause(2.4)
   check("\(name): nobody says that the window is closed", overlay.heard("window_closed") == nil)
+  let before = overlay.work
+  pause(1)
+  let percent = (overlay.work - before) * 100
+  check("\(name): the overlay rests, with \(String(format: "%.1f", percent)) % of a processor", percent < 3)
 }
 
 /// In a window as narrow as Calculator's the bar has its buttons, and nothing of a title that nobody could read.
@@ -196,15 +200,18 @@ private func checkMissionControl() {
     return skip("Mission Control: this macOS has no way to open it")
   }
   let toggle = { _ = unsafeBitCast(send, to: Send.self)("com.apple.expose.awake" as CFString, 0) }
-  var isOpen = false
-  // Nothing tells when it opens, and the window server is slow to answer just then: some frames pass until a look shows it.
-  scene("Mission Control", alone: 0.06, after: 0.9) {
-    toggle()
-    isOpen = wait(2) { !Desk.seen(window.id).isThere }
-    pause(0.5)
-    toggle()
+  // After some seconds the overlay looks less often.
+  for (name, seconds) in [("Mission Control", 0.5), ("Mission Control for a while", 2.6)] {
+    var isOpen = false
+    // Nothing tells when it opens, and the window server is slow to answer just then: some frames pass until a look shows it.
+    scene(name, alone: 0.06, after: 0.9) {
+      toggle()
+      isOpen = wait(2) { !Desk.seen(window.id).isThere }
+      pause(seconds)
+      toggle()
+    }
+    if !isOpen { skip("\(name): it did not open") }
   }
-  if !isOpen { skip("Mission Control: it did not open") }
 }
 
 /// The window and all that is seen of the overlay are on these Spaces, and the user is or is not.
