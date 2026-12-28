@@ -198,10 +198,12 @@ final class Floating {
   /// What is on the screens now.
   private struct Desk {
     let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-    /// Ordinary windows from the front to the back. What lies above them all, such as the Dock, hides little, and Vixi's own
-    /// border lies over each window that it is on.
+    /// Ordinary windows and modal panels, such as one to open a file, from the front to the back. What lies above them all,
+    /// such as the Dock, hides little, and Vixi's own border lies over each window that it is on.
     private let windows = ((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-      as? [[String: Any]]) ?? []).compactMap(WindowInfo.init).filter { $0.layer == 0 && $0.onScreen && $0.pid != getpid() }
+      as? [[String: Any]]) ?? []).compactMap(WindowInfo.init).filter {
+        [0, Int(CGWindowLevelForKey(.modalPanelWindow))].contains($0.layer) && $0.onScreen && $0.pid != getpid()
+      }
 
     /// Nobody is there to look at it, or more people than the user are.
     static var isPrivate: Bool {

@@ -8,6 +8,8 @@ private let arrowReach: CGFloat = 18
 /// Below this the label of the resting cursor would lie under the bar, so it rests above the bar.
 private let narrowWidth: CGFloat = 800
 private let barClearance: CGFloat = 60
+/// With its buttons, in the middle.
+private let barWidth: CGFloat = 360
 private let backDelay = 0.6
 private let liveHold = 0.9
 private let fadeDelay = 3.0
@@ -384,11 +386,14 @@ final class Cursor {
     tag.position = CGPoint(x: left ? -10 - tag.bounds.width : 14, y: y)
   }
 
-  /// At a target the label goes to the side with room: left near the right edge, above near the bottom.
+  /// At a target the label goes to the side with room: left near the right edge, above near the bottom and the bar, which
+  /// would lie over it.
   private func flip(at p: CGPoint) {
     let (w, h) = (tag.bounds.width, tag.bounds.height)
     let left = p.x + 14 + w + 8 > size.width && p.x - 10 - w >= 4
-    let above = p.y + 20 + h + 8 > size.height && p.y - 14 - h >= 4
+    let middle = p.x + (left ? -10 - w / 2 : 14 + w / 2)
+    let isAtBar = abs(middle - size.width / 2) < (w + barWidth) / 2
+    let above = p.y + 20 + h + 8 > size.height - (isAtBar ? barClearance : 0) && p.y - 14 - h >= 4
     placeTag(left: left, y: above ? -14 - h : 20)
   }
 

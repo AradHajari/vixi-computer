@@ -107,7 +107,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
 
   private func look() {
     if CACurrentMediaTime() - lookedAt >= Self.rest { return follow() }
-    for session in sessions.values { session.look() }
+    for session in sessions.values where session.needsEveryFrame { session.look() }
     schedule()
   }
 

@@ -51,7 +51,6 @@ struct Glance: Equatable {
   /// macOS minimizes it, brings it back, or takes it to full screen or out of it. It is on a Space made only for this, or on
   /// its way there and on none, and macOS begins to bend it long before `drawn` says so.
   var isTaken = false
-  var isMinimized = false
 
   /// One that opens bounces a little around its middle. One that macOS begins to minimize leaves it with the first frame.
   var isInPlace: Bool {
@@ -144,7 +143,7 @@ enum WindowServer {
   /// Whether it can say all that a panel needs to stay with its window wherever that goes.
   static let isKnown =
     query != nil && answer != nil && next != nil && number != nil && bounds != nil && screenRect != nil && alpha != nil
-    && attributes != nil && tags != nil && kindsOfSpaces != nil && level != nil && owner != nil && countAll != nil
+    && attributes != nil && kindsOfSpaces != nil && level != nil && owner != nil && countAll != nil
     && listAll != nil && spacesOf != nil && move != nil
 
   // MARK: Asking
@@ -223,27 +222,32 @@ enum WindowServer {
       let kinds = kindsOfSpaces!($0)
       all[number!($0)] = Glance(
         frame: WindowInfo.flip(bounds!($0)), drawn: WindowInfo.flip(screenRect!($0)), alpha: alpha!($0),
-        isIn: attributes!($0) & 2 != 0, isTaken: kinds == 0 || kinds & 1 << 3 != 0,
-        isMinimized: tags!($0) & 1 << 60 != 0)
+        isIn: attributes!($0) & 2 != 0, isTaken: kinds == 0 || kinds & 1 << 3 != 0)
     }
     return all
   }
 
   /// All in the same moment.
   private static func each(of windows: [UInt32], on connection: Int32, _ read: (CFTypeRef) -> Void) {
-    guard let result = query!(connection, windows as CFArray, Int32(windows.count))?.takeRetainedValue(),
-      let window = answer!(result)?.takeRetainedValue()
+    guard let query, let answer, let next,
+      let result = query(connection, windows as CFArray, Int32(windows.count))?.takeRetainedValue(),
+      let window = answer(result)?.takeRetainedValue()
     else { return }
-    while next!(window) { read(window) }
+    while next(window) { read(window) }
   }
 
   /// Not just out of sight: its app may be hidden, or the window minimized, and the agent goes on working in it.
   static func isClosed(_ window: UInt32) -> Bool {
     guard let info = WindowInfo(window) else { return true }
-    let now = glance(window)
     let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [Any]
-    let isOutOfSight = now?.isMinimized == true || NSRunningApplication(processIdentifier: info.pid)?.isHidden == true
-    return now?.isIn != true && list?.isEmpty != false && !isOutOfSight
+    if glance(window)?.isIn == true || list?.isEmpty == false { return false }
+    // Where macOS does not say whether it is minimized, it may be.
+    return isMinimized(window) == false && NSRunningApplication(processIdentifier: info.pid)?.isHidden != true
+  }
+  private static func isMinimized(_ window: UInt32) -> Bool? {
+    var isMinimized: Bool?
+    each(of: [window], on: connection) { found in isMinimized = tags.map { $0(found) & 1 << 60 != 0 } }
+    return isMinimized
   }
 
   /// None while macOS takes the window somewhere. This knows it some milliseconds before a glance does.
@@ -289,21 +293,24 @@ enum WindowServer {
 
   // MARK: Being told
 
-  /// What may be different: a window's frame, its place among the others too, or something around it. Or it has left a Space.
-  enum Change { case frame, order, surroundings, left }
+  /// What may be different: a window's frame, its place among the others too, or something around it. Or it was closed or
+  /// hidden, or has left a Space.
+  enum Change { case frame, order, surroundings, gone }
 
   private static var onChange: (UInt32?, Change) -> Void = { _, _ in }
 
   /// `onChange` is told at once, and of which window, if it is about one.
   static func listen(_ onChange: @escaping (UInt32?, Change) -> Void) {
     self.onChange = onChange
-    // Closed, moved, resized, reordered, on another level, shown, hidden.
-    for event: UInt32 in [804, 806, 807, 808, 811, 815, 816] {
-      hear(event) { event, data, _, _, _ in WindowServer.tell(data, 0, event == 806 || event == 807 ? .frame : .order) }
-    }
+    // Closed, hidden.
+    for event: UInt32 in [804, 816] { hear(event) { _, data, _, _, _ in WindowServer.tell(data, 0, .gone) } }
+    // Moved, resized.
+    for event: UInt32 in [806, 807] { hear(event) { _, data, _, _, _ in WindowServer.tell(data, 0, .frame) } }
+    // Reordered, on another level, shown.
+    for event: UInt32 in [808, 811, 815] { hear(event) { _, data, _, _, _ in WindowServer.tell(data, 0, .order) } }
     // Came to a Space or left it: the Space, and then the window.
     for event: UInt32 in [1325, 1326] {
-      hear(event) { event, data, _, _, _ in WindowServer.tell(data, 8, event == 1326 ? .left : .surroundings) }
+      hear(event) { event, data, _, _, _ in WindowServer.tell(data, 8, event == 1326 ? .gone : .surroundings) }
     }
     // The user went to another Space.
     hear(1401) { _, _, _, _, _ in WindowServer.onChange(nil, .surroundings) }

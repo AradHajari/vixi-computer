@@ -28,7 +28,7 @@ final class Session {
   var onFollowed: () -> Void = {}
   /// How opaque the window is when it rests, and how opaque it was last, and since when.
   private var (rest, alpha, alphaSince) = (Float(0), Float(0), 0.0)
-  private var (appearedAt, goneAt, movedAt) = (0.0, 0.0, 0.0)
+  private var (appearedAt, changedAt, movedAt) = (0.0, 0.0, 0.0)
   /// One that has not moved for this long is not being dragged.
   private static let still = 0.3
   /// macOS takes a window to full screen or out of it in less time than this.
@@ -108,17 +108,18 @@ final class Session {
   }
 
   /// The window server does not tell when an app fades a window out, nor when macOS begins to minimize one or opens Mission
-  /// Control, nor when one is back from full screen. Only a look at every frame shows it.
-  var needsEveryFrame: Bool { isHere || !isSettled || CACurrentMediaTime() - goneAt < Self.away }
+  /// Control, nor when one is back from full screen. Only a look at every frame shows it. One that stays away has a look now
+  /// and then, until something changes.
+  var needsEveryFrame: Bool { isShown && isHere || CACurrentMediaTime() - changedAt < Self.away }
   func look() { if !isAsking { follow(.frame) } }
 
   /// Follows the window. It does not wait for the answer: while macOS takes a window to full screen that can take half a
   /// second, and the event that says so has to be heard.
   func follow(_ change: WindowServer.Change) {
-    // The border is still on the Space that the window has left, and goes without a question.
-    if change == .left { hide() }
+    // The border is still there, or on the Space that the window has left, and goes without a question.
+    if change == .gone { hide() }
     guard !isAsking else {
-      if waiting != .left, change == .left || waiting != .order { waiting = change }
+      if waiting != .gone, change == .gone || waiting != .order { waiting = change }
       return
     }
     isAsking = true
@@ -129,8 +130,10 @@ final class Session {
       guard !isClosed else { return }
       let next = waiting
       waiting = nil
-      // An answer from before the window left its Space would bring the border back to where it is no longer.
-      if next != .left, change != .frame || !isSettled || now.glances[id] != last { follow(change, now) }
+      // Also when only a panel is no longer where it belongs.
+      let isAsBefore = isSettled && now.glances[id] == last && (!isShown || panels.allSatisfy { isThere($0, now) })
+      // An answer from before the window went would bring the border back to where it is no longer.
+      if next != .gone, change != .frame || !isAsBefore { follow(change, now) }
       if let next { follow(next) }
       onFollowed()
     }
@@ -142,6 +145,7 @@ final class Session {
   }
 
   private func follow(_ change: WindowServer.Change, _ look: Look) {
+    if look.glances[id] != last { changedAt = CACurrentMediaTime() }
     last = look.glances[id]
     guard let now = last, isWhole(now, look.glances[UInt32(glass.windowNumber)]),
       case let spaces = look.spaces[id] ?? [], !spaces.isEmpty || !WindowServer.isKnown
@@ -214,7 +218,7 @@ final class Session {
     isSettled = alpha == rest
     isShown = false
     guard panels.contains(where: \.isVisible) else { return }
-    goneAt = CACurrentMediaTime()
+    changedAt = CACurrentMediaTime()
     WindowServer.takeOut(panels)
     for panel in panels {
       panel.alphaValue = 0

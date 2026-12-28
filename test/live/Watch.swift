@@ -205,6 +205,8 @@ final class Film: NSObject, SCStreamOutput {
   /// The last frame, and whether the window was in it.
   private var last: CVPixelBuffer?
   private(set) var hasWindow = false
+  /// Whether any frame had the border. A film that cannot see it would find it never alone.
+  private(set) var hasSeenBorder = false
   var end: CGImage? { last.flatMap(Self.image) }
   /// One with the window and without the border, for somebody to look at.
   private(set) var between: CGImage?
@@ -239,8 +241,14 @@ final class Film: NSObject, SCStreamOutput {
   }
 
   func stop() async {
+    let end = CACurrentMediaTime()
     try? await stream?.stopCapture()
-    queue.sync {}
+    // While nothing changes there are no more frames: a border that is still alone has been so until now.
+    queue.sync { noteAlone(until: end) }
+  }
+  private func noteAlone(until now: Double) {
+    if let (since, image) = alone, now - since > worst?.seconds ?? 0 { worst = (now - since, image) }
+    alone = nil
   }
 
   func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -290,13 +298,9 @@ final class Film: NSObject, SCStreamOutput {
       }
     }
     hasWindow = isWindow(Int(Self.frame.midX), Int(Self.frame.midY - Self.area.minY))
+    if hasBorder { hasSeenBorder = true }
     if hasWindow, !hasBorder, between == nil { between = Self.image(pixels) }
-    if isAlone {
-      alone = alone ?? Self.image(pixels).map { (now, $0) }
-    } else if let (since, image) = alone {
-      if now - since > worst?.seconds ?? 0 { worst = (now - since, image) }
-      alone = nil
-    }
+    if isAlone { alone = alone ?? Self.image(pixels).map { (now, $0) } } else { noteAlone(until: now) }
   }
 
   private static func image(_ pixels: CVPixelBuffer) -> CGImage? {
