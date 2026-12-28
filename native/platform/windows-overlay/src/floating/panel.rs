@@ -546,6 +546,9 @@ impl Panel {
     }
 
     pub fn hide(&mut self) {
+        // A different window may have this handle when the panel next appears.
+        self.source = None;
+        self.icon = None;
         if self.card.take().is_some() {
             self.cancel_press();
             unsafe {
@@ -777,6 +780,16 @@ pub fn menu(hwnd: HWND, strings: &OverlayStrings) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_forgets_the_icon_source_even_if_windows_reuses_the_handle() {
+        let mut panel = Panel::default();
+        panel.source = Some(42);
+        panel.hide();
+        assert!(panel.source.is_none());
+        assert!(panel.icon.is_none());
+    }
+
     #[test]
     fn tabs_and_square_windows_use_the_inner_radius() {
         assert_eq!(radius(None, 348.), 10.);
