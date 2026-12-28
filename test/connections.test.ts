@@ -100,7 +100,7 @@ describe("connections", () => {
         const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
         const send = (method: string, id?: number | string, params?: object) =>
           child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, id, params }) + "\n");
-        const read = async () => JSON.parse((await lines.next()).value);
+        const read = async () => JSON.parse((await lines.next()).value ?? "");
         return { child, send, read };
       };
       const a = connect(),
@@ -187,7 +187,7 @@ describe("connections", () => {
       let id = 0;
       const ask = async (method: string, params: object = {}) => {
         child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) + "\n");
-        const reply = JSON.parse((await lines.next()).value);
+        const reply = JSON.parse((await lines.next()).value ?? "");
         expect(reply).toMatchObject({ id, result: {} });
         return reply.result;
       };
