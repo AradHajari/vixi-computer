@@ -63,13 +63,19 @@ node dist/cli.mjs setup
    codex mcp add vixi-computer -- /path/to/node /path/to/vixi-computer/dist/cli.mjs mcp
    ```
 
-   In T3 Code or Vixi, add it under **Settings → Tools**, or close the app and run
+   In T3 Code or Vixi, add it under **Settings → Tools → Add server**: `node` as the command, and
+   `/path/to/vixi-computer/dist/cli.mjs` and `mcp` as its arguments. Or close the app and run
    `node dist/cli.mjs install --write`.
 
-   With [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome) 1.5 or later, add
-   `--chrome /path/to/vixi-chrome/dist-mcp/index.mjs`. One server then has both, and tabs and
-   windows share one live card. Remove the separate `vixi-chrome` server from your client, or the
-   agent has every browser tool twice.
+   With [Vixi for Chrome](https://github.com/AradHajari/vixi-chrome) 1.5 or later, one server can
+   have both, and tabs and windows share one live card:
+
+   ```sh
+   claude mcp add --scope user vixi-computer -- /path/to/node /path/to/vixi-computer/dist/cli.mjs mcp --chrome /path/to/vixi-chrome/dist-mcp/index.mjs
+   ```
+
+   Remove the separate `vixi-chrome` server from your client then, or the agent has every browser
+   tool twice and you see two cards.
 
 3. **Try it.** _"Open Calculator in the background and work out 128 × 64."_
 
@@ -168,17 +174,21 @@ Stop and Take over don't undo input already sent. Stop everything with
 `node dist/cli.mjs stop`.
 
 The bar shrinks to a dot. Hover over it to reopen the bar. After 15 seconds idle the outline
-fades. After 90 the overlay disappears. Labels follow your Mac's language.
+fades. After 90 the overlay disappears. Labels follow the system's language.
 
 ## Watch it live
 
 On macOS and Windows, T3 Code and Vixi show the window your agent is in, right in the chat: the real
-picture, with Vixi's border, cursor and bar. Several windows make a stack. Take over, and it's gone from
-the card at once. There is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or later.
+picture, with Vixi's border, cursor and bar. Several windows make a stack. Take over, and the picture
+goes from the card. There is nothing to set up. It works with Codex, and with Claude Code 2.1.301 or
+later. Not on Linux yet. **[See it on macOS and Windows](https://tavix.dev/computer#live).**
 
 When you see neither the chat nor that window, a small floating window has the same picture. Click it to
 bring the real one to the front. **×** hides it for this reply. Turn it off for good with a right-click or
-`node dist/cli.mjs float off`. It stays away while you share or record the screen.
+`node dist/cli.mjs float off`. It stays away while you share or record the screen, as far as Vixi can
+tell: some recorders don't show themselves.
+
+On Windows 10, the system draws a yellow border around a window while its picture is taken.
 
 [How it works](docs/ARCHITECTURE.md#9-live-preview) · [Who can see it](SECURITY.md#the-live-preview)
 
