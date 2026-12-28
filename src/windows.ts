@@ -152,8 +152,27 @@ export function mainFirst(raw: unknown): RawWindow[] {
     );
 }
 
-/** So long after its first window, the driver may not have an app in its list of all apps yet. */
+/** So long after its first window, the driver may not know a process as an app yet. */
 const STARTING_MS = 10_000;
+/** What the driver has said about all apps counts at most as long. */
+const APPS_MS = 60_000;
+
+/** A process that has a window. */
+interface Process {
+  readonly pid: number | undefined;
+  readonly since: number;
+  /** Which app it is, the driver has said. */
+  isNamed: boolean;
+}
+
+const isRunning = ({ running, pid }: RawApp) => running !== false && pid !== undefined && pid > 0;
+
+interface Snapshot {
+  readonly apps: ComputerApp[];
+  readonly shown: AppWindow[];
+  /** Whether the driver was asked about all apps for it. */
+  readonly isFresh: boolean;
+}
 
 const isCalled = ({ appId, name }: ComputerApp, wanted: unknown) =>
   typeof wanted === "string" &&
@@ -173,10 +192,10 @@ export class WindowDirectory {
   /** After each listing, with the windows that their apps no longer have. */
   onList: (gone: ReadonlyArray<AppWindow>) => void = () => undefined;
   readonly closings = new Closings();
-  /** All apps as the driver had them last, and the windows' processes of which that says for sure which app they are. */
-  private asked: { apps: RawApp[]; processes: ReadonlySet<string> } | undefined;
-  /** The processes that have windows, and since when. */
-  private since: ReadonlyMap<string, number> = new Map();
+  /** All apps, as the driver had them when it was last asked. */
+  private apps: { readonly raw: RawApp[]; readonly at: number } | undefined;
+  /** By number and name, those of the last listing: another process may get the number of one that has ended. */
+  private processes = new Map<string, Process>();
   private readonly read: (tool: string) => Promise<DriverResult>;
   private readonly isDarwin: boolean;
 
@@ -236,43 +255,60 @@ export class WindowDirectory {
     return this.rawShown;
   }
 
-  private listing = 0;
-  private committedListing = 0;
+  /** One listing after the other, so that none leaves something older behind. */
+  private listing: Promise<unknown> = Promise.resolve();
 
   /**
-   * Lists open windows and returns both the filtered app list and an immutable snapshot of all shown windows. `isQuick`: which
-   * app a process is of never changes, so the driver is asked about apps, for which it looks through all that are installed,
-   * only when there is a window of a process that it has not told yet. Apps without windows, and the front one, may be old.
+   * Lists open windows and returns both the filtered app list and an immutable snapshot of all shown windows. `isQuick`: the
+   * windows are what counts. Then apps without windows, and the front one, may be old.
    */
-  async listSnapshot(isQuick = false): Promise<{ apps: ComputerApp[]; shown: AppWindow[] }> {
-    const seq = ++this.listing;
+  listSnapshot(isQuick = false): Promise<Snapshot> {
+    const listed = this.listing.then(() => this.listNow(isQuick));
+    this.listing = listed.catch(() => undefined);
+    return listed;
+  }
+
+  /**
+   * Which apps there are. The driver looks through all that are installed for that, which takes most of a second on Windows.
+   * With `isQuick` it is asked only if it has not named the process of a window yet: which app a process is never changes.
+   */
+  private async appsFor(windows: ReadonlyArray<RawWindow>, isQuick: boolean) {
+    const now = performance.now();
+    const before = this.processes;
+    this.processes = new Map(
+      windows.map(({ pid, app_name }) => {
+        const key = `${pid} ${app_name}`;
+        return [key, before.get(key) ?? { pid, since: now, isNamed: false }];
+      }),
+    );
+    const processes = [...this.processes.values()];
+    // Some windows are of no app that the driver knows.
+    const isEnough = processes.every(({ isNamed, since }) => isNamed || now - since > STARTING_MS);
+    if (isQuick && this.apps && now - this.apps.at < APPS_MS && isEnough)
+      return { apps: this.apps.raw, isFresh: false };
+    const raw = (await this.read("list_apps")).data.apps as RawApp[];
+    this.apps = { raw, at: now };
+    const named = new Set(raw.filter(isRunning).map(({ pid }) => pid));
+    for (const process of processes) process.isNamed = named.has(process.pid);
+    return { apps: raw, isFresh: true };
+  }
+
+  private async listNow(isQuick: boolean): Promise<Snapshot> {
     const closings = this.closings.count;
     const windowsResult = await this.read("list_windows");
-    // With the name: another process may have got the number of one that has ended.
-    const pids = new Map(
-      (windowsResult.data.windows as RawWindow[]).map((w) => [`${w.pid} ${w.app_name}`, w.pid]),
+    // The apps after the windows, so that the app of each window is there.
+    const { apps: rawApps, isFresh } = await this.appsFor(
+      windowsResult.data.windows as RawWindow[],
+      isQuick,
     );
-    const now = performance.now();
-    const since = new Map([...pids.keys()].map((one) => [one, this.since.get(one) ?? now]));
-    this.since = since;
-    let { asked } = this;
-    const isKnown = isQuick && asked && [...pids.keys()].every((one) => asked!.processes.has(one));
-    if (!asked || !isKnown) {
-      const apps = (await this.read("list_apps")).data.apps as RawApp[];
-      const isSure = (one: string) =>
-        apps.some(({ pid }) => pid === pids.get(one)) || now - since.get(one)! > STARTING_MS;
-      asked = { apps, processes: new Set([...pids.keys()].filter(isSure)) };
-      this.asked = asked;
-    }
     const apps = new Map<
       number,
       ComputerApp & { windows: Array<ComputerApp["windows"][number]> }
     >();
-    const rawApps = asked.apps;
-    for (const app of rawApps) {
-      if (app.running === false || !app.pid || app.pid <= 0) continue;
-      const name = app.name ?? app.bundle_id ?? `pid ${app.pid}`;
-      apps.set(app.pid, { appId: app.bundle_id ?? name, name, pid: app.pid, windows: [] });
+    for (const app of rawApps.filter(isRunning)) {
+      const pid = app.pid!;
+      const name = app.name ?? app.bundle_id ?? `pid ${pid}`;
+      apps.set(pid, { appId: app.bundle_id ?? name, name, pid, windows: [] });
     }
     const windows = mainFirst(windowsResult.data.windows);
     const pid = rawApps.find((app) => app.active)?.pid;
@@ -322,35 +358,32 @@ export class WindowDirectory {
       (a, b) => (b.layer ?? 0) - (a.layer ?? 0) || (b.z_index ?? -1) - (a.z_index ?? -1),
     )[0]?.window_id;
     const rawShown = allTargets.filter((window) => window.isShown);
-    // Only prevent older completions from overwriting a newer COMMITTED snapshot (a failing newer call never invalidates this one).
-    if (seq >= this.committedListing) {
-      this.committedListing = seq;
-      if (!isKnown) this.front = pid === undefined ? undefined : { pid, windowId };
-      const outOfSight = new Map<number, AppWindow>();
-      for (const { window_id: id, pid } of windowsResult.data.windows as RawWindow[]) {
-        if (id === undefined || targets.has(id) || stripOwners.has(id)) continue;
-        const before = this.targets.get(id) ?? this.outOfSight.get(id);
-        if (before?.pid === pid) outOfSight.set(id, { ...before!, isShown: false });
-      }
-      const isMissing =
-        (from: ReadonlyMap<number, AppWindow>) =>
-        ({ windowId, pid }: AppWindow) =>
-          from.get(windowId)?.pid !== pid && !stripOwners.has(windowId);
-      const left = [...this.targets.values()].filter(isMissing(targets));
-      const gone = [...left, ...this.outOfSight.values()]
-        .filter(isMissing(outOfSight))
-        .filter(isMissing(targets));
-      this.outOfSight = outOfSight;
-      this.targets = targets;
-      this.rawShown = rawShown;
-      this.stripOwners = stripOwners;
-      // One that is only out of sight may come back with something else in it, too.
-      for (const window of left) this.closings.add(window);
-      this.onList(gone);
+    if (isFresh) this.front = pid === undefined ? undefined : { pid, windowId };
+    const outOfSight = new Map<number, AppWindow>();
+    for (const { window_id: id, pid } of windowsResult.data.windows as RawWindow[]) {
+      if (id === undefined || targets.has(id) || stripOwners.has(id)) continue;
+      const before = this.targets.get(id) ?? this.outOfSight.get(id);
+      if (before?.pid === pid) outOfSight.set(id, { ...before!, isShown: false });
     }
+    const isMissing =
+      (from: ReadonlyMap<number, AppWindow>) =>
+      ({ windowId, pid }: AppWindow) =>
+        from.get(windowId)?.pid !== pid && !stripOwners.has(windowId);
+    const left = [...this.targets.values()].filter(isMissing(targets));
+    const gone = [...left, ...this.outOfSight.values()]
+      .filter(isMissing(outOfSight))
+      .filter(isMissing(targets));
+    this.outOfSight = outOfSight;
+    this.targets = targets;
+    this.rawShown = rawShown;
+    this.stripOwners = stripOwners;
+    // One that is only out of sight may come back with something else in it, too.
+    for (const window of left) this.closings.add(window);
+    this.onList(gone);
     return {
       apps: [...apps.values()].filter((app) => !isBlockedApp(app)),
       shown: rawShown,
+      isFresh,
     };
   }
 
@@ -392,11 +425,20 @@ export class WindowDirectory {
    */
   async resolve({ window_ids, ...args }: Args): Promise<Target[]> {
     const ids = Array.isArray(window_ids) ? [...new Set(window_ids as number[])] : undefined;
-    let apps = await this.listWindows();
-    const isWindowNamed = ids !== undefined || typeof args.window_id === "number";
-    // Without a window, the app may have been started or have ended meanwhile.
-    if (!isWindowNamed && !apps.find((one) => isCalled(one, args.app))?.windows.length)
-      apps = await this.list();
+    const quick = await this.listSnapshot(true);
+    let { apps } = quick;
+    const named = ids ?? [args.window_id];
+    const wants = (one: ComputerApp) =>
+      args.app === undefined
+        ? one.windows.some(({ windowId }) => named.includes(windowId))
+        : isCalled(one, args.app);
+    // An app without a window may have been started or have ended meanwhile. And before the agent may touch a window of an app
+    // that the driver could not name, it is asked again: it may be one that is blocked.
+    const isUnsure = ({ pid, windows }: ComputerApp) =>
+      windows.length === 0 ||
+      [...this.processes.values()].some((process) => process.pid === pid && !process.isNamed);
+    const own = apps.filter(wants);
+    if (!quick.isFresh && (own.length === 0 || own.some(isUnsure))) apps = await this.list();
     const app = await this.idOf(apps, args.app);
     const wanted = ids?.map((window_id): Args => ({ window_id })) ?? [{ ...args, app }];
     return wanted.map((one) => this.match(apps, one));

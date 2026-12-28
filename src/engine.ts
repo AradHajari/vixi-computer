@@ -49,10 +49,12 @@ const HEALTHY_MS = { darwin: 60_000, linux: 60_000, win32: 10 * 60_000 };
 /** How long a step without a visible effect gets to have one after all. */
 const LATE_MS = 250;
 
-const USES_WINDOWS: ReadonlySet<ComputerToolName> = new Set([
+/** What a locked screen stops on a Mac. Elsewhere it stops everything. */
+const NEEDS_DISPLAY: ReadonlySet<ComputerToolName> = new Set([
   "computer_observe",
   "computer_act",
   "computer_app",
+  "computer_clipboard",
 ]);
 
 export interface EngineOptions extends DeskOptions {
@@ -184,7 +186,7 @@ export class ComputerEngine {
       const setup = setupOutcome(this.desk.consent.device, await this.driverHealth(run.signal));
       if (setup) return setup;
     }
-    if (USES_WINDOWS.has(name) || name === "computer_clipboard" || this.desk.platform === "linux") {
+    if (NEEDS_DISPLAY.has(name) || this.desk.platform !== "darwin") {
       await this.desk.requireDisplay(args.full_screen === true);
     }
     run.signal.throwIfAborted();

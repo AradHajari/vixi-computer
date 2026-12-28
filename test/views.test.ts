@@ -166,10 +166,11 @@ describe("the windows of an agent's live preview", () => {
     const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };
     const notes = { ...seen, window_id: 11, pid: 100, title: "Groceries" };
     const other = { ...seen, window_id: 21, pid: 200, title: "Calculator" };
-    const never = new Promise<never>(() => undefined);
     const order: string[] = [];
     let windows = [notes, other];
     let isSlow = false;
+    const inTime = async () =>
+      void (isSlow && (await new Promise((done) => setTimeout(done, 4000))));
     let onForward = (): unknown => order.push("let forward");
     const foreground = {
       restore: async (front: Front) => void order.push(`window ${front.windowId} ${front.only}`),
@@ -180,8 +181,8 @@ describe("the windows of an agent's live preview", () => {
       },
     };
     const tools = {
-      list_windows: () => (isSlow ? never : answer({ windows })),
-      bring_to_front: () => (order.push("app"), isSlow ? never : answer({})),
+      list_windows: () => inTime().then(() => answer({ windows })),
+      bring_to_front: () => (order.push("app"), inTime().then(() => answer({}))),
     };
     const w = desktop({ tools, engine: { platform: "darwin", foreground } });
     await w.call("computer_observe", { app: "Notes" });
