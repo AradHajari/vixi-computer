@@ -27,7 +27,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, SWP_HIDEWINDOW, SWP_NOSENDCHANGING, SWP_NOZORDER,
+    AllowSetForegroundWindow, ASFW_ANY, BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, SWP_HIDEWINDOW, SWP_NOSENDCHANGING, SWP_NOZORDER,
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
@@ -399,6 +399,15 @@ fn emit_event(out: &Mutex<io::Stdout>, ev: &OverlayEvent) {
             let _ = g.flush();
         }
     }
+}
+
+/// For what the user has clicked on. Windows lets the process that was clicked on say who may come to the front, and the one
+/// that then raises the window is another.
+fn emit_click(out: &Mutex<io::Stdout>, ev: &OverlayEvent) {
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    emit_event(out, ev);
 }
 
 fn query_bounds(hwnd: HWND) -> Option<WinRect> {
@@ -822,20 +831,21 @@ impl AppState {
 
 // The label is on the glass, underneath the controls. Keep it clear of the
 // actual bar, including when a hover expands it over a stationary cursor.
+// There is none where the window has no room for it, above the bar or beside it.
 fn label_origin(
     (cx, cy): (f32, f32),
     (width, height): (f32, f32),
     window: WinRect,
     bar: WinRect,
     resting: bool,
-) -> (f32, f32) {
+) -> Option<(f32, f32)> {
     let w = window.w as f32;
     let h = window.h as f32;
     let left = resting || (cx + 14.0 + width + 8.0 > w && cx - 10.0 - width >= 4.0);
     let x = if left { cx - 10.0 - width } else { cx + 14.0 };
     let x = x.clamp(4.0, (w - width - 4.0).max(4.0));
-    let bx = (bar.x - window.x) as f32;
-    let bottom = if x + width > bx && x < bx + bar.w as f32 {
+    let (bx, bw) = ((bar.x - window.x) as f32, bar.w as f32);
+    let bottom = if x + width > bx && x < bx + bw {
         (bar.y - window.y) as f32
     } else {
         h
@@ -844,7 +854,13 @@ fn label_origin(
     if y + height + 8.0 > bottom && cy - 14.0 - height >= 4.0 {
         y = cy - 14.0 - height;
     }
-    (x, y.clamp(4.0, (bottom - height - 4.0).max(4.0)))
+    if height + 8.0 <= bottom {
+        return Some((x, y.clamp(4.0, bottom - height - 4.0)));
+    }
+    let (before, after) = (bx - width - 4.0, bx + bw + 4.0);
+    let sides = if cx < bx + bw / 2.0 { [before, after] } else { [after, before] };
+    let x = sides.into_iter().find(|x| *x >= 4.0 && x + width + 4.0 <= w)?;
+    (height + 8.0 <= h).then(|| (x, y.clamp(4.0, h - height - 4.0)))
 }
 
 #[test]
@@ -852,11 +868,26 @@ fn cursor_label_clears_the_bar_when_it_expands() {
     let window = WinRect { x: -1393, y: 393, w: 866, h: 539 };
     let bar = WinRect { x: -1136, y: 872, w: 352, h: 44 };
     let compact = WinRect { x: -982, w: 44, ..bar };
-    let label = |bar| label_origin((159., 451.), (136., 22.), window, bar, false);
+    let label = |bar| label_origin((159., 451.), (136., 22.), window, bar, false).unwrap();
     assert_eq!(label(compact), (173., 471.));
     assert_eq!(label(bar), (173., 415.));
-    let (_, y) = label_origin((440., 510.), (136., 22.), window, bar, false);
+    let (_, y) = label_origin((440., 510.), (136., 22.), window, bar, false).unwrap();
     assert!(y + 22. < (bar.y - window.y) as f32);
+}
+
+#[test]
+fn cursor_label_goes_beside_the_bar_in_a_low_window() {
+    let window = WinRect { x: 0, y: 0, w: 800, h: 80 };
+    let bar = WinRect { x: 224, y: 20, w: 352, h: 44 };
+    for cx in [10., 300., 399., 401., 560., 790.] {
+        let (x, y) = label_origin((cx, 40.), (136., 22.), window, bar, false).unwrap();
+        assert!(x + 136. <= 224. || x >= 576., "{x} {y}");
+        assert!(x >= 4. && x + 140. <= 800. && y >= 4. && y + 26. <= 80., "{x} {y}");
+    }
+    // Nor is there room beside it.
+    let window = WinRect { w: 420, ..window };
+    let bar = WinRect { x: 34, ..bar };
+    assert_eq!(label_origin((200., 40.), (136., 22.), window, bar, false), None);
 }
 
 fn render_glass(gfx: &Gfx, sess: &SessionOverlay, b: WinRect, now: Instant, reduced_motion: bool) {
@@ -958,7 +989,11 @@ fn render_glass(gfx: &Gfx, sess: &SessionOverlay, b: WinRect, now: Instant, redu
             let (tw, _) = g.measure_text(&sess.cursor.label, &g.font_tag, max_text, false);
             let pill_w = (2.0 * side + chev_w + tw.min(max_text) + dots_w).max(24.0);
             let pill_h = 22.0f32;
-            let (px, py) = label_origin((cx, cy), (pill_w, pill_h), b, sess.bar_rect, sess.cursor.resting);
+            let Some((px, py)) =
+                label_origin((cx, cy), (pill_w, pill_h), b, sess.bar_rect, sess.cursor.resting)
+            else {
+                return;
+            };
 
             let rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F { left: px, top: py, right: px + pill_w, bottom: py + pill_h },
@@ -1236,7 +1271,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         if let Some(action) = floating::menu(hwnd, &strings) {
             let app = &mut *APP_PTR;
             if app.floating.displayed() == shown && app.interactive {
-                if let Some(event) = app.floating.action(action) { emit_event(&app.stdout, &event); }
+                if let Some(event) = app.floating.action(action) { emit_click(&app.stdout, &event); }
             }
         }
         return LRESULT(0);
@@ -1247,7 +1282,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     }
     if app.floating.owns(hwnd) && msg != WM_TIMER {
         if let Some(event) = app.floating.input(msg, lparam, &app.strings, app.reduced_motion) {
-            emit_event(&app.stdout, &event);
+            emit_click(&app.stdout, &event);
         }
         return LRESULT(0);
     }
@@ -1343,7 +1378,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     match kind {
                         SurfaceKind::Bar => {
                             if let Some(bt) = sess.bar_buttons.iter().find(|b| pt_in_rect(x, y, b.rect)) {
-                                emit_event(
+                                emit_click(
                                     &app.stdout,
                                     &OverlayEvent::Button { window_id: wid, action: bt.action },
                                 );
@@ -1351,7 +1386,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         }
                         SurfaceKind::Banner => {
                             if sess.banner_btn_rect.map(|r| pt_in_rect(x, y, r)).unwrap_or(false) {
-                                emit_event(
+                                emit_click(
                                     &app.stdout,
                                     &OverlayEvent::Button { window_id: wid, action: "handoff_continue" },
                                 );
