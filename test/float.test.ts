@@ -51,7 +51,8 @@ function daemon() {
   const shown: string[] = [];
   const isPrivate = vi.fn(() => false);
   const eraOf = vi.fn(() => "1");
-  const hasClosed = vi.fn(() => false);
+  const closed = new Set<string>();
+  const close = (id: string) => windows.delete(id) && closed.add(id);
   const doing = vi.fn<(threadId: string, id: string) => string | undefined>(() => undefined);
   const floats = new Floats(overlay, {
     shown: (_, id) => windows.get(id),
@@ -59,11 +60,11 @@ function daemon() {
     doing,
     isPrivate,
     eraOf,
-    hasClosed,
+    hasClosed: (id) => closed.has(id),
   });
   const press = (action: "open" | "close" | "off", view = "w", card = 1) =>
     emit({ event: "float_button", chat: "a", card, view, action });
-  return { floats, heard, press, windows, shown, doing, isPrivate, eraOf, hasClosed };
+  return { floats, heard, press, windows, shown, doing, isPrivate, eraOf, close };
 }
 const picture = { mime: "image/jpeg", data: "one", era: "1" } as const;
 
@@ -99,13 +100,12 @@ it("passes on no picture of a window that is no longer the agent's, and takes th
 });
 
 it("goes on with the last picture of a window that has been closed, unless the user has sent it away", async () => {
-  const { floats, heard, windows, doing, hasClosed, press } = daemon();
+  const { floats, heard, doing, close, press } = daemon();
   doing.mockReturnValue("Clicking Close");
   await floats.say({ ...state, picture });
-  windows.clear();
-  hasClosed.mockReturnValue(true);
+  close("w");
   // The daemon knows it first, and then the server.
-  expect(await floats.say({ ...state, picture })).toEqual({ wants: true });
+  expect(await floats.say(state)).toEqual({ wants: true });
   const { view: _, ...nothing } = state;
   expect(await floats.say({ ...nothing, kept: "w", isWatched: true })).toEqual({ wants: true });
   const { picture: __, ...message } = heard[0]![1]!;
@@ -118,17 +118,52 @@ it("goes on with the last picture of a window that has been closed, unless the u
   expect(heard.at(-1)).toEqual(["a", undefined]);
 });
 
+it("goes back to the last picture when the next window is closed before there is one of it", async () => {
+  const { floats, heard, windows, close } = daemon();
+  const next = { ...state, view: { ...view, id: "x", title: "Next" } };
+  windows.set("x", { pid: 7, windowId: 12 } as AppWindow);
+  await floats.say({ ...state, picture });
+  close("w");
+  await floats.say(next);
+  expect(heard.at(-1)).toMatchObject(["a", { view: "x" }]);
+  close("x");
+  // Its first picture comes too late, and the server has to know.
+  expect(await floats.say({ ...next, picture })).toEqual({ wants: true, isPast: true });
+  expect(heard.at(-1)).toMatchObject(["a", { view: "w" }]);
+  expect(heard.at(-1)![1]).not.toHaveProperty("picture");
+  const { view: _, ...nothing } = state;
+  expect(await floats.say({ ...nothing, kept: "w" })).toEqual({ wants: true });
+});
+
 it.each([
-  ["the user has the one before", { mustClear: true }],
-  ["the overlay has heard of another one", { view: { ...view, id: "x" } }],
-  ["it is of another reply", { card: 2 }],
-])("lets no picture stay for a window that has been closed when %s", async (_, more) => {
-  const { floats, heard, windows, hasClosed } = daemon();
+  ["the server says so", (close: () => void) => close(), { mustClear: true }],
+  ["the user has just taken it", () => undefined, {}],
+  ["it is from another reply", (close: () => void) => close(), { card: 2 }],
+])(
+  "lets the last picture go when the next window has been closed and %s",
+  async (_, before, more) => {
+    const { floats, heard, windows, close } = daemon();
+    windows.set("x", { pid: 7, windowId: 12 } as AppWindow);
+    await floats.say({ ...state, picture });
+    before(() => close("w"));
+    windows.delete("w");
+    close("x");
+    const next = { ...state, view: { ...view, id: "x" }, picture };
+    expect(await floats.say({ ...next, ...more })).toEqual({ wants: false });
+    expect(heard.at(-1)).toEqual(["a", undefined]);
+  },
+);
+
+it("takes the picture of a window that the user has just taken away before it is about the next", async () => {
+  const { floats, heard, windows } = daemon();
   await floats.say({ ...state, picture });
   windows.clear();
-  hasClosed.mockReturnValue(true);
-  expect(await floats.say({ ...state, ...more })).toEqual({ wants: false });
-  expect(heard.at(-1)).toEqual(["a", undefined]);
+  windows.set("x", { pid: 7, windowId: 12 } as AppWindow);
+  expect(await floats.say({ ...state, view: { ...view, id: "x" } })).toEqual({ wants: true });
+  expect(heard.slice(1)).toMatchObject([
+    ["a", undefined],
+    ["a", { view: "x" }],
+  ]);
 });
 
 it("passes on no picture of a window in which something private has been found since", async () => {
@@ -407,6 +442,25 @@ it("keeps what has been closed for as long as the card in the chat does, or unti
   end();
   await vi.advanceTimersByTimeAsync(92_000);
   expect(said.at(-1)).toMatchObject({ isOver: true });
+});
+
+it("misses nothing that is opened while it finds out whether all has been closed", async () => {
+  const { start, said, session, set } = server();
+  set({ answer: { wants: true } });
+  start();
+  await vi.advanceTimersByTimeAsync(600);
+  const look = session.look.bind(session);
+  vi.spyOn(session, "look").mockImplementation(async (ask) => {
+    if (ask.ms === 0) {
+      set({ views: [{ id: "x", kind: "window", title: "Next", at: Date.now(), state: "live" }] });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    return look(ask);
+  });
+  set({ views: [], closed: ["w"] });
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(said.every(({ view }) => view)).toBe(true);
+  expect(said.at(-1)).toMatchObject({ view: { id: "x" } });
 });
 
 it("has nothing to show while the user has the window, and ends with the work", async () => {
