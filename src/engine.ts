@@ -543,6 +543,7 @@ export class ComputerEngine {
     const { windowId } = event;
     if (event.event === "window_closed") {
       this.handoffs.end(windowId, "window_closed");
+      this.views.close(windowId);
       control.release(windowId);
       return this.desk.forget(windowId);
     }

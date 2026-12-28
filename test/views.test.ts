@@ -88,10 +88,11 @@ describe("the windows of an agent's live preview", () => {
       picture: { mime: "image/jpeg", data: "one", era: views.eraOf(notes!.id) },
     });
     expect(list("t2")).toEqual([]);
-    expect(await look(notes!.id, "t2")).toEqual({ state: "gone" });
+    // Only of a closed window may whoever has its last picture keep it.
+    expect(await look(notes!.id, "t2")).toEqual({ state: "busy" });
     await call("computer_session", { action: "stop" });
     expect(list()).toEqual([]);
-    expect(await look(notes!.id)).toEqual({ state: "gone" });
+    expect(await look(notes!.id)).toEqual({ state: "busy" });
   });
 
   it("uses native focus on Windows for Take over and opening the preview", async () => {

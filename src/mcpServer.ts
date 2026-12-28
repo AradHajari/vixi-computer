@@ -415,7 +415,7 @@ export async function runMcpServer(options: {
           )) as View[])
         : [],
     look: async (view, wish) => {
-      if (!daemon) return { state: "gone" };
+      if (!daemon) return { state: "busy" };
       const params = { threadId, view, wish };
       const options = { timeoutMs: wish.ms + VIEWS_MS };
       return (await daemon.request({ method: "views.look", params }, options)) as Look;

@@ -99,6 +99,7 @@ export class Views {
   /** Window numbers are used again, by this daemon and the next. */
   private readonly run = randomUUID();
   private readonly known = new Map<string, Known>();
+  private readonly closed = new Set<string>();
   /** The looks under way, by what ends them, and the view of each. */
   private readonly waiting = new Map<() => void, string>();
   private eras = 0;
@@ -176,7 +177,7 @@ export class Views {
     // It says what is open in it only once a check has found it.
     for (let tries = 0; tries < 3; tries++) {
       const window = this.find(threadId, id);
-      if (!window || !this.camera) return { state: "gone" };
+      if (!window || !this.camera) return { state: this.isClosed(id) ? "gone" : "busy" };
       const before = this.standing(id, window);
       if (before !== "live") return { state: before };
       const { turns } = this;
@@ -200,7 +201,8 @@ export class Views {
         signal,
       );
       // Meanwhile the user may have taken the window or blocked its app.
-      if (shot.gone || !this.find(threadId, id)) return { state: "gone" };
+      if (shot.gone) return { state: "gone" };
+      if (!this.find(threadId, id)) return { state: this.isClosed(id) ? "gone" : "busy" };
       if (shot.locked) this.forget(known);
       const after = shot.locked ? "private" : this.standing(id, window);
       if (after !== "live") return { state: after };
@@ -236,6 +238,17 @@ export class Views {
       return { state: "live", hash: `${era}.${hash}`, sharp, ...(picture ? { picture } : {}) };
     }
     return { state: "busy" };
+  }
+
+  /** The window has been closed. Its app may keep it, and open it again. */
+  close(windowId: number): void {
+    for (const [id, known] of this.known) if (known.windowId === windowId) this.closed.add(id);
+  }
+
+  /** Otherwise it is there, but not the agent's any more. */
+  private isClosed(id: string): boolean {
+    const [pid, windowId] = id.split("-").slice(-2).map(Number);
+    return this.closed.has(id) || this.desk.windows.knownAnywhere(windowId!)?.pid !== pid;
   }
 
   /** Brings its window to the front. Whether there is one. */
@@ -288,6 +301,7 @@ export class Views {
   private knownOf(id: string, { windowId }: AppWindow): Known {
     let known = this.known.get(id);
     if (!known) {
+      this.closed.delete(id);
       known = { id, windowId, since: 0, watchedAt: -Infinity, era: ++this.eras };
       this.known.set(id, known);
     }
