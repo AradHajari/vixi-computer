@@ -98,8 +98,15 @@ final class Floating {
     panel.onAction = { [weak self] action in
       guard let self, let (chat, card, view, _) = self.shown else { return }
       Event.floatButton(chat: chat, card: card, view: view, action: action).send()
-      if action != "open" { self.hear(chat, nil, nil) }
+      if action == "open" { self.leave() } else { self.hear(chat, nil, nil) }
     }
+  }
+
+  /// The user is on the way to the real one. It is on every Space, so it would slide in with the one they go to.
+  private func leave() {
+    for id in chats.keys { chats[id]!.eligibleSince = nil }
+    (current, shown) = (nil, nil)
+    panel.hide()
   }
 
   func apply(_ strings: Strings) { panel.strings = strings }
