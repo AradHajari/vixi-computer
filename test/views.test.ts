@@ -123,6 +123,38 @@ describe("the windows of an agent's live preview", () => {
     expect(w.of("bring_to_front")).toMatchObject([{ pid: 100, window_id: 11 }]);
   });
 
+  it("come to the front of a Mac as soon as their app does, or as the driver brings them if they are minimized", async () => {
+    const order: string[] = [];
+    const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, title: "Groceries" };
+    const other = { ...seen, window_id: 21, pid: 200, space_ids: [1] };
+    let notes = { ...seen, window_id: 11, pid: 100, space_ids: [1], is_on_screen: true };
+    const foreground = {
+      restore: async () => void order.push("window"),
+      frontmost: async () => ({ pid: order.includes("app") ? 100 : 500 }),
+      letForward: async () => ({ end: async () => void order.push("keep behind") }),
+    };
+    const tools = {
+      list_windows: () => answer({ windows: [notes, other] }),
+      bring_to_front: async () => {
+        order.push("app");
+        await new Promise((done) => setTimeout(done, 1000));
+        order.push("driver");
+        return answer({});
+      },
+    };
+    const w = desktop({ tools, engine: { platform: "darwin", foreground } });
+    await w.call("computer_observe", { app: "Notes" });
+    w.press(press("takeover"));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(order).toEqual(["app", "window"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(order.splice(0)).toEqual(["app", "window", "driver", "keep behind"]);
+    notes = { ...notes, space_ids: [], is_on_screen: false };
+    w.press(press("takeover"));
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(order).toEqual(["app", "driver", "keep behind"]);
+  });
+
   it("stay while the user has minimized them, and go when they are closed", async () => {
     // macOS has a minimized window on no Space, and so it has one that its app has closed and kept.
     const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };

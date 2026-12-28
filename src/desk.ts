@@ -636,10 +636,18 @@ export class Desk {
     const raise = () => this.system("bring_to_front", windowArgs(window));
     const hold = await this.hooks.letForward(false).catch(() => undefined);
     try {
+      const isMac = this.platform === "darwin";
+      if (isMac) await this.windows.list().catch(() => undefined);
       // On Windows the driver can reset the system's last input time: only when the call that also gives the focus back fails.
-      await (this.platform === "win32" ? this.hooks.restore(window).catch(raise) : raise());
+      const raised = this.platform === "win32" ? this.hooks.restore(window).catch(raise) : raise();
+      raised.catch(() => undefined);
+      if (!isMac) await raised;
       for (const until = this.now() + RAISE_MS; this.now() < until; await pause(20))
         if ((await this.hooks.frontmost())?.pid === window.pid) break;
+      // On a Mac the driver has the app in front at once, and the window a second later. Only it brings back a minimized one.
+      if (isMac && this.windows.known(windowId))
+        await this.hooks.restore(window).catch(() => undefined);
+      await raised;
     } catch {
       // It stays where it is, and the user can still click on it.
     } finally {

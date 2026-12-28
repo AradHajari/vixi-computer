@@ -137,7 +137,7 @@ describe("an app that only takes input in front", () => {
     expect(await call("computer_act", { app: "Notes", steps: [click("Save")] })).toMatchObject({
       code: "user_took_over",
     });
-    expect(at.restored).toEqual([]);
+    expect(at.restored).not.toContainEqual(expect.objectContaining({ pid: safari.pid }));
   });
 
   it("raises the user's window also when their app is in front again by itself", async () => {
