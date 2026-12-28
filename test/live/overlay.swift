@@ -250,6 +250,30 @@ private func checkQuietStart() {
   pause(0.4)
 }
 
+/// The bar of an idle session is only the logo, and opens under the user's pointer.
+private func checkSmallBar() {
+  guard AXIsProcessTrusted() else {
+    return skip("the small bar opens under the pointer: this terminal has no permission for Accessibility")
+  }
+  let bar = { [window, overlay] in overlay.panels(on: window).map { Desk.seen($0).frame }.first { $0.height == 44 } ?? .zero }
+  let home = CGEvent(source: nil)!.location
+  let point = { (to: CGPoint) in
+    for step in [CGPoint(x: to.x, y: to.y - 30), CGPoint(x: to.x, y: to.y - 2), to] {
+      CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: step, mouseButton: .left)?.post(tap: .cghidEventTap)
+      pause(0.03)
+    }
+  }
+  overlay.say(["op": "set", "windowId": window.id, "state": "idle", "app": "Check"])
+  check("the bar is small when nothing happens", wait(2) { bar().width == 44 })
+  pause(0.3)
+  point(CGPoint(x: bar().midX, y: bar().midY))
+  check("the small bar opens under the pointer", wait(1) { bar().width > 150 })
+  point(home)
+  check("the bar is small again when the pointer goes", wait(1) { bar().width == 44 })
+  overlay.use(window)
+  wait { bar().width > 150 }
+}
+
 /// macOS takes all windows from their places.
 private func checkMissionControl() {
   typealias Send = @convention(c) (CFString, Int32) -> Int32
@@ -455,6 +479,7 @@ Thread.detachNewThread {
   window.does("raise")
   checkInPlace()
   checkQuietStart()
+  checkSmallBar()
   checkMissionControl()
   checkElsewhere()
   checkAllDesktops()

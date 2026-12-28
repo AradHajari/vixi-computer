@@ -192,8 +192,9 @@ final class Bar: NSObject {
     CapsuleButton(title) { [weak self] in self?.onButton(action) }
   }
 
-  @objc func mouseEntered(with event: NSEvent) { hover(true) }
-  @objc func mouseExited(with event: NSEvent) { hover(false) }
+  // AppKit knows them by these names. An object that is no NSResponder has to give them itself.
+  @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { hover(true) }
+  @objc(mouseExited:) func mouseExited(with event: NSEvent) { hover(false) }
 
   private func hover(_ inside: Bool) {
     guard hovered != inside else { return }
