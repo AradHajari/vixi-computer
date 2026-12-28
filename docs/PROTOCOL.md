@@ -89,7 +89,8 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
 - A look is answered once the window is no longer as in `seen`, at the latest after `ms`. While things
   move, a picture is at most `px` pixels wide, as many as somebody can see of it.
 - Its answer is `{ state: "live", hash, sharp, picture? }` or `{ state }` with `held`, `private`,
-  `gone` or `busy` (no telling at the moment). Without `picture` it still looks as in `seen`,
+  `gone` (its window has been closed) or `busy` (no telling at the moment). A window that is opened again
+  is another view, whatever its number. Without `picture` it still looks as in `seen`,
   which is `{ hash, sharp }`.
 - A picture leaves the daemon only while Vixi has the window, and only after a check for private
   files under the title and document the window has in it. One made while the user took over is thrown
@@ -110,13 +111,15 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
 
 For when the user sees neither the chat nor the real window on macOS or Windows. While there is work, each
 MCP server sends `float` twice a second, and four times or with every picture while they are wanted:
-`{ threadId, from, card, isOver, hasCard, isWatched, isLost, view?, picture? }`. `from` is its own process,
+`{ threadId, from, card, isOver, hasCard, isWatched, isLost, mustClear?, view?, picture? }`. `from` is its own process,
 `hasCard` that the client can show the preview in the chat, and `isWatched` that somebody has it before
 them. `view` is the newest [view](#views) if it may be shown, with its `place` and `count` in the stack
 and, of a tab on top in its window, `bounds`: left, top, width and height on the screen.
 
 - `wants` asks for pictures of that view, with the next messages. Without it none is sent.
 - `isLost` turns the dot next to the title from green to amber: there should be new pictures, and are none.
+- `mustClear` says that the picture of the last view may not stay until there is one of the next: the user
+  has it, or somebody else.
 - A click on the picture brings the real thing forward. Of a tab, `opened` tells the server once to do that.
 - `isClosed` says that the user wants no window for this card. The server rests until the next call.
 - After `isOver`, a disconnect or 2 s of silence the window goes. The daemon passes on no picture of a

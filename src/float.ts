@@ -19,6 +19,8 @@ export interface FloatState extends Glance {
   readonly hasCard: boolean;
   /** There has been no new picture for a while, though there should be. */
   readonly isLost: boolean;
+  /** The user has what it was about before, or it is not Vixi's any more: no picture of it may stay until the next one. */
+  readonly mustClear?: boolean;
   /** A new picture of the view, once `wants` has been answered. */
   readonly picture?: Picture;
 }
@@ -74,6 +76,7 @@ export class Floats {
 
   async say(state: FloatState): Promise<FloatAnswer> {
     const { threadId, from, card, isOver, isWatched, isLost, hasCard, view, picture } = state;
+    if (state.mustClear && this.told.get(threadId)) this.clear(threadId);
     const opened = this.opened.get(threadId);
     this.opened.delete(threadId);
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
@@ -124,6 +127,8 @@ export function floatFor(
     let card: number | undefined;
     /** What the window has already. */
     let has: Pick<Ask, "version" | "seen"> = {};
+    /** The view it was about last. */
+    let last: string | undefined;
     for (;;) {
       const started = starts;
       // Of the view the agent is in, whichever that is by then.
@@ -134,7 +139,9 @@ export function floatFor(
       ({ card } = now);
       const picture = isSame ? look.picture : undefined;
       const isLost = look?.state === "lost";
-      const answer = await say({ ...now, isLost, ...(picture ? { picture } : {}) });
+      const mustClear = last !== undefined && last !== now.view?.id && !session.mayKeep(last);
+      last = now.view?.id;
+      const answer = await say({ ...now, isLost, mustClear, ...(picture ? { picture } : {}) });
       hasSaid = true;
       if (answer.opened) void session.show(answer.opened).catch(() => undefined);
       // Unless the agent has started something else just now.

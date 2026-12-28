@@ -232,6 +232,44 @@ it("sends a picture again that came too late to be shown", async () => {
   expect(pictures().length).toBeLessThanOrEqual(length + 1);
 });
 
+it("says that the last picture has to go when the agent is in another view and the user has the last one", async () => {
+  const { start, said, set } = server();
+  const view = { kind: "window", title: "Notes", state: "live" } as const;
+  const notes = { ...view, id: "w", at: Date.now() };
+  const next = { ...view, id: "x", at: Date.now() + 1 };
+  set({ answer: { wants: true } });
+  start();
+  await vi.advanceTimersByTimeAsync(600);
+  set({ views: [notes, next] });
+  await vi.advanceTimersByTimeAsync(600);
+  expect(said.at(-1)).toMatchObject({ view: { id: "x" } });
+  expect(said.some((now) => now.mustClear)).toBe(false);
+  const { length } = said;
+  set({
+    views: [
+      { ...next, state: "held" },
+      { ...notes, at: Date.now() + 2 },
+    ],
+  });
+  await vi.advanceTimersByTimeAsync(600);
+  const after = said.slice(length);
+  expect(after.filter((now) => now.mustClear)).toHaveLength(1);
+  expect(after.find((now) => now.view?.id === "w")).toMatchObject({ mustClear: true });
+});
+
+it("takes the last picture away before it is about the next view", async () => {
+  const { floats, heard } = daemon();
+  const tab = { ...view, id: "t", kind: "tab" } as const;
+  await floats.say({ ...state, view: tab, picture });
+  await floats.say({ ...state, mustClear: true });
+  expect(heard.slice(1)).toMatchObject([
+    ["a", undefined],
+    ["a", { view: "w" }],
+  ]);
+  await floats.say({ ...state, mustClear: true });
+  expect(heard).toHaveLength(4);
+});
+
 it("has nothing to show while the user has the window, and ends with the work", async () => {
   const { start, said, end, set } = server();
   start();
