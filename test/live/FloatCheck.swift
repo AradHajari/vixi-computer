@@ -273,6 +273,8 @@ private func screenshot(of program: pid_t, in frame: CGRect) async throws -> CGI
   let how = SCStreamConfiguration()
   how.sourceRect = frame
   (how.width, how.height) = (Int(frame.width), Int(frame.height))
+  // The user's pointer may rest there.
+  how.showsCursor = false
   let filter = SCContentFilter(
     display: content.displays.first { $0.displayID == CGMainDisplayID() }!,
     including: content.applications.filter { $0.processID == program }, exceptingWindows: [])
