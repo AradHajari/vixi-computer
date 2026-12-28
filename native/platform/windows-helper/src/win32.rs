@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindowAsync,
-    ASFW_ANY, GA_ROOT, GWL_EXSTYLE, GW_ENABLEDPOPUP, GW_HWNDPREV, LWA_ALPHA, SW_RESTORE,
+    ASFW_ANY, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GW_ENABLEDPOPUP, GW_HWNDPREV, LWA_ALPHA, SW_RESTORE,
     WM_CLOSE, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
@@ -390,9 +390,12 @@ pub fn bring_forward(pid: u32, window_id: Option<u64>) -> bool {
         }
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         let _ = SetForegroundWindow(hwnd);
-        // Verify foreground actually landed on hwnd (or owned popup of hwnd).
+        // Another window of the same app in front will only do if any was meant.
         let fg = GetForegroundWindow();
-        fg == hwnd || GetAncestor(fg, GA_ROOT) == hwnd || pid_matches_window(fg, pid)
+        fg == hwnd
+            || GetAncestor(fg, GA_ROOT) == hwnd
+            || GetAncestor(fg, GA_ROOTOWNER) == hwnd
+            || window_id.is_none() && pid_matches_window(fg, pid)
     }
 }
 

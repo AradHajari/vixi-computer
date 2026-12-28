@@ -188,6 +188,11 @@ export class WindowDirectory {
     return this.known(windowId) ?? this.outOfSight.get(windowId);
   }
 
+  /** It has been closed, though its app may keep it. */
+  forget(windowId: number): void {
+    this.outOfSight.delete(windowId);
+  }
+
   /** All windows currently known from the last listing. */
   listCached(): AppWindow[] {
     return [...this.targets.values()];

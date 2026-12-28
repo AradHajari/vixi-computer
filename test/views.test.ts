@@ -95,14 +95,25 @@ describe("the windows of an agent's live preview", () => {
   });
 
   it("uses native focus on Windows for Take over and opening the preview", async () => {
-    const restore = vi.fn(async () => {});
-    const w = desktop({ engine: { platform: "win32", foreground: { restore } } });
+    const order: string[] = [];
+    const restore = vi.fn(async () => void order.push("raise"));
+    const frontmost = async () => ({ pid: order.includes("raise") ? 100 : 500 });
+    const letForward = async (holdsKeys: boolean) => {
+      order.push(`let forward ${holdsKeys}`);
+      return { end: async () => void order.push("keep behind") };
+    };
+    const foreground = { restore, frontmost, letForward };
+    const w = desktop({ engine: { platform: "win32", foreground } });
     await w.call("computer_observe", { app: "Notes" });
     const { id } = w.list()[0]!;
     expect(w.views.show("another chat", id)).toBe(false);
     expect(restore).not.toHaveBeenCalled();
     expect(w.views.show("t1", id)).toBe(true);
+    await settle();
+    // Its app is one that is kept behind the user's.
+    expect(order).toEqual(["let forward false", "raise", "keep behind"]);
     w.press(press("takeover"));
+    await settle();
     expect(restore).toHaveBeenCalledTimes(2);
     expect(restore).toHaveBeenCalledWith(expect.objectContaining({ pid: 100, windowId: 11 }));
     expect(w.of("bring_to_front")).toEqual([]);
@@ -130,11 +141,32 @@ describe("the windows of an agent's live preview", () => {
       expect(await w.look(id)).toMatchObject({ state: "live" });
     }
     expect(w.views.show("t1", id)).toBe(true);
-    await settle();
+    await vi.advanceTimersByTimeAsync(1500);
     expect(w.of("bring_to_front")).toMatchObject([{ pid: 100, window_id: 11 }]);
     w.press({ event: "window_closed", windowId: 11 });
     expect(w.list()).toEqual([]);
     expect(await w.look(id)).toEqual({ state: "gone" });
+  });
+
+  it("are not taken for the same ones when their app opens them again", async () => {
+    // What a minimized window has in it stays known. A closed one may come back with something else, under its number.
+    const byPixel = { window_id: 11, steps: [{ tool: "click", x: 200, y: 200 }] };
+    for (const isClosed of [false, true]) {
+      const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };
+      const other = { ...seen, window_id: 21, pid: 200, title: "Calculator" };
+      let notes = { ...seen, window_id: 11, pid: 100, title: "Groceries", is_on_screen: true };
+      const w = desktop({ tools: { list_windows: () => answer({ windows: [notes, other] }) } });
+      await w.call("computer_observe", { app: "Notes", screenshot: true });
+      notes = { ...notes, is_on_screen: false, space_ids: [] };
+      await w.call("computer_list");
+      if (isClosed) w.press({ event: "window_closed", windowId: 11 });
+      notes = { ...notes, is_on_screen: true, space_ids: [1] };
+      const acted = w.call("computer_act", byPixel);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await acted).toMatchObject(
+        isClosed ? { code: "stale_observation" } : { status: "ok" },
+      );
+    }
   });
 
   it.each([

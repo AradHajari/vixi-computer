@@ -386,12 +386,24 @@ export class Desk {
     return (await this.windowsOf(args))[0]!;
   }
 
+  /** It has been closed. Its app may keep it, and open it again with something else in it. */
+  forget(windowId: number): void {
+    for (const memory of this.memories.values()) memory.keep((one) => one.windowId !== windowId);
+    this.pointer.keep((id) => id !== windowId);
+    this.windows.forget(windowId);
+  }
+
   /** Window ids are used again, and what was known of a closed window must not pass for the next one with its id. */
   private forgetClosed(): void {
+    // Of one that Vixi has, somebody tells when it is closed: until then it is only out of sight.
+    const now = (windowId: number) =>
+      this.control.isHeld(windowId)
+        ? this.windows.knownAnywhere(windowId)
+        : this.windows.known(windowId);
     for (const memory of this.memories.values()) {
-      memory.keep(({ windowId, pid }) => this.windows.knownAnywhere(windowId)?.pid === pid);
+      memory.keep(({ windowId, pid }) => now(windowId)?.pid === pid);
     }
-    this.pointer.keep((windowId) => this.windows.knownAnywhere(windowId) !== undefined);
+    this.pointer.keep((windowId) => now(windowId) !== undefined);
     // Prune PID-keyed caches for processes that no longer have any live windows so PID reuse stays clean.
     const livePids = new Set(this.windows.listCached().map((w) => w.pid));
     if (livePids.size > 0) {
@@ -604,12 +616,21 @@ export class Desk {
     }
   }
 
-  bringForward(windowId: number): void {
+  /** The user wants the window: its app, which is kept behind theirs, may come to the front and stay there. */
+  async bringForward(windowId: number): Promise<void> {
     const window = this.windows.knownAnywhere(windowId);
     if (!window) return;
     const raise = () => this.system("bring_to_front", windowArgs(window));
-    // On Windows that can reset the system's last input time: only when the call that also gives the focus back fails.
-    const raised = this.platform === "win32" ? this.hooks.restore(window).catch(raise) : raise();
-    void raised.catch(() => undefined);
+    const hold = await this.hooks.letForward(false).catch(() => undefined);
+    try {
+      // On Windows the driver can reset the system's last input time: only when the call that also gives the focus back fails.
+      await (this.platform === "win32" ? this.hooks.restore(window).catch(raise) : raise());
+      for (const until = this.now() + RAISE_MS; this.now() < until; await pause(20))
+        if ((await this.hooks.frontmost())?.pid === window.pid) break;
+    } catch {
+      // It stays where it is, and the user can still click on it.
+    } finally {
+      await hold?.end().catch(() => undefined);
+    }
   }
 }

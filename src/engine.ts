@@ -543,7 +543,8 @@ export class ComputerEngine {
     const { windowId } = event;
     if (event.event === "window_closed") {
       this.handoffs.end(windowId, "window_closed");
-      return control.release(windowId);
+      control.release(windowId);
+      return this.desk.forget(windowId);
     }
     switch (event.action) {
       case "stop":
@@ -552,7 +553,7 @@ export class ComputerEngine {
         for (const run of this.runs.keys()) {
           if (run.held.has(windowId)) run.abort(event.action === "takeover" && TAKEN_OVER);
         }
-        if (event.action === "takeover") this.desk.bringForward(windowId);
+        if (event.action === "takeover") void this.desk.bringForward(windowId);
         return;
       case "handback":
         return control.handBack(windowId);

@@ -241,7 +241,7 @@ export class Views {
   /** Brings its window to the front. Whether there is one. */
   show(threadId: string, id: string): boolean {
     const window = this.find(threadId, id);
-    if (window) this.desk.bringForward(window.windowId);
+    if (window) void this.desk.bringForward(window.windowId);
     return window !== undefined;
   }
 
