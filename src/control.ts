@@ -1,5 +1,6 @@
 // Who has each window: Vixi (active, or idle after a quiet spell), or the user (after Take over or Stop). The rules and
 // times are those of Vixi for Chrome's tabs, so that the same buttons mean the same thing in both.
+import type { Place } from "./closings.ts";
 import type { Overlay, OverlayState } from "./overlay.ts";
 import type { ToolOutcome } from "./protocol.ts";
 
@@ -29,16 +30,11 @@ interface Call {
   readonly startedAt: number;
 }
 
-interface Window {
-  readonly windowId: number;
-  /** macOS gives the number of a closed window to another one, of another app too. */
-  readonly pid: number;
+interface Window extends Place {
   readonly name: string;
 }
 
-interface Hold {
-  readonly windowId: number;
-  readonly pid: number;
+interface Hold extends Place {
   app: string;
   state: OverlayState;
   /** The agents using the window, with their calls running on it: it neither idles nor lets go while there are any. */
@@ -53,12 +49,15 @@ export class WindowControl {
   /** Counts up when a window changes hands: the user takes it, or Vixi lets go of it. */
   turns = 0;
   private readonly overlay: Overlay;
-  /** From now on nobody hears when the window is closed. */
-  private readonly onRelease: (windowId: number) => void;
+  /**
+   * It is the overlay that says when a window has been closed: up to now nobody may have heard of it, or from now on nobody
+   * will, as no agent has the window any more (`isOver`).
+   */
+  private readonly onGap: (window: Place, isOver: boolean) => void;
 
-  constructor(overlay: Overlay, onRelease: (windowId: number) => void = () => undefined) {
+  constructor(overlay: Overlay, onGap: WindowControl["onGap"] = () => undefined) {
     this.overlay = overlay;
-    this.onRelease = onRelease;
+    this.onGap = onGap;
   }
 
   /** Why no call may touch this window now, if so. */
@@ -126,7 +125,7 @@ export class WindowControl {
     clearTimeout(hold.timer);
     this.holds.delete(windowId);
     this.overlay.remove(windowId);
-    this.onRelease(windowId);
+    this.onGap(hold, true);
   }
 
   /**
@@ -161,15 +160,16 @@ export class WindowControl {
     });
   }
 
-  isHeld(windowId: number): boolean {
-    return this.holds.has(windowId);
+  /** The process whose window is held under this id. */
+  pidOf(windowId: number): number | undefined {
+    return this.holds.get(windowId)?.pid;
   }
 
   /** The overlay process died, and the next one knows nothing. */
   redraw(): void {
-    for (const { windowId, state, app } of this.holds.values()) {
-      this.overlay.set(windowId, state, app);
-      this.onRelease(windowId);
+    for (const hold of this.holds.values()) {
+      this.overlay.set(hold.windowId, hold.state, hold.app);
+      this.onGap(hold, false);
     }
   }
 

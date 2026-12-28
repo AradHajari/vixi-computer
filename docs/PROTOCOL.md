@@ -83,6 +83,8 @@ Replies are `{ id, ok: true, result }` or `{ id, ok: false, error: { code, messa
 The live preview lists windows on macOS and Windows. On Linux the list is empty. Types are in
 [session.ts](../src/preview/session.ts).
 
+- The answer is `{ views, closed }`. `closed` has the views whose windows were closed: whoever has their last
+  picture may keep it until there is another. One in neither belongs to somebody else now.
 - A view is `{ id, kind: "window", title, at, state }`. `state` is `live`, `held` (Stop, Take over
   or a handoff) or `private` (blocked and protected apps). `at` is when the last call that used it
   started.
@@ -259,7 +261,7 @@ Codes include `invalid`, `not_found`, `not_trusted`, `unsupported`, `user_active
 | Request                                                                | Effect                                                                |
 | ---------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `{ makeKey: { pid, windowId, again? } }`                               | Assign background keyboard focus. `again` forces reassignment         |
-| `{ bringForward: { pid, windowId? } }`                                 | Raise app window                                                      |
+| `{ bringForward: { pid, windowId?, only? } }`                          | Raise app window. `only`: that one or none                            |
 | `{ keepBack: { id, pid? } }`                                           | Reverse unsolicited activation until disconnect                       |
 | `{ letForward: { holdsKeys } }`                                        | Permit activation until disconnect, optionally holding keys up to 5 s |
 | `{ reopen: pid }`                                                      | Request a background window for a windowless app                      |

@@ -163,7 +163,10 @@ describe("connections", () => {
           const answers: Record<string, unknown> = {
             version: { version: VERSION, protocol: DAEMON_PROTOCOL },
             "tool.call": { status: "ok", result: {} },
-            "views.list": [{ id: "win-1", kind: "window", title: "Notes", at, state: "live" }],
+            "views.list": {
+              views: [{ id: "win-1", kind: "window", title: "Notes", at, state: "live" }],
+              closed: [],
+            },
             "views.look": {
               state: "live",
               hash: "w",

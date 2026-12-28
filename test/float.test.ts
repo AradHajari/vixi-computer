@@ -153,7 +153,7 @@ function server() {
   let isBroken = false;
   const show = vi.fn(async () => undefined);
   const source: Source = {
-    views: async () => views,
+    views: async () => ({ views, closed: [] }),
     look: vi.fn(async (_, { seen, ms }): Promise<Look> => {
       for (const end = Date.now() + ms; seen?.hash === picture && Date.now() < end;)
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -268,6 +268,39 @@ it("takes the last picture away before it is about the next view", async () => {
   ]);
   await floats.say({ ...state, mustClear: true });
   expect(heard).toHaveLength(4);
+});
+
+it("puts the next picture in the place of the last one, which has to go, at once", async () => {
+  const { floats, heard, eraOf } = daemon();
+  const tab = { ...view, id: "t", kind: "tab" } as const;
+  await floats.say({ ...state, view: tab, picture });
+  await floats.say({ ...state, picture, mustClear: true });
+  expect(heard.slice(1)).toMatchObject([["a", { view: "w", picture }]]);
+  // One that comes too late is none.
+  await floats.say({ ...state, view: tab, picture });
+  eraOf.mockReturnValue("2");
+  await floats.say({ ...state, picture, mustClear: true });
+  expect(heard.slice(3)).toMatchObject([
+    ["a", undefined],
+    ["a", { view: "w" }],
+  ]);
+});
+
+it("says that a picture has to go also when the agent has been in a third view since", async () => {
+  const { start, said, set } = server();
+  const of = (id: string, at: number, state: View["state"] = "live") =>
+    ({ id, at, state, kind: "window", title: id }) as const;
+  const now = Date.now();
+  set({ answer: { wants: true } });
+  start();
+  await vi.advanceTimersByTimeAsync(600);
+  // Its first picture is too late, and it is the one before that is still there.
+  set({ answer: { wants: true, isPast: true }, views: [of("w", now), of("x", now + 1)] });
+  await vi.advanceTimersByTimeAsync(600);
+  expect(said.at(-1)).toMatchObject({ view: { id: "x" }, mustClear: false });
+  set({ views: [of("w", now, "held"), of("x", now + 1), of("y", now + 2)] });
+  await vi.advanceTimersByTimeAsync(600);
+  expect(said.find(({ view }) => view?.id === "y")).toMatchObject({ mustClear: true });
 });
 
 it("has nothing to show while the user has the window, and ends with the work", async () => {

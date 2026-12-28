@@ -1,5 +1,5 @@
 // The apps and windows an agent may work with, and which of them a tool call means.
-import { Closings } from "./closings.ts";
+import { Closings, type Place } from "./closings.ts";
 import type { DriverResult } from "./driver/mcpStdio.ts";
 import type { Front } from "./leases.ts";
 import { isBlockedApp, plainName } from "./policy.ts";
@@ -188,15 +188,24 @@ export class WindowDirectory {
     return ownerId === undefined ? undefined : this.targets.get(ownerId);
   }
 
-  /** The same, also of one that is out of sight: an agent goes on working in a window that the user has minimized. */
-  knownAnywhere(windowId: number): AppWindow | undefined {
-    return this.known(windowId) ?? this.outOfSight.get(windowId);
+  /**
+   * The window itself, never the one that it is a strip of, and also when it is out of sight: an agent goes on working in a
+   * window that the user has minimized.
+   */
+  itself(windowId: number): AppWindow | undefined {
+    return this.targets.get(windowId) ?? this.outOfSight.get(windowId);
+  }
+
+  /** The strips of a window in full screen, which may have been windows of their own before. */
+  stripsOf(windowId: number): number[] {
+    return [...this.stripOwners].flatMap(([id, owner]) => (owner === windowId ? [id] : []));
   }
 
   /** It has been closed, though its app may keep it. */
-  forget(windowId: number): void {
-    this.closings.add(windowId);
-    this.outOfSight.delete(windowId);
+  forget(window: Place): void {
+    this.closings.end(window);
+    for (const windows of [this.targets, this.outOfSight])
+      if (windows.get(window.windowId)?.pid === window.pid) windows.delete(window.windowId);
   }
 
   /** All windows currently known from the last listing. */
@@ -308,7 +317,7 @@ export class WindowDirectory {
       this.rawShown = rawShown;
       this.stripOwners = stripOwners;
       // One that is only out of sight may come back with something else in it, too.
-      for (const { windowId } of left) this.closings.add(windowId);
+      for (const window of left) this.closings.add(window);
       this.onList(gone);
     }
     return {

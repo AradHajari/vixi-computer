@@ -76,7 +76,6 @@ export class Floats {
 
   async say(state: FloatState): Promise<FloatAnswer> {
     const { threadId, from, card, isOver, isWatched, isLost, hasCard, view, picture } = state;
-    if (state.mustClear && this.told.get(threadId)) this.clear(threadId);
     const opened = this.opened.get(threadId);
     this.opened.delete(threadId);
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
@@ -91,12 +90,14 @@ export class Floats {
     const { id, state: _, ...about } = view;
     // Something private has been found in it. The last picture goes, and only a new look can say that there is none any more.
     const isPrivate = !!window && this.views.isPrivate(id);
-    if (isPrivate && this.told.get(threadId)) this.clear(threadId);
     // Meanwhile the window may have changed hands, or something else be open in it.
     const isPast = !!window && !!picture && (isPrivate || picture.era !== this.views.eraOf(id));
     const { pid, windowId } = window ?? {};
     const who = { from, card, hasCard, isWatched };
     const shown = isPast ? undefined : picture;
+    // Another picture takes its place at once.
+    const mustClear = isPrivate || (state.mustClear && !shown);
+    if (mustClear && this.told.get(threadId)) this.clear(threadId);
     const message = { ...who, ...about, view: id, isLost, pid, windowId, picture: shown };
     this.told.set(threadId, !isPrivate && (!!shown || !!this.told.get(threadId)));
     const wants = await this.overlay.float(threadId, message);
@@ -127,20 +128,20 @@ export function floatFor(
     let card: number | undefined;
     /** What the window has already. */
     let has: Pick<Ask, "version" | "seen"> = {};
-    /** The view it was about last. */
-    let last: string | undefined;
+    /** The view whose picture it has. */
+    let shown: string | undefined;
     for (;;) {
       const started = starts;
       // Of the view the agent is in, whichever that is by then.
-      const look = wants ? await session.look({ viewer, ...has, ms: TICK_MS, px: PX }) : undefined;
+      const ask = { viewer, ...has, has: shown ? [shown] : [], ms: TICK_MS, px: PX };
+      const look = wants ? await session.look(ask) : undefined;
       const now = await session.glance();
       if (now.isOver && !hasSaid) return;
       const isSame = look !== undefined && look.view === now.view?.id && card === now.card;
       ({ card } = now);
       const picture = isSame ? look.picture : undefined;
       const isLost = look?.state === "lost";
-      const mustClear = last !== undefined && last !== now.view?.id && !session.mayKeep(last);
-      last = now.view?.id;
+      const mustClear = shown !== undefined && shown !== now.view?.id && !session.mayKeep(shown);
       const answer = await say({ ...now, isLost, mustClear, ...(picture ? { picture } : {}) });
       hasSaid = true;
       if (answer.opened) void session.show(answer.opened).catch(() => undefined);
@@ -148,6 +149,8 @@ export function floatFor(
       if ((now.isOver || answer.isClosed) && started === starts) return;
       ({ wants } = answer);
       const { isPast } = answer;
+      if (picture && !isPast) shown = now.view!.id;
+      else if (mustClear) shown = undefined;
       has = wants && isSame && !isPast ? { version: look.version, seen: look.seen } : {};
       if (!wants || isPast) await sleep(wants ? TICK_MS : REST_MS);
     }

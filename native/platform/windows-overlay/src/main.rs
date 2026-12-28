@@ -1295,24 +1295,31 @@ fn render_glass(gfx: &Gfx, sess: &SessionOverlay, b: WinRect, now: Instant, redu
 }
 
 // Like the Mac bar, drop the title and its extra gap if even a shortened title
-// would have less than 60 points. The buttons keep their measured widths.
-fn bar_layout(window: i32, buttons: f32, title: f32) -> (i32, Option<f32>) {
+// would have less than 60 points, and the logo when the buttons need its room.
+// They keep their measured widths. Returns the bar's width, whether it has the
+// logo, and the title's width.
+fn bar_layout(window: i32, buttons: f32, title: f32) -> (i32, bool, Option<f32>) {
     let limit = (window as f32 * 0.92).clamp(44.0, 560.0);
     let controls = 16.0 + 20.0 + 12.0 + buttons + 8.0;
+    if controls > limit {
+        return ((8.0 + buttons + 8.0).min(limit).round() as i32, false, None);
+    }
     let room = limit - controls - 12.0;
     if room < 60.0 {
-        return (controls.min(limit).round() as i32, None);
+        return (controls.round() as i32, true, None);
     }
     let width = title.min(room);
-    ((controls + 12.0 + width).round() as i32, Some(width))
+    ((controls + 12.0 + width).round() as i32, true, Some(width))
 }
 
 #[test]
-fn narrow_bar_drops_the_title_and_closes_the_gap() {
-    assert_eq!(bar_layout(299, 148., 130.), (204, None));
-    assert_eq!(bar_layout(300, 148., 130.), (276, Some(60.)));
-    assert_eq!(bar_layout(800, 148., 130.), (346, Some(130.)));
-    assert_eq!(bar_layout(200, 148., 130.), (184, None));
+fn narrow_bar_drops_the_title_and_then_the_logo() {
+    assert_eq!(bar_layout(800, 148., 130.), (346, true, Some(130.)));
+    assert_eq!(bar_layout(300, 148., 130.), (276, true, Some(60.)));
+    assert_eq!(bar_layout(299, 148., 130.), (204, true, None));
+    assert_eq!(bar_layout(222, 148., 130.), (204, true, None));
+    assert_eq!(bar_layout(221, 148., 130.), (164, false, None));
+    assert_eq!(bar_layout(160, 148., 130.), (147, false, None));
 }
 
 fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &OverlayStrings) {
@@ -1321,11 +1328,13 @@ fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &Overla
     let mut buttons: Vec<HitButton> = Vec::new();
     let title: &str;
     let bar_w: i32;
+    let has_logo;
     let title_width;
 
     if !expanded {
         title = "";
         bar_w = 44;
+        has_logo = true;
         title_width = None;
     } else {
         let specs: Vec<(&str, &'static str, bool)> = match sess.state {
@@ -1358,7 +1367,7 @@ fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &Overla
             btn_total += w;
         }
         btn_total += ((measured_btns.len().saturating_sub(1)) as f32) * 6.0;
-        (bar_w, title_width) = bar_layout(b.w, btn_total, title_w);
+        (bar_w, has_logo, title_width) = bar_layout(b.w, btn_total, title_w);
 
         // Place buttons from the right edge inward
         let mut cur_right = (bar_w as f32) - 8.0;
@@ -1415,7 +1424,9 @@ fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &Overla
             g.draw_vixi_logo(12.0, 12.0, 20.0);
             return;
         }
-        g.draw_vixi_logo(16.0, 12.0, 20.0);
+        if has_logo {
+            g.draw_vixi_logo(16.0, 12.0, 20.0);
+        }
         if let Some(width) = title_width {
             g.draw_text(
                 title,

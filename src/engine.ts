@@ -512,7 +512,7 @@ export class ComputerEngine {
   // The user's buttons
 
   private onOverlay(event: OverlayEvent): void {
-    const { control } = this.desk;
+    const { control, windows } = this.desk;
     if (event.event === "disconnected") {
       control.redraw();
       return this.handoffs.redraw();
@@ -520,9 +520,10 @@ export class ComputerEngine {
     if (event.event === "float_button") return;
     const { windowId } = event;
     if (event.event === "window_closed") {
-      this.handoffs.end(windowId, "window_closed");
-      control.release(windowId);
-      return this.desk.forget(windowId);
+      // The one that has its id by now is another.
+      const window = windows.itself(windowId);
+      const isIt = window && window.pid === control.pidOf(windowId);
+      return isIt ? this.desk.forget(window) : control.release(windowId);
     }
     switch (event.action) {
       case "stop":

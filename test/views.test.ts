@@ -35,7 +35,7 @@ function desktop(options: WorldOptions = {}) {
   });
   const made = world({ ...options, engine: { ...options.engine, camera } });
   const { views } = made.engine;
-  const list = (threadId = "t1") => views.list(threadId);
+  const list = (threadId = "t1") => views.list(threadId).views;
   return {
     ...made,
     views,
@@ -166,11 +166,12 @@ describe("the windows of an agent's live preview", () => {
     const order: string[] = [];
     let windows = [notes, other];
     let isSlow = false;
+    let onForward = (): unknown => order.push("let forward");
     const foreground = {
       restore: async (front: Front) => void order.push(`window ${front.windowId} ${front.only}`),
       frontmost: async () => ({ pid: 100 }),
       letForward: async () => {
-        order.push("let forward");
+        onForward();
         return { end: async () => void order.push("keep behind") };
       },
     };
@@ -190,6 +191,11 @@ describe("the windows of an agent's live preview", () => {
     await vi.advanceTimersByTimeAsync(3200);
     expect(order.splice(0)).toEqual(["let forward", "app", "window 11 true", "keep behind"]);
     isSlow = false;
+    // It is closed while the guard lets its app forward.
+    onForward = () => w.press({ event: "window_closed", windowId: 11 });
+    w.press(press("takeover"));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(order.splice(0)).toEqual(["keep behind"]);
     // Its app has closed it, or another app has its number now.
     for (const now of [[other], [{ ...notes, pid: 300 }, other]]) {
       windows = [notes, other];
@@ -254,7 +260,7 @@ describe("the windows of an agent's live preview", () => {
     const steps = [{ tool: "click", x: 200, y: 200 }];
     const acted = w.call("computer_act", { window_id: 11, steps });
     await vi.advanceTimersByTimeAsync(5000);
-    expect(await acted).toMatchObject({ code: "stale_observation" });
+    expect(JSON.stringify(await acted)).toContain("the window is gone");
     expect([...w.of("click"), ...w.of("run_steps")]).toEqual([]);
   });
 
@@ -276,19 +282,25 @@ describe("the windows of an agent's live preview", () => {
     expect(await acted).toMatchObject({ code: "stale_observation" });
   });
 
-  /** Two apps with a window each, and a way to say what Notes has: undefined for no window, 11 being closed and kept. */
+  /** Two apps with a window each, and a way to say what becomes of the one of Notes. */
   function reopening(options: WorldOptions = {}) {
     const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };
     const other = { ...seen, window_id: 21, pid: 200, title: "Calculator" };
     const notes = { ...seen, window_id: 11, pid: 100, title: "Groceries", is_on_screen: true };
-    let isThere = true;
-    const list_windows = () => answer({ windows: isThere ? [notes, other] : [other] });
+    let windows = [notes, other];
+    const list_windows = () => answer({ windows });
     const w = desktop({ ...options, tools: { list_windows, ...options.tools } });
-    const list = () => w.call("computer_list", {}, { threadId: "t9" });
+    const list = (...now: Array<typeof notes | typeof other>) => {
+      windows = now;
+      return w.call("computer_list", {}, { threadId: "t9" });
+    };
     return {
       ...w,
-      leave: () => ((isThere = false), list()),
-      come: () => ((isThere = true), list()),
+      leave: () => list(other),
+      come: () => list(notes, other),
+      minimize: () => list({ ...notes, is_on_screen: false, space_ids: [] }, other),
+      /** The next list has another app's window under its number. */
+      replace: () => void (windows = [{ ...notes, pid: 500 }, other]),
     };
   }
 
@@ -313,6 +325,52 @@ describe("the windows of an agent's live preview", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(await acted).toMatchObject({ code: "stale_observation" });
     expect(w.byHand).toEqual([]);
+  });
+
+  it("are not known by a screenshot that was being made when nobody watched them", async () => {
+    const image = { mime: "image/png", data: png(1200, 800) };
+    let during = () => {};
+    const w = reopening({
+      tools: {
+        get_window_state: () => {
+          during();
+          return answer({ snapshot_id: "s1", elements: ELEMENTS }, "", { image });
+        },
+      },
+    });
+    // The overlay has started again: it knows nothing of a window that was closed before.
+    during = () => w.press({ event: "disconnected" });
+    const looked = await w.call("computer_observe", { app: "Notes", screenshot: true });
+    expect(looked).toMatchObject({ code: "stale_observation" });
+    during = () => {};
+    const steps = [{ tool: "click", x: 200, y: 200 }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ code: "stale_observation" });
+    expect(w.byHand).toEqual([]);
+  });
+
+  it("are still the user's when they have become the toolbar of one in full screen", async () => {
+    const seen = { layer: 0, pid: 100, space_ids: [1], is_on_screen: true };
+    const bounds = { x: 0, y: 40, width: 1200, height: 800 };
+    const page = { ...seen, window_id: 11, title: "Groceries", bounds };
+    const bar = { ...seen, window_id: 13, title: "Search", bounds: { ...bounds, height: 60 } };
+    let windows = [page, bar];
+    const w = desktop({ tools: { list_windows: () => answer({ windows }) } });
+    const steps = [{ tool: "press", key: "a" }];
+    for (const window_id of [13, 11]) {
+      const acted = w.call("computer_act", { window_id, steps });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await acted).toMatchObject({ status: "ok" });
+    }
+    expect(w.list()).toHaveLength(2);
+    w.press({ event: "button", windowId: 13, action: "stop" });
+    windows = [page, { ...bar, title: "" }];
+    await w.call("computer_list");
+    expect(w.list()).toMatchObject([{ title: "Groceries" }]);
+    expect(await w.call("computer_act", { window_id: 11, steps })).toMatchObject({
+      code: "user_stopped",
+    });
   });
 
   it("take no click that waited for another agent's when they were closed", async () => {
@@ -349,6 +407,9 @@ describe("the windows of an agent's live preview", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(press).toHaveBeenCalledTimes(1);
     w.press({ event: "window_closed", windowId: 21 });
+    // One that the user minimizes still gets its keys.
+    void w.minimize();
+    await settle();
     expect(press.mock.calls[0]![2].aborted).toBe(false);
     void w.leave();
     w.press({ event: "window_closed", windowId: 11 });
@@ -376,6 +437,60 @@ describe("the windows of an agent's live preview", () => {
       expect(await w.look(again[0]!.id)).toEqual({ state: "busy" });
     }
   });
+
+  it("take no keys that were meant for the one before", async () => {
+    // The cursor is on its way when the window is closed, and its app opens it again before it is there.
+    const w = reopening({ glideMs: 500 });
+    await w.call("computer_observe", { app: "Notes" });
+    const steps = [{ tool: "press", key: "a" }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(100);
+    w.press({ event: "window_closed", windowId: 11 });
+    await w.come();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ code: "stale_observation" });
+    expect(w.byHand).toEqual([]);
+  });
+
+  it("are ready at once under a number that another app's window had", async () => {
+    const w = reopening();
+    await w.call("computer_observe", { app: "Notes" });
+    w.replace();
+    const steps = [{ tool: "press", key: "a" }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ status: "ok" });
+    expect(w.byHand).toEqual(["11 a"]);
+  });
+
+  it.each(["the overlay", "the list", "the camera"])(
+    "leave nothing behind when it is %s that says they are closed",
+    async (who) => {
+      const w = reopening();
+      const handoff = w.call("computer_handoff", { window_id: 11, message: "Sign in" });
+      await w.call("computer_observe", { app: "Calculator" }, { threadId: "t2" });
+      await settle();
+      const { id } = w.list()[0]!;
+      if (who === "the overlay") w.press({ event: "window_closed", windowId: 11 });
+      else if (who === "the list") await w.leave();
+      else {
+        w.press(press("handoff_continue"));
+        await handoff;
+        w.camera.mockResolvedValueOnce({ gone: true });
+        expect(await w.look(id)).toEqual({ state: "gone" });
+      }
+      expect(await handoff).toMatchObject({
+        result: who === "the camera" ? { continued: true } : { window_closed: true },
+      });
+      // Nor does another view of it come up, though the last list still has it.
+      expect(w.views.list("t1")).toEqual({ views: [], closed: [id] });
+      expect(w.views.list("t1")).toEqual({ views: [], closed: [id] });
+      expect(w.engine.leases.heldBy("t1")).toEqual([]);
+      expect(w.log.at(-1)).toBe(who === "the camera" ? "remove 11" : "banner off");
+      expect(w.log).toContain("remove 11");
+      expect(w.list("t2")).toHaveLength(1);
+    },
+  );
 
   it("are not said to be closed by a daemon that has only just started", async () => {
     const before = reopening();
@@ -737,7 +852,7 @@ describe("a private file in one", () => {
   it("is in no small picture that comes after a check has found it", async () => {
     const { call, list, set, open, views } = editor();
     const session = new PreviewSession([
-      { views: async () => list(), look: (id, wish) => views.look("t1", id, wish) },
+      { views: async () => views.list("t1"), look: (id, wish) => views.look("t1", id, wish) },
     ]);
     const { end } = session.begin("1", true);
     await call("computer_observe", { app: "Notes" });
@@ -981,7 +1096,7 @@ it("the floating window has a picture again after any window has changed hands",
   await call("computer_observe", { app: "Calculator" });
   await vi.advanceTimersByTimeAsync(10);
   await call("computer_observe", { app: "Notes" });
-  const [other, notes] = views.list("t1");
+  const [other, notes] = views.list("t1").views;
   start();
   await vi.advanceTimersByTimeAsync(2000);
   expect(shown).toEqual(["one"]);

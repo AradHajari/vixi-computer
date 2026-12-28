@@ -1,5 +1,6 @@
 // What every tool works with: the driver, the windows and who may use them, and the cursor the user sees in them.
 import type { Dock, Focus, WindowProbe } from "./appClient.ts";
+import type { Place } from "./closings.ts";
 import { setupActions, type ConsentStore } from "./consent.ts";
 import { WindowControl } from "./control.ts";
 import { linuxDisplay } from "./driver/linux.ts";
@@ -168,8 +169,8 @@ export class Desk {
   readonly windows: WindowDirectory;
   readonly hooks: ForegroundHooks;
   readonly memories = new Map<string, WindowMemory>();
-  /** A window has been closed. Its app may keep it, and open it again. */
-  onClosed: (windowId: number) => void = () => undefined;
+  /** Who else has something of a window, and hears first when it is closed, or let go of. */
+  readonly onEnd = new Set<(windowId: number, isClosed: boolean) => void>();
   /** Of Vixi's own input: one at a time gets to the app that sends it. */
   private readonly inputs = new Turns();
   private readonly gate: ForegroundGate;
@@ -216,9 +217,11 @@ export class Desk {
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;
     this.leases = new LeaseTable({ now: this.now });
-    // Meanwhile it may be closed, and opened again with something else in it: the pixels of its last picture mean nothing.
-    this.control = new WindowControl(this.overlay, (windowId) => {
-      for (const memory of this.memories.values()) memory.forgetShot(windowId);
+    // It may be closed then, and opened again with something else in it: the pixels of its last picture mean nothing.
+    this.control = new WindowControl(this.overlay, (window, isOver) => {
+      this.windows.closings.add(window);
+      for (const memory of this.memories.values()) memory.forgetShot(window.windowId);
+      if (isOver) this.tellEnd(window.windowId, false);
     });
     this.pointer = new Pointer(this.overlay, (windowId) => live.isWatching(windowId), this.words);
     this.windows = new WindowDirectory((tool) => this.system(tool, {}), this.platform);
@@ -274,16 +277,19 @@ export class Desk {
       await this.checkKeyboard(window);
       run.signal.throwIfAborted();
       this.checkStillOpen(window);
-      const closed = this.windows.closings.signal(window.windowId);
+      const closing = new AbortController();
+      const unwatch = this.windows.closings.watch(window, () => closing.abort());
       try {
-        await send(AbortSignal.any([run.signal, closed]));
+        await send(AbortSignal.any([run.signal, closing.signal]));
       } catch (error) {
         // It may be this very step that has closed the window. What was left of it had nowhere to go.
-        if (closed.aborted && !run.signal.aborted) return;
+        if (closing.signal.aborted && !run.signal.aborted) return;
         if (error instanceof PenError && error.code === "user_active") {
           throw new UserActiveError(error.message);
         }
         throw error;
+      } finally {
+        unwatch();
       }
     };
     const inTurn = async () => {
@@ -407,18 +413,28 @@ export class Desk {
     return (await this.windowsOf(args))[0]!;
   }
 
-  /** It has been closed. Its app may keep it, and open it again with something else in it. */
-  forget(windowId: number, appId = this.windows.knownAnywhere(windowId)?.appId): void {
-    for (const memory of this.memories.values()) memory.keep((one) => one.windowId !== windowId);
+  /**
+   * A window has been closed, whoever says so, and nobody has anything of it any more. Its app may keep it, and open it again
+   * with something else in it.
+   */
+  forget(window: Pick<AppWindow, "windowId" | "pid" | "appId">): void {
+    const { windowId, pid, appId } = window;
+    this.tellEnd(windowId, true);
+    if (this.control.pidOf(windowId) === pid) this.control.release(windowId);
+    for (const memory of this.memories.values())
+      memory.keep((one) => one.windowId !== windowId || one.pid !== pid);
     this.pointer.keep((id) => id !== windowId);
-    if (appId !== undefined) this.leases.release(undefined, leaseKey(appId, windowId));
-    this.windows.forget(windowId);
-    this.onClosed(windowId);
+    this.leases.release(undefined, leaseKey(appId, windowId));
+    this.windows.forget(window);
+  }
+
+  private tellEnd(windowId: number, isClosed: boolean): void {
+    for (const tell of this.onEnd) tell(windowId, isClosed);
   }
 
   /** Window ids are used again, and what was known of a closed window must not pass for the next one with its id. */
   private forgetClosed(gone: ReadonlyArray<AppWindow>): void {
-    for (const { windowId, appId } of gone) this.forget(windowId, appId);
+    for (const window of gone) this.forget(window);
     // One that is out of sight may be closed: when it is back, the agent has to look at it again.
     for (const memory of this.memories.values()) {
       memory.keep(({ windowId, pid }) => this.windows.known(windowId)?.pid === pid);
@@ -496,7 +512,9 @@ export class Desk {
 
   /** Whether the user has some window, or for writes another agent. */
   private checkFree(run: Run, { appId, windowId }: AppWindow, write: boolean): void {
-    const refusal = this.control.refusal(windowId);
+    const refusal = [windowId, ...this.windows.stripsOf(windowId)]
+      .map((id) => this.control.refusal(id))
+      .find(Boolean);
     if (refusal) throw new Refused(refusal);
     if (!write || this.leases.isFree(leaseKey(appId, windowId), run.caller.threadId)) return;
     throw new Refused(
@@ -637,42 +655,48 @@ export class Desk {
   }
 
   /** What was meant for a window before it was closed is not for the one that may have its id now. */
-  checkStillOpen({ windowId, closings }: AppWindow): void {
-    if (!this.windows.closings.isSince(closings, windowId)) return;
-    const message = `Window ${windowId} was closed or minimized meanwhile. List the windows again.`;
+  checkStillOpen(window: AppWindow): void {
+    if (!this.windows.closings.isSince(window.closings, window)) return;
+    const message = `Window ${window.windowId} may have been closed or minimized meanwhile. List the windows again.`;
     throw new Refused(fail("stale_observation", message));
   }
 
   /** The user wants the window: its app, which is kept behind theirs, may come to the front and stay there. */
   async bringForward(windowId: number): Promise<void> {
-    const wanted = this.windows.knownAnywhere(windowId);
+    const wanted = this.windows.itself(windowId);
     if (!wanted) return;
     // Before the app may come: a listing can take long. One that fails says nothing against the window.
     await Promise.race([this.windows.list().catch(() => undefined), pause(RAISE_MS)]);
-    const window = this.windows.knownAnywhere(windowId);
+    const window = this.windows.itself(windowId);
     if (window?.pid !== wanted.pid) return;
+    // One that is out of sight counts as closed for whoever had looked at it. It is still the one the user wants.
+    const target = { ...window, closings: this.windows.closings.count };
     const hold = await this.hooks.letForward(false).catch(() => undefined);
     const turn = new AbortController();
     // If it does not come, it stays where it is, and the user can still click on it.
-    const raised = this.putInFront(window, turn.signal).catch(() => undefined);
+    const raised = this.putInFront(target, turn.signal).catch(() => undefined);
     await Promise.race([raised, pause(FORWARD_MS)]);
     turn.abort();
     await hold?.end().catch(() => undefined);
   }
 
   private async putInFront(window: AppWindow, signal: AbortSignal): Promise<void> {
-    const raise = () => this.system("bring_to_front", windowArgs(window));
-    const front = { ...window, only: true };
+    // The app may be long in coming, and the window have been closed by then.
+    const beforeSend = async () => (signal.throwIfAborted(), this.checkStillOpen(window));
+    const raise = () => this.system("bring_to_front", windowArgs(window), { signal, beforeSend });
+    const restore = async () => {
+      await beforeSend();
+      await this.hooks.restore({ pid: window.pid, windowId: window.windowId, only: true });
+    };
     // On Windows the driver can reset the system's last input time: only when the call that also gives the focus back fails.
-    const raised = this.platform === "win32" ? this.hooks.restore(front).catch(raise) : raise();
+    const raised = this.platform === "win32" ? restore().catch(raise) : raise();
     raised.catch(() => undefined);
     const isMac = this.platform === "darwin";
     if (!isMac) await raised;
     for (const until = this.now() + RAISE_MS; this.now() < until; await pause(20, signal))
       if ((await this.hooks.frontmost())?.pid === window.pid) break;
     // On a Mac the driver has the app in front at once, and the window a second later. Only it brings back a minimized one.
-    if (isMac && !signal.aborted && this.windows.known(window.windowId))
-      await this.hooks.restore(front).catch(() => undefined);
+    if (isMac && this.windows.known(window.windowId)) await restore().catch(() => undefined);
     await raised;
   }
 }

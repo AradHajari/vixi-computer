@@ -18,13 +18,14 @@ export class Handoffs {
 
   constructor(desk: Desk) {
     this.desk = desk;
+    desk.onEnd.add((windowId, isClosed) => void (isClosed && this.end(windowId, "window_closed")));
   }
 
   waitingFor(windowId: number): boolean {
     return this.waiting.has(windowId);
   }
 
-  /** The user pressed Continue, or closed the window. */
+  /** The user pressed Continue, or the window has been closed. */
   end(windowId: number, end: End): void {
     this.waiting.get(windowId)?.end(end);
   }

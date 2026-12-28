@@ -10,7 +10,7 @@ import { isAlwaysAskReason } from "./consent.ts";
 import { startConsentPage, type ConsentPageHandle } from "./consentPage.ts";
 import { floatFor, isFloatOff, type FloatAnswer } from "./float.ts";
 import { createPreviewApp, isPerCall } from "./preview/app.ts";
-import type { Look, Source, View } from "./preview/session.ts";
+import type { Listing, Look, Source, View } from "./preview/session.ts";
 import type {
   ApprovalMode,
   CallerContext,
@@ -341,7 +341,13 @@ async function startChrome(path: string): Promise<Chrome | undefined> {
     const module = (await import(NodeURL.pathToFileURL(NodePath.resolve(path)).href)) as {
       startChrome(options: { preview: false }): Chrome;
     };
-    return module.startChrome({ preview: false });
+    const { source, handle, close } = module.startChrome({ preview: false });
+    const views = async () => {
+      const list: Listing | View[] = await source.views();
+      // Before 1.5.1 it does not say which tabs were closed.
+      return Array.isArray(list) ? { views: list, closed: [] } : list;
+    };
+    return { source: { ...source, views }, handle, close };
   } catch (error) {
     // The apps are of use without it.
     process.stderr.write(`vixi-computer: no Vixi for Chrome at ${path}: ${String(error)}\n`);
@@ -412,8 +418,8 @@ export async function runMcpServer(options: {
         ? ((await daemon.request(
             { method: "views.list", params: { threadId } },
             { timeoutMs: VIEWS_MS },
-          )) as View[])
-        : [],
+          )) as Listing)
+        : { views: [], closed: [] },
     look: async (view, wish) => {
       if (!daemon) return { state: "busy" };
       const params = { threadId, view, wish };

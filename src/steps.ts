@@ -885,12 +885,15 @@ export class StepRunner {
     const { desk } = this;
     const done = (failure?: Failure, foreground = false) => ({ failure, foreground });
     if (step.tool === "wait") return done(await this.wait(run, latest, step.args));
-    // The step before may have changed the window's size, and then the pixels of its picture mean nothing.
+    // The step before may have changed the window's size, and then the pixels of its picture mean nothing. But one that has
+    // been closed and opened again since the step began is another window.
     const now = () => {
       const current = desk.windows.known(window.windowId);
       if (!current || current.pid !== window.pid || current.appId !== window.appId)
         throw new WindowGone(window);
-      return current;
+      const target = { ...current, closings: window.closings };
+      desk.checkStillOpen(target);
+      return target;
     };
     if (step.tool === "draw") {
       if (!(await still())) return done(MOVED);

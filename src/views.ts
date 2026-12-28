@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Desk } from "./desk.ts";
 import type { Handoffs } from "./handoff.ts";
 import { isBlockedApp, isProtectedApp } from "./policy.ts";
-import type { Look, Picture, Seen, View, Wish } from "./preview/session.ts";
+import type { Listing, Look, Picture, Seen, View, Wish } from "./preview/session.ts";
 import { privateIn } from "./private.ts";
 import { Refused } from "./protocol.ts";
 import type { Reader } from "./reader.ts";
@@ -119,19 +119,18 @@ export class Views {
     this.handoffs = handoffs;
     this.camera = camera;
     this.reloadBlocked = reloadBlocked;
-    desk.onClosed = (windowId) => this.close(windowId);
+    desk.onEnd.add((windowId, isClosed) => this.end(windowId, isClosed));
   }
 
-  list(threadId: string): View[] {
-    if (!this.camera) return [];
-    for (const windowId of this.known.keys())
-      if (!this.desk.control.isHeld(windowId)) this.known.delete(windowId);
-    return this.windowsOf(threadId).map(({ window, known, at }): View => {
+  list(threadId: string): Listing {
+    if (!this.camera) return { views: [], closed: [] };
+    const views = this.windowsOf(threadId).map(({ window, known, at }): View => {
       const state = this.standing(known, window);
       // While the user has the window, what they open in it is theirs.
       if (state === "live") this.name(known, window, window.title);
       return { id: known.id, kind: "window", title: known.title ?? window.name, at, state };
     });
+    return { views, closed: [...this.closed] };
   }
 
   /** What a view looks like once that is no longer as in `seen`. */
@@ -198,7 +197,7 @@ export class Views {
         },
         signal,
       );
-      if (shot.gone && this.knownBy(id)) this.desk.forget(windowId);
+      if (shot.gone && this.knownBy(id)) this.desk.forget(window);
       // Meanwhile the user may have taken the window or blocked its app.
       if (!this.find(threadId, id)) return { state: this.closed.has(id) ? "gone" : "busy" };
       if (shot.locked) this.forget(known);
@@ -238,10 +237,11 @@ export class Views {
     return { state: "busy" };
   }
 
-  private close(windowId: number): void {
+  /** Whoever works in the window next has another view. */
+  private end(windowId: number, isClosed: boolean): void {
     const known = this.known.get(windowId);
-    if (!known) return;
     this.known.delete(windowId);
+    if (!known || !isClosed) return;
     this.closed.add(known.id);
     // Nobody asks for those from long ago.
     if (this.closed.size > MOST_CLOSED) this.closed.delete(this.closed.values().next().value!);
@@ -266,7 +266,7 @@ export class Views {
 
   private windowsOf(threadId: string): { window: AppWindow; known: Known; at: number }[] {
     return this.desk.control.usedBy(threadId).flatMap(({ windowId, pid, at }) => {
-      const window = this.desk.windows.knownAnywhere(windowId);
+      const window = this.desk.windows.itself(windowId);
       return window?.pid === pid ? [{ window, known: this.knownOf(windowId), at }] : [];
     });
   }
