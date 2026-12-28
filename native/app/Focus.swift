@@ -318,11 +318,8 @@ struct Focus {
     let empty = WindowProbe(
       blank: false, complete: false, documentKnown: false, cgTitle: nil, axTitle: nil,
       document: nil, parentDocument: nil, elements: [])
-    guard
-      let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], window) as? [[String: Any]])?
-        .first,
-      info[kCGWindowOwnerPID as String] as? pid_t == pid
-    else {
+    // Also of a minimized one, in which an agent may be at work.
+    guard let info = SkyLight.info(of: window), info[kCGWindowOwnerPID as String] as? pid_t == pid else {
       return empty
     }
     let cgTitle = info[kCGWindowName as String] as? String

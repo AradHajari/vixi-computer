@@ -259,7 +259,7 @@ export class Views {
 
   private windowsOf(threadId: string): { window: AppWindow; id: string; at: number }[] {
     return this.desk.control.usedBy(threadId).flatMap(({ windowId, pid, at }) => {
-      const window = this.desk.windows.known(windowId);
+      const window = this.desk.windows.knownAnywhere(windowId);
       const id = `${this.run}-${pid}-${windowId}`;
       return window?.pid === pid ? [{ window, id, at }] : [];
     });

@@ -106,6 +106,53 @@ describe("the windows of an agent's live preview", () => {
     expect(restore).toHaveBeenCalledTimes(2);
     expect(restore).toHaveBeenCalledWith(expect.objectContaining({ pid: 100, windowId: 11 }));
     expect(w.of("bring_to_front")).toEqual([]);
+    restore.mockRejectedValue(new Error("could not bring window to front"));
+    expect(w.views.show("t1", id)).toBe(true);
+    await settle();
+    expect(w.of("bring_to_front")).toMatchObject([{ pid: 100, window_id: 11 }]);
+  });
+
+  it("stay while the user has minimized them, and go when they are closed", async () => {
+    // macOS has a minimized window on no Space, and so it has one that its app has closed and kept.
+    const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };
+    const other = { ...seen, window_id: 21, pid: 200, title: "Calculator" };
+    let notes = { ...seen, window_id: 11, pid: 100, title: "Groceries", is_on_screen: true };
+    const w = desktop({
+      tools: { list_windows: () => answer({ windows: [notes, other].filter((one) => one.pid) }) },
+    });
+    await w.call("computer_observe", { app: "Notes" });
+    const { id } = w.list()[0]!;
+    notes = { ...notes, is_on_screen: false, space_ids: [] };
+    for (let listings = 0; listings < 2; listings++) {
+      const listed = await w.call("computer_list");
+      expect(JSON.stringify(listed)).not.toContain("Groceries");
+      expect(w.list()).toMatchObject([{ id, title: "Groceries", state: "live" }]);
+      expect(await w.look(id)).toMatchObject({ state: "live" });
+    }
+    expect(w.views.show("t1", id)).toBe(true);
+    await settle();
+    expect(w.of("bring_to_front")).toMatchObject([{ pid: 100, window_id: 11 }]);
+    w.press({ event: "window_closed", windowId: 11 });
+    expect(w.list()).toEqual([]);
+    expect(await w.look(id)).toEqual({ state: "gone" });
+  });
+
+  it.each([
+    ["the app no longer has them", 0],
+    ["their number belongs to another app", 300],
+  ])("go when %s", async (_, pid) => {
+    const seen = { layer: 0, title: "Groceries", space_ids: [1] };
+    const other = { ...seen, window_id: 21, pid: 200 };
+    let notes = { ...seen, window_id: 11, pid: 100, is_on_screen: true };
+    const w = desktop({
+      tools: { list_windows: () => answer({ windows: [notes, other].filter((one) => one.pid) }) },
+    });
+    await w.call("computer_observe", { app: "Notes" });
+    const { id } = w.list()[0]!;
+    notes = { ...notes, pid, is_on_screen: false, space_ids: [] };
+    await w.call("computer_list");
+    expect(w.list()).toEqual([]);
+    expect(await w.look(id)).toEqual({ state: "gone" });
   });
 
   it("have no picture and keep their name while the user has them", async () => {

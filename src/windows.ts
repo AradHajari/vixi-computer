@@ -152,6 +152,8 @@ export function mainFirst(raw: unknown): RawWindow[] {
 export class WindowDirectory {
   /** Selectable windows of the last listing, blocked apps included (fullscreen toolbar strips excluded). */
   private targets = new Map<number, AppWindow>();
+  /** Those that the apps still have, but that no longer count as open: minimized, or closed and kept. */
+  private outOfSight = new Map<number, AppWindow>();
   /** Raw shown windows of the last listing (including strips) so full-screen privacy checks stay complete. */
   private rawShown: AppWindow[] = [];
   /** Maps macOS fullscreen toolbar strip windowIds to their owning main content windowId. */
@@ -179,6 +181,11 @@ export class WindowDirectory {
     if (direct) return direct;
     const ownerId = this.stripOwners.get(windowId);
     return ownerId === undefined ? undefined : this.targets.get(ownerId);
+  }
+
+  /** The same, also of one that is out of sight: an agent goes on working in a window that the user has minimized. */
+  knownAnywhere(windowId: number): AppWindow | undefined {
+    return this.known(windowId) ?? this.outOfSight.get(windowId);
   }
 
   /** All windows currently known from the last listing. */
@@ -269,6 +276,13 @@ export class WindowDirectory {
     if (seq >= this.committedListing) {
       this.committedListing = seq;
       this.front = pid === undefined ? undefined : { pid, windowId };
+      const outOfSight = new Map<number, AppWindow>();
+      for (const { window_id: id, pid } of windowsResult.data.windows as RawWindow[]) {
+        if (id === undefined || targets.has(id) || stripOwners.has(id)) continue;
+        const before = this.targets.get(id) ?? this.outOfSight.get(id);
+        if (before?.pid === pid) outOfSight.set(id, { ...before!, isShown: false });
+      }
+      this.outOfSight = outOfSight;
       this.targets = targets;
       this.rawShown = rawShown;
       this.stripOwners = stripOwners;

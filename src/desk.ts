@@ -389,9 +389,9 @@ export class Desk {
   /** Window ids are used again, and what was known of a closed window must not pass for the next one with its id. */
   private forgetClosed(): void {
     for (const memory of this.memories.values()) {
-      memory.keep(({ windowId, pid }) => this.windows.known(windowId)?.pid === pid);
+      memory.keep(({ windowId, pid }) => this.windows.knownAnywhere(windowId)?.pid === pid);
     }
-    this.pointer.keep((windowId) => this.windows.known(windowId) !== undefined);
+    this.pointer.keep((windowId) => this.windows.knownAnywhere(windowId) !== undefined);
     // Prune PID-keyed caches for processes that no longer have any live windows so PID reuse stays clean.
     const livePids = new Set(this.windows.listCached().map((w) => w.pid));
     if (livePids.size > 0) {
@@ -605,14 +605,11 @@ export class Desk {
   }
 
   bringForward(windowId: number): void {
-    const window = this.windows.known(windowId);
+    const window = this.windows.knownAnywhere(windowId);
     if (!window) return;
-    // The Windows driver's bring_to_front can reset the system's last input time.
-    // For Take over and the preview, use the same native call as focus restoration.
-    const raised =
-      this.platform === "win32"
-        ? this.hooks.restore(window)
-        : this.system("bring_to_front", windowArgs(window));
+    const raise = () => this.system("bring_to_front", windowArgs(window));
+    // On Windows that can reset the system's last input time: only when the call that also gives the focus back fails.
+    const raised = this.platform === "win32" ? this.hooks.restore(window).catch(raise) : raise();
     void raised.catch(() => undefined);
   }
 }
