@@ -113,6 +113,11 @@ final class Session {
   var needsEveryFrame: Bool { isShown && isHere || CACurrentMediaTime() - changedAt < Self.away }
   func look() { if !isAsking { follow(.frame) } }
 
+  /// Its windows, for the window server to tell of them too.
+  var ours: [UInt32] { [glass, bar.panel, banner.panel].map { UInt32($0.windowNumber) } }
+  /// One of them came to a Space or left it. If macOS did that, it may be the one that the user is in.
+  func panelMoved() { if isShown { follow(.frame) } }
+
   /// Follows the window. It does not wait for the answer: while macOS takes a window to full screen that can take half a
   /// second, and the event that says so has to be heard.
   func follow(_ change: WindowServer.Change) {
@@ -160,6 +165,7 @@ final class Session {
       fit(now.frame)
     }
     cursor.scale = glass.backingScaleFactor
+    cursor.barWidth = bar.panel.frame.width
     let areThere = panels.allSatisfy { isThere($0, look) }
     // The order of the windows comes with the answer. Asked for here, it could keep the overlay from hearing that macOS takes
     // the window to full screen: only when it is needed now, and otherwise not while the window is being dragged.

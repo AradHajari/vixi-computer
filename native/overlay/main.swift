@@ -21,7 +21,10 @@ final class Overlay: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     WindowServer.listen { [weak self] window, change in
       guard let self else { return }
-      if let window { self.sessions[window]?.follow(change) } else { self.follow() }
+      guard let window else { return self.follow() }
+      if let session = self.sessions[window] { return session.follow(change) }
+      guard change == .surroundings || change == .gone else { return }
+      self.sessions.values.first { $0.ours.contains(window) }?.panelMoved()
     }
     let workspace = NSWorkspace.shared.notificationCenter
     for name in [
@@ -74,7 +77,7 @@ final class Overlay: NSObject, NSApplicationDelegate {
     session.interactive(isInteractive)
     session.onFollowed = { [weak self] in self?.schedule() }
     sessions[id] = session
-    WindowServer.watch(Array(sessions.keys))
+    watch()
     session.open()
     schedule()
     return session
@@ -83,9 +86,11 @@ final class Overlay: NSObject, NSApplicationDelegate {
   private func close(_ id: UInt32) {
     missing[id] = nil
     sessions.removeValue(forKey: id)?.close()
-    WindowServer.watch(Array(sessions.keys))
+    watch()
     schedule()
   }
+
+  private func watch() { WindowServer.watch(sessions.flatMap { [$0.key] + $0.value.ours }) }
 
   /// Looks at everything.
   private func follow() {

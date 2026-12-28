@@ -8,8 +8,6 @@ private let arrowReach: CGFloat = 18
 /// Below this the label of the resting cursor would lie under the bar, so it rests above the bar.
 private let narrowWidth: CGFloat = 800
 private let barClearance: CGFloat = 60
-/// With its buttons, in the middle.
-private let barWidth: CGFloat = 360
 private let backDelay = 0.6
 private let liveHold = 0.9
 private let fadeDelay = 3.0
@@ -25,6 +23,8 @@ private let repeatBeat = 0.08
 final class Cursor {
   let layer = CALayer()
   var strings = Strings()
+  /// Of Vixi's bar, in the middle at the bottom.
+  var barWidth: CGFloat = 0
 
   private let halo = CAShapeLayer()
   private let haloRing = CAShapeLayer()

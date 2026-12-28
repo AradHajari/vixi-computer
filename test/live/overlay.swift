@@ -37,7 +37,8 @@ private func scene(
   // While a recording begins, the window server is silent for up to half a second, and nobody can hide anything.
   pause(0.8)
   let panels = overlay.panels(on: window)
-  let hasBorder = panels.first.map { Desk.seen($0).isVisible && Desk.spaces(of: $0).contains(Desk.here) } == true
+  let hasBorder = { panels.first.map { Desk.seen($0).isVisible && Desk.spaces(of: $0).contains(Desk.here) } == true }
+  let hadBorder = hasBorder()
   let watch = Watch(window.id, panels)
   pause(0.1)
   act()
@@ -55,7 +56,7 @@ private func scene(
       + " | missing \(ms(worst.bare.most)), behind \(ms(worst.behind)), under it \(ms(worst.under.most))"
       + " | \(worst.looks) looks, \(ms(worst.gap)) apart at most", alone <= limit && amiss <= late)
   let isSeen = Desk.seen(window.id).isVisible && Desk.spaces(of: window.id).contains(Desk.here)
-  let hasSeenIt = film.count > 0 && film.hasWindow == isSeen && (film.hasSeenBorder || !hasBorder)
+  let hasSeenIt = film.count > 0 && film.hasWindow == isSeen && (film.hasSeenBorder || !hadBorder && !hasBorder())
   check("\(name): the film has seen it", hasSeenIt)
   if !hasSeenIt { save(film.end, as: "\(name) end") }
   save(film.worst?.image, as: "\(name) alone")
