@@ -128,11 +128,23 @@ private func checkOutOfSight(_ name: String) {
   check("\(name): nobody says that the window is closed", overlay.heard("window_closed") == nil)
 }
 
+/// In a window as narrow as Calculator's the bar has its buttons, and nothing of a title that nobody could read.
+private func checkNarrow() {
+  window.does("size 230 560")
+  pause(0.3)
+  let bar = Desk.seen(overlay.panels(on: window)).first { $0.frame.height == 44 }?.frame.width ?? 0
+  save(bitmap(look(at: window, overlay))?.cgImage, as: "narrow")
+  check("narrow: the bar is \(Int(bar)) points wide, as its buttons are", bar > 100 && bar < 205)
+  window.does("size 900 560")
+  pause(0.3)
+}
+
 private func checkInPlace() {
   overlay.use(window)
   wait { overlay.panels(on: window).count == 3 }
   wait { overlay.panels(on: window).first.map { Desk.seen($0).isVisible } == true }
   pause(0.3)
+  checkNarrow()
   window.does("cover")
   pause(0.2)
   checkPicture("here")
