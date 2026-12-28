@@ -339,6 +339,20 @@ private func checkElsewhere() {
   checkPicture("elsewhere")
   startAgain("started while it is elsewhere", [home])
 
+  if AXIsProcessTrusted() {
+    KeyWindow.bringForward(window.pid, window.id)
+    pause(0.8)
+    check("a window that Vixi puts back in front takes nobody to another Space", Desk.here == other)
+    KeyWindow.bringForward(window.pid, window.id, only: true)
+    let hasCome = wait(1.5) { Desk.here == home && overlay.panels(on: window).first.map { Desk.seen($0).isVisible } == true }
+    check("a window the user asks for takes them to its Space, also from a full screen of the same app", hasCome)
+    window.does("there")
+    wait(2) { Desk.here == other }
+    pause(0.4)
+  } else {
+    skip("a window the user asks for on another Space: this terminal has no permission for Accessibility")
+  }
+
   var hasGone = true
   scene("the user goes there and back", after: 0.8) {
     for _ in 0..<3 {

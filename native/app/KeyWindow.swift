@@ -156,7 +156,8 @@ enum KeyWindow {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     let windows: [AXUIElement] = app.value(kAXWindowsAttribute) ?? []
-    let own = windows.first { $0.windowNumber == window }
+    // The user is taken to another Space only for a window they asked for.
+    let own = windows.first { $0.windowNumber == window } ?? (only ? Focus.window(window, of: pid) : nil)
     own.map { _ = AXUIElementPerformAction($0, kAXRaiseAction as CFString) }
   }
 }

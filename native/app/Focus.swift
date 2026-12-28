@@ -117,6 +117,11 @@ struct Focus {
     return nil
   }
 
+  /// A window of an app, also one on another Space, of which the app's own list says nothing.
+  static func window(_ window: CGWindowID, of pid: pid_t) -> AXUIElement? {
+    resolveAXWindow(pid: pid, window: window, app: AXUIElementCreateApplication(pid))?.win
+  }
+
   private static func resolveAXWindow(pid: pid_t, window: CGWindowID, app: AXUIElement)
     -> ResolvedWindow?
   {
