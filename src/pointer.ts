@@ -7,6 +7,8 @@ import { ENGLISH, type Words } from "./words.ts";
 const MAX_WAIT_MS = 800;
 const REPEAT_MS = 1500;
 const STILL_AFTER_MS = 4000;
+/** What a step does is said this long: about a glide, and long enough to read. A status is shown again before that. */
+const SAID_MS = 2000;
 
 export type Wait = (ms: number) => Promise<void>;
 
@@ -15,7 +17,7 @@ export class Pointer {
   /** Whether a remote viewer watches the window, which counts as visible too. */
   private readonly watched: (windowId: number) => boolean;
   private readonly words: Words;
-  private readonly last = new Map<number, CursorMessage & { seq: number }>();
+  private readonly last = new Map<number, CursorMessage & { seq: number; shownAt: number }>();
   private seq = 0;
 
   constructor(overlay: Overlay, watched: (windowId: number) => boolean, words: Words = ENGLISH) {
@@ -64,12 +66,18 @@ export class Pointer {
     return this.last.get(windowId);
   }
 
+  /** What the agent is doing in the window, or has just done, as the window itself says. */
+  doing(windowId: number): string | undefined {
+    const { label, shownAt = -Infinity } = this.last.get(windowId) ?? {};
+    return performance.now() - shownAt < SAID_MS ? label : undefined;
+  }
+
   /** Forgets every window but some. */
   keep(isOpen: (windowId: number) => boolean): void {
     for (const windowId of this.last.keys()) if (!isOpen(windowId)) this.last.delete(windowId);
   }
 
   private remember(windowId: number, message: CursorMessage): void {
-    this.last.set(windowId, { ...message, seq: ++this.seq });
+    this.last.set(windowId, { ...message, seq: ++this.seq, shownAt: performance.now() });
   }
 }

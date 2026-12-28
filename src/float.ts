@@ -146,7 +146,11 @@ export function floatFor(
       const picture = isSame ? look.picture : undefined;
       const isLost = look?.state === "lost";
       const mustClear = shown !== undefined && shown !== now.view?.id && !session.mayKeep(shown);
-      const answer = await say({ ...now, isLost, mustClear, ...(picture ? { picture } : {}) });
+      // There is room for one line, and the picture shows which tab or window it is.
+      const doing = isSame && !isLost ? look.doing : undefined;
+      const view = now.view && { ...now.view, title: doing ?? now.view.title };
+      const state = { ...now, ...(view ? { view } : {}), isLost, mustClear };
+      const answer = await say({ ...state, ...(picture ? { picture } : {}) });
       hasSaid = true;
       if (answer.opened) void session.show(answer.opened).catch(() => undefined);
       // Unless the agent has started something else just now.

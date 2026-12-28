@@ -90,10 +90,10 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
   started.
 - A look is answered once the window is no longer as in `seen`, at the latest after `ms`. While things
   move, a picture is at most `px` pixels wide, as many as somebody can see of it.
-- Its answer is `{ state: "live", hash, sharp, picture? }` or `{ state }` with `held`, `private`,
+- Its answer is `{ state: "live", hash, sharp, picture?, doing? }` or `{ state }` with `held`, `private`,
   `gone` (its window has been closed) or `busy` (no telling at the moment). A window that is opened again
   is another view, whatever its number. Without `picture` it still looks as in `seen`,
-  which is `{ hash, sharp }`.
+  which is `{ hash, sharp }`. `doing` is what the cursor says there, such as "Clicking Save", up to 2 s after it said so.
 - A picture leaves the daemon only while Vixi has the window, and only after a check for private
   files under the title and document the window has in it. One made while the user took over is thrown
   away.
@@ -128,6 +128,7 @@ and, of a tab on top in its window, `bounds`: left, top, width and height on the
   window that the session has no longer, or in which something private has been found since.
 - When the agent has closed the last view, the server is silent until there is another: if that comes
   within those 2 s, the floating window stays.
+- Its title gives way to what the agent is doing, for as long as `doing` does.
 - × hides it until the session's next `card`, the one after that of the view shown. `vixi-computer float off` leaves the file
   `no-floating-window` in Vixi's folder, and no window appears until `float on`.
 

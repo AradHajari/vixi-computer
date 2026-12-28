@@ -159,13 +159,18 @@ function server() {
         await new Promise((resolve) => setTimeout(resolve, 20));
       const isNew = seen?.hash !== picture;
       const data = { mime: "image/jpeg", data: picture } as const;
-      return { state: "live", hash: picture, sharp: false, ...(isNew ? { picture: data } : {}) };
+      return {
+        ...{ state: "live", hash: picture, sharp: false },
+        ...(isNew ? { picture: data } : {}),
+        ...(doing ? { doing } : {}),
+      };
     }),
     show,
   };
   const session = new PreviewSession([source]);
   let closed: string[] = [];
   let answer: FloatAnswer = { wants: false };
+  let doing: string | undefined;
   const said: Array<Parameters<Parameters<typeof floatFor>[1]>[0]> = [];
   const start = floatFor(session, async (now) => {
     said.push(now);
@@ -189,7 +194,9 @@ function server() {
       views?: View[];
       closed?: string[];
       isBroken?: boolean;
+      doing?: string | undefined;
     }) => {
+      if ("doing" in next) ({ doing } = next);
       closed = next.closed ?? closed;
       isBroken = next.isBroken ?? isBroken;
       answer = next.answer ?? answer;
@@ -303,6 +310,20 @@ it.each([
   set({ views: [of("w", now, "held"), of("x", now + 1), of("y", now + 2)] });
   await vi.advanceTimersByTimeAsync(600);
   expect(said.find(({ view }) => view?.id === "y")).toMatchObject({ mustClear: true });
+});
+
+it("says what the agent is doing in place of the title, while it is wanted", async () => {
+  const { start, said, set } = server();
+  set({ doing: "Clicking Save" });
+  start();
+  await vi.advanceTimersByTimeAsync(600);
+  expect(said.at(-1)!.view!.title).toBe("Notes");
+  set({ answer: { wants: true } });
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(said.at(-1)!.view!.title).toBe("Clicking Save");
+  set({ doing: undefined });
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(said.at(-1)!.view!.title).toBe("Notes");
 });
 
 it("is silent between a window that was closed and the next one", async () => {

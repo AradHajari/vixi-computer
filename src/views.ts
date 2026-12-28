@@ -232,7 +232,14 @@ export class Views {
       this.name(known, window, title);
       const picture = data !== undefined &&
         mime && { mime, data, era, ...(width ? { width } : {}), ...(corner ? { corner } : {}) };
-      return { state: "live", hash: `${era}.${hash}`, sharp, ...(picture ? { picture } : {}) };
+      const doing = this.desk.pointer.doing(windowId);
+      return {
+        state: "live",
+        hash: `${era}.${hash}`,
+        sharp,
+        ...(picture ? { picture } : {}),
+        ...(doing ? { doing } : {}),
+      };
     }
     return { state: "busy" };
   }

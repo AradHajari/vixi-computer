@@ -88,7 +88,11 @@ describe("the windows of an agent's live preview", () => {
       hash: "one",
       sharp: false,
       picture: { mime: "image/jpeg", data: "one", era: views.eraOf(notes!.id) },
+      doing: "Reading the window",
     });
+    // For as long as it can be read, not for as long as nothing else happens.
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await look(notes!.id)).not.toHaveProperty("doing");
     expect(list("t2")).toEqual([]);
     // Only of a closed window may whoever has its last picture keep it.
     expect(await look(notes!.id, "t2")).toEqual({ state: "busy" });
