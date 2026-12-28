@@ -51,15 +51,17 @@ function daemon() {
   const shown: string[] = [];
   const isPrivate = vi.fn(() => false);
   const eraOf = vi.fn(() => "1");
+  const doing = vi.fn<(threadId: string, id: string) => string | undefined>(() => undefined);
   const floats = new Floats(overlay, {
     shown: (_, id) => windows.get(id),
     show: (_, id) => windows.has(id) && shown.push(id) > 0,
+    doing,
     isPrivate,
     eraOf,
   });
   const press = (action: "open" | "close" | "off", view = "w", card = 1) =>
     emit({ event: "float_button", chat: "a", card, view, action });
-  return { floats, heard, press, windows, shown, isPrivate, eraOf };
+  return { floats, heard, press, windows, shown, doing, isPrivate, eraOf };
 }
 const picture = { mime: "image/jpeg", data: "one", era: "1" } as const;
 
@@ -109,16 +111,20 @@ it("passes on no picture of a window in which something private has been found s
   expect(heard).toHaveLength(4);
 });
 
-it("has what the agent is doing in place of the title, unless it was in a window that has changed hands", async () => {
-  const { floats, heard, eraOf, isPrivate } = daemon();
+it("has what the agent is doing in place of the title: in a tab as the browser says, in a window as it is just now", async () => {
+  const { floats, heard, doing, isPrivate } = daemon();
   const title = async (more: object) => {
-    await floats.say({ ...state, doing: "Typing in To", ...more });
+    await floats.say({ ...state, ...more });
     return heard.at(-1)![1]!.title;
   };
-  expect(await title({ picture })).toBe("Typing in To");
-  expect(await title({ doing: undefined })).toBe("Notes");
-  eraOf.mockReturnValue("2");
-  expect(await title({ picture })).toBe("Notes");
+  const tab = { ...view, id: "t", kind: "tab" } as const;
+  expect(await title({ view: tab, doing: "Clicking Tea" })).toBe("Clicking Tea");
+  expect(await title({ view: tab })).toBe("Notes");
+  // The server's last look may be from before the user had the window.
+  expect(await title({ doing: "Typing in To" })).toBe("Notes");
+  doing.mockReturnValue("Clicking Save");
+  expect(await title({ doing: "Typing in To", picture })).toBe("Clicking Save");
+  expect(doing).toHaveBeenLastCalledWith("a", "w");
   isPrivate.mockReturnValue(true);
   expect(await title({})).toBe("Notes");
 });

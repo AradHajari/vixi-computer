@@ -21,7 +21,7 @@ export interface FloatState extends Glance {
   readonly isLost: boolean;
   /** The user has what it was about before, or it is not Vixi's any more: no picture of it may stay until the next one. */
   readonly mustClear?: boolean;
-  /** What the agent is doing in the view. */
+  /** What the agent is doing in the tab. Of a window the daemon knows better. */
   readonly doing?: string;
   /** A new picture of the view, once `wants` has been answered. */
   readonly picture?: Picture;
@@ -56,7 +56,7 @@ export function setFloat(on: boolean): void {
 /** The daemon's side: passes on what the sessions say, except for those the user has sent away. */
 export class Floats {
   private readonly overlay: Overlay;
-  private readonly views: Pick<Views, "shown" | "show" | "isPrivate" | "eraOf">;
+  private readonly views: Pick<Views, "shown" | "show" | "doing" | "isPrivate" | "eraOf">;
   /** The card of each session whose window the user has closed: it stays away until the next one. */
   private readonly closed = new Map<string, number>();
   private readonly opened = new Map<string, string>();
@@ -78,7 +78,6 @@ export class Floats {
 
   async say(state: FloatState): Promise<FloatAnswer> {
     const { threadId, from, card, isOver, isWatched, isLost, hasCard, view, picture } = state;
-    const { doing } = state;
     const opened = this.opened.get(threadId);
     this.opened.delete(threadId);
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
@@ -101,7 +100,8 @@ export class Floats {
     // Also when there is another picture: the overlay may not show that one yet.
     if ((isPrivate || state.mustClear) && this.told.get(threadId)) this.clear(threadId);
     // There is room for one line, and the picture shows which tab or window it is.
-    const title = doing && !isPrivate && !isPast ? doing : about.title;
+    const doing = window ? this.views.doing(threadId, id) : state.doing;
+    const title = (!isPrivate && doing) || about.title;
     const message = { ...who, ...about, title, view: id, isLost, pid, windowId, picture: shown };
     this.told.set(threadId, !isPrivate && (!!shown || !!this.told.get(threadId)));
     const wants = await this.overlay.float(threadId, message);

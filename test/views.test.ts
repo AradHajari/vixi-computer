@@ -705,7 +705,7 @@ describe("what is said of one", () => {
       return look.state === "live" ? look.doing : look.state;
     };
     expect(await doing()).toBe("Reading the window");
-    return { ...w, read, doing };
+    return { ...w, id, read, doing };
   };
 
   it("is what its own agent does there, not another one's", async () => {
@@ -717,8 +717,11 @@ describe("what is said of one", () => {
 
   it("is over once the user has had it, however short, or let Vixi go of it", async () => {
     for (const buttons of [["takeover", "handback"], ["stop", "handback"], ["dismiss"]] as const) {
-      const { press: event, read, doing, list } = await start();
+      const { press: event, read, doing, list, views, id } = await start();
+      expect(views.doing("t1", id)).toBe("Reading the window");
       for (const action of buttons) event({ event: "button", windowId: 11, action });
+      // The floating window asks in between, while no picture can be made.
+      expect(views.doing("t1", id)).toBeUndefined();
       if (buttons.length > 1) expect(await doing()).toBeUndefined();
       else expect(list()).toEqual([]);
       await read();

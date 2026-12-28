@@ -256,6 +256,12 @@ export class Views {
     if (this.closed.size > MOST_CLOSED) this.closed.delete(this.closed.values().next().value!);
   }
 
+  /** What the agent is doing in the window just now, whatever the last picture was made of. */
+  doing(threadId: string, id: string): string | undefined {
+    const found = this.find(threadId, id);
+    return found && this.desk.pointer.doing(found.window.windowId, threadId);
+  }
+
   /** Brings its window to the front. Whether there is one. */
   show(threadId: string, id: string): boolean {
     const found = this.find(threadId, id);
