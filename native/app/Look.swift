@@ -44,7 +44,7 @@ struct Look {
       let now = CACurrentMediaTime()
       // One that is out may be closed, or on its way to full screen. If it does not come back, the overlay tells the daemon.
       let isKept = SkyLight.isKept(request.windowId, pid: request.pid)
-      let shot = isKept ? Shot(request) : nil
+      let shot = isKept ? Shot(request, info) : nil
       // Behind the lock screen there is nothing to see, and nobody to say that it may be shown. It may have come up just now.
       guard isLocked == false else { return ["locked": true] }
       guard let shot else {
@@ -82,7 +82,8 @@ struct Look {
     return [:]
   }
 
-  /// The window with what belongs to it, the front one first, and where they are: all of it at one moment.
+  /// The window with what belongs to it, the front one first, and where they are at one moment. Whose they are macOS says a
+  /// little earlier or later.
   private struct Group {
     let title: String?
     let isHere: Bool
@@ -92,8 +93,8 @@ struct Look {
     let window: CGRect
 
     /// Nothing else is in it: another window of the same app is not Vixi's to show.
-    init?(_ request: Request) {
-      guard let info = SkyLight.info(of: request.windowId) else { return nil }
+    init?(_ request: Request, _ info: [String: Any]? = nil) {
+      guard let info = info ?? SkyLight.info(of: request.windowId) else { return nil }
       isHere = info[kCGWindowIsOnscreen as String] as? Bool == true
       // On a Space the user is not in there is no telling what is above it.
       let list: CGWindowListOption = isHere ? [.optionOnScreenAboveWindow, .optionIncludingWindow] : .optionAll
@@ -138,11 +139,12 @@ struct Look {
     /// whole pixels.
     func place(in picture: CGImage) -> CGRect? {
       let scale = (Double(picture.width) / whole.width).rounded()
-      guard abs(whole.width * scale - Double(picture.width)) <= 1, abs(whole.height * scale - Double(picture.height)) <= 1
+      guard abs(whole.width * scale - Double(picture.width)) < 1, abs(whole.height * scale - Double(picture.height)) < 1
       else { return nil }
       let (left, right) = (((window.minX - whole.minX) * scale).rounded(), ((window.maxX - whole.minX) * scale).rounded())
       let (top, bottom) = (((window.minY - whole.minY) * scale).rounded(), ((window.maxY - whole.minY) * scale).rounded())
-      return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+      let place = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+      return CGRect(x: 0, y: 0, width: picture.width, height: picture.height).contains(place) ? place : nil
     }
   }
 
@@ -155,8 +157,8 @@ struct Look {
     private let image: CGImage
     private let bytes: CFData
 
-    init?(_ request: Request) {
-      guard let before = Group(request) else { return nil }
+    init?(_ request: Request, _ info: [String: Any]) {
+      guard let before = Group(request, info) else { return nil }
       // Quartz wants bare numbers.
       var ids = before.ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
       guard let windows = CFArrayCreate(nil, &ids, ids.count, nil),
@@ -164,17 +166,17 @@ struct Look {
         // window that reaches over its edge.
         let picture = CGImage(
           windowListFromArrayScreenBounds: .null, windowArray: windows, imageOption: [.boundsIgnoreFraming, .bestResolution]),
-        let after = Group(request)
+        let after = Group(request), after.ids == before.ids
       else { return nil }
       // They were as before or as after. If it can be both, it has to be the same part of the picture.
-      let places = [before, after].compactMap { $0.place(in: picture) }
-      guard let place = places.first, place == places.last, let image = Self.cut(picture, to: place),
+      let fitting = [before, after].compactMap { group in group.place(in: picture).map { (group: group, place: $0) } }
+      guard let (group, place) = fitting.first, place == fitting.last?.place, let image = Self.cut(picture, to: place),
         image.width > 1, image.bitsPerPixel == 32, let bytes = image.dataProvider?.data
       else { return nil }
       // While its Space slides in, macOS may draw it somewhere else than it says, and an edge of the picture is empty.
-      if after.isHere, Self.hasEmptyEdge(image, bytes), SkyLight.isBesideItsPlace(request.windowId) { return nil }
-      title = after.title
-      width = after.window.width
+      if group.isHere, Self.hasEmptyEdge(image, bytes), SkyLight.isBesideItsPlace(request.windowId) { return nil }
+      title = group.title
+      width = group.window.width
       self.image = image
       self.bytes = bytes
       hash = Self.hash(image, bytes)

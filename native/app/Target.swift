@@ -125,10 +125,10 @@ enum SkyLight {
   }
 
   /// Whether macOS draws a window beside its place, as it does while its Space slides in or away. One that is only moved is
-  /// drawn where it is.
+  /// drawn where it is, and so is one of which macOS says anything else.
   static func isBesideItsPlace(_ window: CGWindowID) -> Bool {
-    guard let bounds, let screenRect else { return false }
-    return read(window) { abs(bounds($0).minX - screenRect($0).minX) > 1 || abs(bounds($0).minY - screenRect($0).minY) > 1 } ?? false
+    guard let bounds, let screenRect, let (its, drawn) = read(window, { (bounds($0), screenRect($0)) }) else { return false }
+    return !its.isEmpty && its.size == drawn.size && (abs(its.minX - drawn.minX) > 1 || abs(its.minY - drawn.minY) > 1)
   }
 
   /// The windows that belong to one: its sheets, popovers and toolbars.

@@ -94,13 +94,13 @@ private func checkWhole(_ name: String, _ act: () -> Bool) {
   // Nothing at all is white in a JPEG.
   window.does("grey")
   pause(0.3)
-  let looks = Looks(at: window, overlay)
+  let looks = Looks(at: window, overlay, px: nil)
   pause(0.2)
   let start = CACurrentMediaTime()
   let hasHappened = act()
   let end = CACurrentMediaTime()
   pause(0.6)
-  let all = looks.end()
+  let (all, gap) = looks.end()
   window.does("white")
   let cut = all.filter { isCut($0.answer) }
   let meanwhile = all.filter { (start...end).contains($0.at) }.count
@@ -108,20 +108,18 @@ private func checkWhole(_ name: String, _ act: () -> Bool) {
   save(cut.first.flatMap { bitmap($0.answer) }?.cgImage, as: "\(name) cut off")
   // The card says that it is reconnecting after 3 s without any.
   check(
-    "\(name): \(cut.count) of \(all.count) pictures are cut off, \(meanwhile) of them are from meanwhile, \(Int(gap(all) * 1000)) ms"
+    "\(name): \(cut.count) of \(all.count) pictures are cut off, \(meanwhile) of them are from meanwhile, \(Int(gap * 1000)) ms"
       + " without one at most, and one \(Int(next * 1000)) ms after the end",
-    hasHappened && meanwhile >= 2 && cut.isEmpty && gap(all) < 1 && next <= 0.2)
+    hasHappened && meanwhile >= 2 && cut.isEmpty && gap < 1 && next <= 0.2)
   if !hasHappened { print("     it has not happened") }
 }
-private func gap(_ all: [(at: Double, answer: [String: Any?])]) -> Double {
-  zip(all, all.dropFirst()).map { $1.at - $0.at }.max() ?? 99
-}
+/// In a picture with all its pixels: a strip of one is enough.
 private func isCut(_ answer: [String: Any?]) -> Bool {
   guard let bitmap = bitmap(answer) else { return true }
   let (width, height) = (bitmap.pixelsWide, bitmap.pixelsHigh)
-  return [(2, height / 2), (width - 3, height / 2), (width / 3, 2), (width / 3, height - 3)].contains { x, y in
+  return [(0, height / 2), (width - 1, height / 2), (width / 3, 0), (width / 3, height - 1)].contains { x, y in
     let color = bitmap.colorAt(x: x, y: y)!
-    return min(color.redComponent, color.greenComponent, color.blueComponent) > 0.95
+    return min(color.redComponent, color.greenComponent, color.blueComponent) > 0.8
   }
 }
 private func moveFast() {
@@ -150,12 +148,13 @@ private func checkMoved() {
     }
   }
   window.does("hollow")
-  let looks = Looks(at: window, nil)
+  let looks = Looks(at: window, nil, px: nil)
   moveFast()
-  let all = looks.end()
+  let (all, gap) = looks.end()
+  let empty = all.filter { isCut($0.answer) }.count
   check(
-    "moved fast, with nothing at its edges: \(all.count) pictures, \(Int(gap(all) * 1000)) ms without one at most",
-    all.count > 10 && gap(all) < 0.5)
+    "moved fast, with nothing at its edges: \(all.count) pictures, \(empty) of them show that, \(Int(gap * 1000)) ms without one at most",
+    all.count > 10 && empty == all.count && gap < 0.5)
   window.does("white")
   window.does("move 220 200")
   pause(0.3)
@@ -209,7 +208,7 @@ private func checkBeside() {
   // Meanwhile the bar becomes small and the cursor goes.
   check("\(name): what changes beside the window does not change the picture: \(changes) times in 30", last != nil && changes <= 5)
 
-  let looks = { (steps: [String]) -> [(at: Double, answer: [String: Any?])] in
+  let looks = { (steps: [String]) -> (all: [(at: Double, answer: [String: Any?])], gap: Double) in
     let looks = Looks(at: window, overlay)
     for step in 0..<120 {
       window.does(steps[step % 2])
@@ -218,25 +217,65 @@ private func checkBeside() {
     return looks.end()
   }
   // The picture of them all is as large as before, and the window is somewhere else in it.
-  var all = looks(["reach 40", "reach -40"])
-  var wrong = all.filter {
-    let part = popoverPart(in: $0.answer, at: 440)
-    return !isAtLeft(part) && !isAtRight(part)
-  }
+  var (all, gap) = looks(["reach 40", "reach -40"])
+  let parts = all.map { popoverPart(in: $0.answer, at: 440) }
+  let (left, right) = (parts.filter(isAtLeft).count, parts.filter(isAtRight).count)
+  var wrong = zip(all, parts).filter { !isAtLeft($1) && !isAtRight($1) }.map(\.0)
   save(wrong.first.flatMap { bitmap($0.answer) }?.cgImage, as: "popover wrong")
-  check("\(name) and then over the other one: \(wrong.count) of \(all.count) pictures show it somewhere else", all.count > 30 && wrong.isEmpty)
+  check(
+    "\(name) and then over the other one: \(left) pictures have it on the left, \(right) on the right and \(wrong.count) elsewhere",
+    min(left, right) > 10 && wrong.isEmpty && gap < 0.5)
   window.does("popover")
 
   window.does("cover")
-  all = looks(["lend", "return"])
+  (all, gap) = looks(["lend", "return"])
   wrong = all.filter { popoverPart(in: $0.answer, at: 120) != nil }
   save(wrong.first.flatMap { bitmap($0.answer) }?.cgImage, as: "popover lent")
   let kept = all.filter { popoverPart(in: $0.answer, at: 440) != nil }.count
   check(
     "a popover that goes to another document and back: \(wrong.count) of \(all.count) pictures show it there, \(kept) have it here",
-    all.count > 30 && wrong.isEmpty && kept > 5 && kept < all.count)
+    wrong.isEmpty && min(kept, all.count - kept) > 10 && gap < 0.5)
   window.does("uncover")
   pause(0.3)
+}
+
+/// The cursor's label is somewhere else, and the bar has another size. Where they were, there is the window, and no hole in it.
+private func checkHoles() {
+  window.does("grey")
+  let cursor = { (x: Int) in
+    overlay.say([
+      "op": "cursor", "windowId": window.id,
+      "cursor": ["action": "move", "label": "Reading the window", "live": true, "at": ["x": x, "y": 250]],
+    ])
+  }
+  let bar = { (state: String) in overlay.say(["op": "set", "windowId": window.id, "state": state, "app": "Check"]) }
+  for (name, change) in [
+    ("the cursor jumps", { cursor($0 % 2 == 0 ? 150 : 550) }), ("the bar changes", { bar($0 % 2 == 0 ? "takeover" : "active") }),
+  ] as [(String, (Int) -> Void)] {
+    let looks = Looks(at: window, overlay)
+    for step in 0..<150 {
+      change(step)
+      pause(0.04)
+    }
+    let all = looks.end().all
+    let holes = all.filter { hasHole($0.answer) }
+    save(holes.first.flatMap { bitmap($0.answer) }?.cgImage, as: "\(name) hole")
+    check("\(name): \(holes.count) of \(all.count) pictures have a hole", all.count > 30 && holes.isEmpty)
+  }
+  window.does("white")
+  pause(0.3)
+}
+/// White, as nothing at all is in a JPEG, and longer than a stroke of a letter.
+private func hasHole(_ answer: [String: Any?]) -> Bool {
+  guard let bitmap = bitmap(answer) else { return true }
+  return stride(from: 50, to: bitmap.pixelsHigh - 10, by: 4).contains { y in
+    var length = 0
+    return (10..<bitmap.pixelsWide - 10).contains { x in
+      let color = bitmap.colorAt(x: x, y: y)!
+      length = min(color.redComponent, color.greenComponent, color.blueComponent) > 0.95 ? length + 1 : 0
+      return length > 24
+    }
+  }
 }
 
 /// While things move, a picture has no more pixels across than somebody can see, and at rest it has all.
@@ -329,6 +368,7 @@ private func checkInPlace() {
   window.does("move 220 200")
   checkMoved()
   checkBeside()
+  checkHoles()
   checkPixels()
   checkParts()
   scene("sheet", late: 0.05) {

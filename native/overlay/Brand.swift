@@ -2,7 +2,9 @@
 import AppKit
 
 enum Brand {
-  static let stage = rgb(11, 11, 16)
+  /// Neither this nor the label's colour is quite opaque. macOS does not draw the window under what is, and a picture from just
+  /// when the bar or the label changes would have a hole where it was.
+  static let stage = rgb(11, 11, 16, 0.99)
   static let text = rgb(245, 245, 247)
   static let star = rgb(239, 64, 54)
   static let danger = rgb(255, 99, 105)
@@ -12,7 +14,7 @@ enum Brand {
   static let button = rgb(255, 255, 255, 0.07)
   static let buttonHover = rgb(255, 255, 255, 0.12)
   static let teal = rgb(0, 184, 170)
-  static let indigo = rgb(91, 79, 245)
+  static let indigo = rgb(91, 79, 245, 0.99)
   static let lavender = rgb(157, 144, 255)
   static let ripple = rgb(124, 108, 255)
 

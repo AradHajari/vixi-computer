@@ -118,24 +118,28 @@ func look(at window: Subject, _ overlay: Overlay?, hash: String? = nil, ms: Doub
 
 /// Looks at it all the time, as the card in the chat does, until the end.
 final class Looks {
+  private let start = CACurrentMediaTime()
   private var all: [(at: Double, answer: [String: Any?])] = []
   private var isOver = false
   private let lock = NSLock()
   private let done = DispatchSemaphore(value: 0)
 
-  init(at window: Subject, _ overlay: Overlay?) {
+  init(at window: Subject, _ overlay: Overlay?, px: Double? = 700) {
     Thread.detachNewThread { [self] in
       while !lock.withLock({ isOver }) {
-        let answer = look(at: window, overlay, ms: 1000, px: 700)
+        let answer = look(at: window, overlay, ms: 1000, px: px)
         if answer["data"] != nil { all.append((CACurrentMediaTime(), answer)) }
       }
       done.signal()
     }
   }
-  func end() -> [(at: Double, answer: [String: Any?])] {
+  /// All pictures, and the longest time without one, also before the first and after the last.
+  func end() -> (all: [(at: Double, answer: [String: Any?])], gap: Double) {
+    let end = CACurrentMediaTime()
     lock.withLock { isOver = true }
     done.wait()
-    return all
+    let times = [start] + all.map(\.at) + [end]
+    return (all, zip(times, times.dropFirst()).map { $1 - $0 }.max()!)
   }
 }
 
