@@ -16,9 +16,16 @@ showing [recognised private files](#private-files). You can't approve access to 
 | Ordinary apps              | Only in `VIXI_COMPUTER_APPROVAL_MODE=ask`, unless already approved | **Allow for this session** or **Always allow** |
 | Protected apps and actions | Every time, even in `auto` mode                                    | **Allow once**                                 |
 
-**Protected apps** include known terminals, System Settings, Apple Mail, Messages, Script Editor,
+**Protected apps** include known terminals (Terminal, iTerm2, Windows Terminal, ConHost, etc.),
+System Settings, Registry Editor, Task Manager, Apple Mail, Outlook, Messages, Script Editor,
 Automator, Shortcuts and apps with a word starting with "bank" in their name or ID.
 **Protected actions** include clipboard reads and writes, force-quitting and full-screen captures.
+
+On **Windows and Linux**, Vixi enforces strict zero-cursor/zero-keyboard-steal by default
+(`canForeground: false`). Foreground `SendInput` escalation on Windows is off unless explicitly
+enabled with `VIXI_ALLOW_FOREGROUND=1`. Desktop lock checks fail closed on all three platforms
+(`mac_locked` on macOS, `desktop_locked` on Windows via `WTSConnectState`/`OpenInputDesktop`, and
+`loginctl` on Linux).
 
 ## What it can't protect
 
@@ -48,8 +55,10 @@ Vixi checks the system's app ID and name against [the built-in list](src/policy.
 
 - 1Password, Bitwarden, Dashlane, Proton Pass, LastPass, KeePassXC, Enpass, NordPass, Keeper,
   Apple Passwords and Keychain Access.
-- `loginwindow`, `SecurityAgent` and other listed system prompts.
-- Vixi, T3 Code and cua-driver, so the agent can't approve itself or press its own Stop button.
+- `loginwindow`, `SecurityAgent`, Windows `LockApp`/`LogonUI`/`SecHealthUI`/`CredWiz`/`KeyMgr`,
+  Linux `gnome-shell`/`kwin_wayland`/`polkit`, and other listed system prompts.
+- Vixi, T3 Code, `vixi-helper`, and `cua-driver`, so the agent can't approve itself or press its
+  own Stop button.
 
 Unlisted password managers, browser extensions and other agent apps such as Cursor, VS Code and
 Claude aren't blocked. Add apps by ID and name in `~/.vixi-computer/blocked.json`.
@@ -72,10 +81,21 @@ On macOS, Vixi [checks the document](docs/ARCHITECTURE.md#3-checks-before-every-
 read and before each step except `wait`, including the parent of a sheet. An inconclusive check
 blocks access.
 
-### Steps
+### Steps and app bridges
 
 Only [12 step types with fixed arguments](src/tools.ts) are available. There's no tool to run
 driver scripts. Every new window and dialog gets the same checks.
+
+When the optional Windows/Linux app bridges are active:
+
+- **Krita bridge** (`native/bridges/krita/`) binds only to `127.0.0.1`, requires a per-process
+  256-bit token in `~/.vixi-computer/bridges/krita-<pid>.json` (`0600` on POSIX), binds every
+  operation to the authorized window's document title, exposes only fixed painting primitives (no
+  arbitrary code execution), and only saves the already-open document in place.
+- **LibreOffice Calc UNO bridge** (`native/bridges/calc/`) spawns only verified LibreOffice/system
+  Python paths, requires an exact window-title match (never falling back to another open workbook),
+  runs password checks before unqualified typing, and restricts `.ods` saves to a canonicalized
+  approved directory (`VIXI_CALC_SAVE_DIR`, default `~/Desktop`).
 
 ## Approvals
 

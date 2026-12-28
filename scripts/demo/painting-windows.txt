@@ -1,0 +1,7 @@
+Van Gogh's "The Starry Night" is open in an image viewer window. Paint it in the open Krita window, on the blank picture that is open there (Night.png), as faithfully as you can, by hand: only brush strokes using `draw` with smooth curves, following the swirls the way the painter did.
+
+Work the way a painter would: study the original closely, cover the whole canvas with the large areas of colour first, then build up the sky, the moon and stars, the hills, the village and the cypress with many strokes in many colours, then the details. Set colours as hex values using `vixi_krita_color` and brush size using `vixi_krita_size` (shown in the Krita observation), and paint within the canvas image bounds using `draw`. Look at your picture now and then, compare it with the original, and correct what is off. Take your time: this deserves rich layered strokes across the entire canvas.
+
+When you are happy with it, save it.
+
+I am writing something in Notepad ("Monday notes.txt") at the same time, so leave that window alone.

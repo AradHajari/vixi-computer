@@ -1,6 +1,8 @@
 node_modules/
 dist/
 demo-out/
+demo-out-win/
 *.tsbuildinfo
 .DS_Store
 bench/results/raw/
+native/platform/target/

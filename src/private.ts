@@ -106,12 +106,20 @@ const TALKS = /^(?:com\.apple\.(?:iwork\.)?keynote|keynote)$/;
 
 type Kind = "browser" | "list" | "terminal" | "letters" | "other";
 
-const idsOf = ({ appId, name = "" }: AppIdentity): string[] =>
-  [appId, name].map((id) =>
-    plainName(id)
-      .toLowerCase()
-      .replace(/\.exe$/, ""),
-  );
+const idsOf = ({ appId, name = "" }: AppIdentity): string[] => {
+  const out: string[] = [];
+  for (const raw of [appId, name]) {
+    if (!raw) continue;
+    const base = raw.replace(/^.*[\\/]/, "");
+    for (const candidate of [raw, base]) {
+      const normalized = plainName(candidate)
+        .toLowerCase()
+        .replace(/\.exe$/, "");
+      if (normalized && !out.includes(normalized)) out.push(normalized);
+    }
+  }
+  return out;
+};
 
 /** In Keynote, what ends like a key is a talk. */
 const unlessTalk = (app: AppIdentity, file: string | undefined): string | undefined =>
@@ -273,7 +281,7 @@ export function privateInside(
       continue;
     }
     if (kind === "browser") {
-      const isBar = !raw.in_web_content && /^(?:textfield|combobox|searchfield)$/.test(role);
+      const isBar = !raw.in_web_content && /^(?:textfield|combobox|searchfield|edit)$/.test(role);
       const looksLikeAddress =
         /^(?:https?|file):\/\//i.test(value) || (/^\S*(?:\/|\\)/.test(value) && !/\n/.test(value));
       const isAddress = isBar && ADDRESS_BAR.test(label) && looksLikeAddress;
@@ -282,7 +290,8 @@ export function privateInside(
       continue;
     }
     const isFront = TAB.test(role) && (raw.selected === true || value === "1");
-    const isText = role === "textarea" && label !== value && label.length < 200;
+    const isText =
+      /^(?:textarea|edit|document)$/.test(role) && label !== value && label.length < 200;
     if (!isFront && !isText && !(PATH_BAR.test(role) && kind === "other")) continue;
     // VS Code: ".env, Editor Group 1", ".env, preview"
     const names = isText || isFront ? [label, label.split(", ")[0]!] : [value || label];

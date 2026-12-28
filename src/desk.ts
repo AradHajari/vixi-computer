@@ -152,6 +152,7 @@ export class Desk {
   readonly dock: Dock | undefined;
   readonly onScreen: NonNullable<DeskOptions["onScreen"]>;
   private readonly isLocked: () => Promise<boolean>;
+  private readonly hasNativeFront: boolean;
   readonly linuxDisplay: NonNullable<DeskOptions["linuxDisplay"]>;
   readonly canForeground: boolean;
   readonly platform: HealthReport["platform"];
@@ -200,6 +201,7 @@ export class Desk {
     this.dock = options.dock;
     this.onScreen = options.onScreen ?? (async () => []);
     this.isLocked = options.isLocked ?? (async () => false);
+    this.hasNativeFront = options.foreground?.frontmost !== undefined;
     this.linuxDisplay = options.linuxDisplay ?? linuxDisplay;
     this.canForeground = options.canForeground ?? true;
     this.platform = options.platform ?? (process.platform as HealthReport["platform"]);
@@ -229,8 +231,13 @@ export class Desk {
 
   /** Recheck after waits and between actions, even when driver permissions are cached. */
   async requireDisplay(fullScreen = false): Promise<void> {
-    if (this.platform === "darwin" && (await this.isLocked())) {
-      throw new Refused(fail("mac_locked", "This Mac is locked. Unlock it before continuing."));
+    if ((this.platform === "darwin" || this.platform === "win32") && (await this.isLocked())) {
+      const code = this.platform === "darwin" ? "mac_locked" : "desktop_locked";
+      const message =
+        this.platform === "darwin"
+          ? "This Mac is locked. Unlock it before continuing."
+          : "This computer is locked. Unlock it before continuing.";
+      throw new Refused(fail(code, message));
     }
     if (this.platform !== "linux") return;
     const display = await this.linuxDisplay();
@@ -520,6 +527,11 @@ export class Desk {
     burst: () => Promise<T>,
     options: { stays?: boolean } = {},
   ): Promise<T> {
+    if (!this.canForeground) {
+      throw new UserActiveError(
+        "foreground focus is disabled to avoid stealing the user's cursor or keyboard",
+      );
+    }
     return this.gate.run(burst, run.signal, pid === undefined ? [] : [pid], options);
   }
 
@@ -547,7 +559,11 @@ export class Desk {
     };
     for (const until = this.now() + RAISE_MS; ;) {
       const front = await this.hooks.frontmost();
-      if (!front) return this.platform !== "darwin";
+      if (!front) {
+        if (this.now() >= until) return false;
+        await pause(20, run.signal);
+        continue;
+      }
       if (front.pid === pid && front.windowId === windowId) return verifyPointClear();
       // A sheet of the window's own may stay above it, so tolerate unknown/modal windowId for the same pid,
       // but never accept a different layer-0 window of the same app.
@@ -569,9 +585,9 @@ export class Desk {
     }
   }
 
-  /** macOS shares a keyboard between an app's windows. A pause cannot guarantee it is safe to move it. */
+  /** macOS (and native-monitored Windows) must not redirect the user's keyboard to another window of their current app. */
   async checkKeyboard({ pid, windowId }: AppWindow): Promise<void> {
-    if (this.platform !== "darwin") return;
+    if (this.platform !== "darwin" && !(this.platform === "win32" && this.hasNativeFront)) return;
     const front = await this.hooks.frontmost();
     if (!front?.pid) throw new UserActiveError("cannot verify which app has the keyboard");
     if (front.pid === pid && front.windowId !== windowId) {

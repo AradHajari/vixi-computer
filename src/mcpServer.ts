@@ -54,6 +54,9 @@ const ALLOWED_DAEMON_ENV_EXACT = new Set([
   "APPDATA",
   "VIXI_CUA_DRIVER",
   "VIXI_SIGN_IDENTITY",
+  "VIXI_ALLOW_FOREGROUND",
+  "VIXI_CALC_UNO_PIPE",
+  "VIXI_CALC_SAVE_DIR",
 ]);
 
 /** Strip agent secrets (API keys, cloud tokens) before spawning the detached daemon. */

@@ -141,7 +141,7 @@ describe("Security & hardening", () => {
     const real = NodePath.join(base, "real");
     const link = NodePath.join(base, "link");
     NodeFS.mkdirSync(real, { mode: 0o700 });
-    NodeFS.symlinkSync(real, link);
+    NodeFS.symlinkSync(real, link, process.platform === "win32" ? "junction" : undefined);
     expect(() => ensurePrivateDir(link)).toThrow(/non-directory/);
   });
 

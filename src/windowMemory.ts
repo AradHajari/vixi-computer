@@ -154,7 +154,8 @@ export class WindowMemory {
     const isAddress = (value = "") => value.split(":").every((part) => ADDRESS.test(part));
     return nodes.find(
       ({ role, value }) =>
-        (role === "combobox" || (hasSheet && role === "textfield")) && isAddress(value),
+        (role === "combobox" || (hasSheet && (role === "textfield" || role === "edit"))) &&
+        isAddress(value),
     );
   }
 

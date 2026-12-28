@@ -141,8 +141,12 @@ describe("a driver session", () => {
 
 describe("the app behind the sessions", () => {
   it("is noticed when it ends, and the next call starts it again", async () => {
-    const path = join(tempDir(), "app.sock");
-    const app = createServer().listen(path);
+    const path =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\vixi-driver-test-${process.pid}-${Date.now()}`
+        : join(tempDir(), "app.sock");
+    const app = createServer();
+    await new Promise<void>((resolve) => app.listen(path, resolve));
     const held = new Promise<Socket>((resolve) => app.once("connection", resolve));
     let starts = 0;
     const pool = driverPool(async () => {

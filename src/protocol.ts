@@ -47,6 +47,7 @@ export type ErrorCode =
   | "user_stopped"
   | "user_took_over"
   | "mac_locked"
+  | "desktop_locked"
   | "driver_error";
 
 /** What an agent sees of windows. */

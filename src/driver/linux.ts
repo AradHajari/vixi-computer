@@ -13,7 +13,8 @@ const loginctl = async (...args: string[]) =>
 /** The caller can be in a terminal or SSH session even when the desktop is locked. */
 export async function linuxDisplay(query = loginctl): Promise<"x11" | "wayland" | undefined> {
   try {
-    const id = await query("show-user", String(process.getuid!()), "-p", "Display", "--value");
+    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+    const id = await query("show-user", String(uid), "-p", "Display", "--value");
     if (!/^[a-zA-Z0-9]+$/.test(id)) return;
     const info = await query("show-session", id, "-p", "LockedHint", "-p", "Active", "-p", "Type");
     const properties = new Set(info.split("\n"));

@@ -99,20 +99,21 @@ export const plainRole = (role: string) => role.toLowerCase().replace(/^ax|[\s_-
 
 /** Only there to hold other things. Without a name they are left out, and what they hold takes their place. */
 const HOLDERS =
-  /^(window|sheet|dialog|drawer|popover|group|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
+  /^(window|sheet|dialog|drawer|popover|group|pane|custom|scrollarea|splitgroup|row|cell|column|list|outline|table|grid|layoutarea|layoutitem|toolbar|tabgroup|radiogroup|webarea|browser|section|unknown|genericelement)$/;
 /** What can be pressed. */
-const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|button)$/;
+const BUTTON = /^(checkbox|radiobutton|switch|menuitem|menubutton|splitbutton|button)$/;
 /** What the driver presses without a mouse, and finds by itself at a point. */
 const PRESSED =
-  /^(checkbox|radiobutton|switch|menuitem|menubutton|button|popupbutton|link|disclosuretriangle)$/;
+  /^(checkbox|radiobutton|switch|menuitem|menubutton|splitbutton|button|popupbutton|link|hyperlink|disclosuretriangle)$/;
 /** What holds a choice of texts, whether it is open or not. */
 const CHOICE = /^(combobox|popupbutton)$/;
 const CHOICES = 20;
 /** What a form has a caption for. */
-const FIELD = /^(text(field|area)|searchfield|combobox|popupbutton|slider|incrementor|datefield)$/;
+const FIELD =
+  /^(text(field|area|box)|edit|entry|searchfield|combobox|popupbutton|slider|incrementor|spinner|datefield)$/;
 /** How far from its field a caption is at most. */
 const CAPTION_GAP = 24;
-const FURNITURE = /^(scrollbar|valueindicator|splitter|growarea|ruler|rulermarker|matte)$/;
+const FURNITURE = /^(scrollbar|thumb|valueindicator|splitter|growarea|ruler|rulermarker|matte)$/;
 /** What is worth reading without being of any use to a mouse. */
 const READABLE = /^(text|heading|page|image|progressindicator|busyindicator)$/;
 /** An agent has the scroll step, the menus and the shortcuts for these. */
@@ -257,13 +258,23 @@ function worth(node: Node): Node[] {
     }
   }
   // The text field inside a combo box is the combo box. An open menu is not, though it may have the same name.
+  // Never strip password semantics when folding a child text/edit control into its parent.
   const own = (child: Node) =>
     child.row !== undefined && (says(child) !== says({ ...node, label }) || !isLeaf(child));
-  const field = children.find((child) => /^text(field|area)$/.test(child.role) && !own(child))?.row;
+  const fieldChild = children.find(
+    (child) => /^(?:text(?:field|area|box)?|edit)$/.test(child.role) && !own(child),
+  );
+  const field = fieldChild?.row;
+  const isPassword = node.password === true || fieldChild?.password === true;
+  const notes =
+    isPassword && !node.notes.includes("password") ? [...node.notes, "password"] : node.notes;
+  const { value: _dropped, ...base } = node;
   return [
     {
-      ...node,
+      ...(isPassword ? base : node),
       ...(field === undefined ? {} : { field }),
+      ...(isPassword ? { password: true } : {}),
+      notes,
       label: label.slice(0, 400),
       children: children.filter(own),
     },
@@ -303,11 +314,28 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
 
   const title = text(state.window_title);
   const menus: string[] = [];
-  const build = (raw: RawElement): Node[] => {
+  const WIN_CHROME_DROP = /^(minimize|maximize|restore|system)$/i;
+  const build = (raw: RawElement, inTitleBar = false): Node[] => {
     if (FRAME_BUTTONS.test(String(raw.subrole))) return [];
     const index = finite(raw.element_index) ? raw.element_index : undefined;
-    const children = index === undefined ? [] : (inside.get(index) ?? []).flatMap(build);
+    const rawRole = plainRole(String(raw.role ?? ""));
+    if (rawRole === "titlebar") {
+      return index === undefined ? [] : (inside.get(index) ?? []).flatMap((c) => build(c, true));
+    }
+    const children =
+      index === undefined ? [] : (inside.get(index) ?? []).flatMap((c) => build(c, inTitleBar));
     const node = nodeOf(raw, origin, children);
+    if (inTitleBar) {
+      if (
+        (node.role === "button" || node.role === "menuitem") &&
+        WIN_CHROME_DROP.test(node.label)
+      ) {
+        return [];
+      }
+      if (node.role === "button" && /^close$/i.test(node.label)) {
+        return [{ ...node, label: "close window", children: [] }];
+      }
+    }
     if (node.role === "menubar") return children;
     if (node.role === "menubaritem" && isLeaf(node)) {
       if (node.label && node.label !== "Apple") menus.push(node.label);
@@ -315,7 +343,7 @@ export function outlineOf(state: Json, bounds: Rect | undefined): Outline {
     }
     return repeatsTitle(node, title) ? [] : [node];
   };
-  const roots = (inside.get(undefined) ?? []).flatMap(build);
+  const roots = (inside.get(undefined) ?? []).flatMap((raw) => build(raw));
   // A window's own name is its title.
   const inWindow = roots.flatMap((root) => (root.role === "window" ? root.children : [root]));
   const nodes = worth(nodeOf({ role: "group" }, undefined, inWindow));

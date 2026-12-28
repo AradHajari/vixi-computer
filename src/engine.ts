@@ -165,7 +165,7 @@ export class ComputerEngine {
       const setup = setupOutcome(this.desk.consent.device, await this.driverHealth(run.signal));
       if (setup) return setup;
     }
-    if (USES_WINDOWS.has(name) || this.desk.platform === "linux") {
+    if (USES_WINDOWS.has(name) || name === "computer_clipboard" || this.desk.platform === "linux") {
       await this.desk.requireDisplay(args.full_screen === true);
     }
     run.signal.throwIfAborted();

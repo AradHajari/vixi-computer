@@ -4,29 +4,44 @@
 
 ```
  MCP client A ──stdio──▶ cli.mjs mcp ─┐
- MCP client B ──stdio──▶ cli.mjs mcp ─┤ JSON lines over ~/.vixi-computer/daemon.sock
+ MCP client B ──stdio──▶ cli.mjs mcp ─┤ JSON lines over daemon.sock / \\.\pipe\vixi-computer-*
                                       ▼
                             cli.mjs serve (one per user)
-                            permissions, window leases, steps
+                            permissions, window leases, steps, app bridges
                               │                    │                      │
-                              │ stdin/stdout       │ driver.sock          │ app.sock
+                              │ stdin/stdout       │ MCP stdio / socket   │ native helper IPC
                               ▼                    ▼                      ▼
-                       vixi-overlay         ┌───── Vixi Computer Use.app ──────┐
-                       outline, cursor,     │  cua-driver          Vixi's own  │
-                       buttons              │  reads, clicks,      pen, keys,  │
-                                            │  keys, pictures      focus       │
-                                            └──────────────────────────────────┘
+                       Overlay                 cua-driver           Platform helper
+                       macOS: Swift            reads, UIA/AX/X11    macOS: Vixi Computer Use.app
+                       Windows: Direct2D       clicks, pictures     Windows: vixi-helper.exe (Rust)
+                       Linux: GTK3/Cairo                            Linux: vixi_linux_helper.py
 ```
 
-In v2.0.6, each MCP session starts a CLI process for argument checks and approvals. All sessions
-share one daemon per user. It exits ten minutes after the last client disconnects.
+Each MCP session starts a CLI process for argument checks and approvals. All sessions share one
+daemon per user (isolated per `VIXI_COMPUTER_HOME` / `VIXI_COMPUTER_SOCKET`). It exits ten minutes
+after the last client disconnects.
 
-Only **Vixi Computer Use.app** holds macOS permissions. It runs [cua-driver](https://github.com/trycua/cua)
-for most reads and input alongside [native code](../native/app) for focus, live checks, keys and
-drawing. The [overlay](../native/overlay) draws but never sends input.
+- **macOS:** Only **Vixi Computer Use.app** holds macOS permissions, running
+  [cua-driver](https://github.com/trycua/cua) alongside [native Swift code](../native/app) for
+  focus, live checks, keys and drawing, plus the [Swift overlay](../native/overlay).
+- **Windows:** [vixi-helper.exe](../native/platform/windows-helper) and
+  [vixi-overlay.exe](../native/platform/windows-overlay) are Rust GUI-subsystem binaries
+  (`#![windows_subsystem = "windows"]`, Per-Monitor DPI V2) communicating over private inherited
+  stdio NDJSON. `vixi-helper.exe` provides lock detection, `GetGUIThreadInfo` + UIA focus/privacy
+  probes, Z-order `coverAt`, `FrontGuard`/`KeyHold`, and child-HWND `PostMessageW` background
+  strokes. Foreground escalation is disabled by default (`canForeground: false`) so Vixi never
+  steals your cursor or keyboard.
+- **Linux:** [vixi_linux_helper.py](../native/linux/vixi_linux_helper.py) and
+  [vixi_linux_overlay.py](../native/linux/vixi_linux_overlay.py) communicate over private stdio
+  NDJSON for persistent AT-SPI2 focus/privacy probes, fail-closed `loginctl` lock checks, idle
+  telemetry, X11 stacking checks, and the GTK3/Cairo overlay.
+- **App bridges (Windows & Linux):** Narrowly-scoped local bridges for
+  [Krita](../native/bridges/krita) (`pykrita` `Node.paintPath` with per-process 256-bit token auth
+  and document binding) and [LibreOffice Calc](../native/bridges/calc) (UNO over a private pipe
+  with document binding and canonicalized `.ods`-only save folder) let agents paint and edit
+  spreadsheets live on screen without moving the hardware pointer or stealing keyboard focus.
 
-On Linux and Windows the daemon uses cua-driver directly, without the overlay, pen or temporary
-foreground access. See [platform support](../README.md#quick-start).
+The overlays draw outlines, animated cursors, capsules and handoff banners, and never send input.
 
 ## 2. One call, start to end
 

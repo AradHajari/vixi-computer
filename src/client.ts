@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -27,7 +28,18 @@ export interface DaemonClient {
 
 export function defaultSocketPath(): string {
   if (process.platform === "win32") {
-    return `\\\\.\\pipe\\vixi-computer-${encodeURIComponent(NodeOS.userInfo().username)}`;
+    if (process.env.VIXI_COMPUTER_SOCKET?.startsWith("\\\\.\\pipe\\")) {
+      return process.env.VIXI_COMPUTER_SOCKET;
+    }
+    const base = `\\\\.\\pipe\\vixi-computer-${encodeURIComponent(NodeOS.userInfo().username)}`;
+    if (process.env.VIXI_COMPUTER_HOME) {
+      const hash = NodeCrypto.createHash("sha256")
+        .update(process.env.VIXI_COMPUTER_HOME)
+        .digest("hex")
+        .slice(0, 8);
+      return `${base}-${hash}`;
+    }
+    return base;
   }
   return NodePath.join(computerHome(), "daemon.sock");
 }

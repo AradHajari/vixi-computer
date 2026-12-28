@@ -5,13 +5,16 @@ Keep details out of public issues and pull requests.
 
 ## Setup
 
-Use Node 22.12+, 24 or 26+ (Vitest doesn't support 23 or 25). On macOS, install Apple's command
-line tools with `xcode-select --install`.
+Use Node 22.12+, 24 or 26+ (Vitest doesn't support 23 or 25).
+
+- **macOS:** Apple's command line tools (`xcode-select --install`).
+- **Windows:** Rust toolchain (`cargo`) for `native/platform/` (`vixi-helper.exe` and `vixi-overlay.exe`).
+- **Linux:** Python 3 with `python3-gi`, `python3-gi-cairo`, `gir1.2-gtk-3.0`, and `gir1.2-atspi-2.0`.
 
 ```sh
 npm ci
 npm run build:all
-node dist/cli.mjs setup   # Install the driver and grant macOS permissions
+node dist/cli.mjs setup   # Install the driver (and grant macOS permissions)
 ```
 
 Skip `setup` for unit tests.
@@ -20,14 +23,20 @@ Skip `setup` for unit tests.
 
 <a name="automated"></a>
 
-CI runs these desktop-free checks on macOS and Linux with Node 22 and 24.
+CI runs these desktop-free checks across macOS, Windows and Linux with Node 22 and 24.
 Use `npm run format` to fix formatting.
 
 ```sh
 npm run format:check
 npm run typecheck
 npm run build:all
-npm test                  # 388 unit tests
+npm test                  # 401 unit tests
+```
+
+On Windows, also run the Rust protocol tests in `native/platform/`:
+
+```sh
+cargo test --manifest-path native/platform/Cargo.toml
 ```
 
 <a name="interactive-on-macos"></a>
@@ -56,6 +65,8 @@ quit Calculator.
 
 ## Where things are
 
-[Architecture](docs/ARCHITECTURE.md) maps the server and native app. Look in `native/overlay` for
-window controls, `native/linux` for accessibility checks, `bench/` for macOS VM comparisons and
-`scripts/` for builds and demo recording.
+[Architecture](docs/ARCHITECTURE.md) maps the server, native helpers, overlays and app bridges.
+Look in `native/app` and `native/overlay` for macOS Swift, `native/platform` for Windows Rust
+(`vixi-helper.exe` and `vixi-overlay.exe`), `native/linux` for Linux AT-SPI2 helper & GTK3/Cairo
+overlay, `native/bridges` for cross-platform Krita & LibreOffice Calc bridges, `bench/` for VM
+comparisons, and `scripts/` for builds and demo recording (`demo.mjs` and `demo-windows.mjs`).

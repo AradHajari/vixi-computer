@@ -1,0 +1,1311 @@
+#![windows_subsystem = "windows"]
+
+mod gfx;
+
+use std::collections::HashMap;
+use std::io::{self, BufRead, Write};
+use std::mem::size_of;
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use vixi_protocol::{CursorAction, CursorMessage, OverlayEvent, OverlayState, OverlayStrings, RawOverlayCommand};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+    GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+use crate::gfx::{with_alpha, BrandColors, Gfx};
+
+const WM_VIXI_CMD: u32 = WM_APP + 10;
+const WM_VIXI_EOF: u32 = WM_APP + 11;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER_TICK: usize = 1;
+
+const REST_INSET: f32 = 24.0;
+const ARROW_REACH: f32 = 18.0;
+const NARROW_WIDTH: f32 = 800.0;
+const BAR_CLEARANCE: f32 = 60.0;
+const COMPACT_AFTER: Duration = Duration::from_secs(9);
+
+#[derive(Clone, Copy)]
+struct WinRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+impl PartialEq for WinRect {
+    fn eq(&self, other: &Self) -> bool {
+        self.x == other.x && self.y == other.y && self.w == other.w && self.h == other.h
+    }
+}
+
+#[derive(Clone)]
+struct HitButton {
+    action: &'static str,
+    rect: D2D_RECT_F,
+    label: String,
+    danger: bool,
+    primary: bool,
+}
+
+struct CursorAnim {
+    shown: bool,
+    resting: bool,
+    opacity: f32,
+    target_opacity: f32,
+    fade_start: Instant,
+    fade_dur: f32,
+
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    move_start: Instant,
+    move_dur: f32,
+    move_linear: bool,
+
+    action: CursorAction,
+    label: String,
+    up: bool,
+    click_at: Option<Instant>,
+    second_click_at: Option<Instant>,
+    drag_to: Option<(f32, f32, f32)>,
+    drag_start_at: Option<Instant>,
+    return_at: Option<Instant>,
+    hide_at: Option<Instant>,
+}
+
+impl CursorAnim {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            shown: false,
+            resting: true,
+            opacity: 0.0,
+            target_opacity: 0.0,
+            fade_start: now,
+            fade_dur: 0.25,
+            from_x: 0.0,
+            from_y: 0.0,
+            to_x: 0.0,
+            to_y: 0.0,
+            move_start: now,
+            move_dur: 0.0,
+            move_linear: false,
+            action: CursorAction::Move,
+            label: String::new(),
+            up: false,
+            click_at: None,
+            second_click_at: None,
+            drag_to: None,
+            drag_start_at: None,
+            return_at: None,
+            hide_at: None,
+        }
+    }
+
+    fn rest_point(w: f32, h: f32) -> (f32, f32) {
+        let x = (w - REST_INSET - ARROW_REACH).max(0.0);
+        let y = (h - REST_INSET - ARROW_REACH - if w < NARROW_WIDTH { BAR_CLEARANCE } else { 0.0 }).max(0.0);
+        (x, y)
+    }
+
+    fn current_pos(&self, now: Instant) -> (f32, f32) {
+        if self.move_dur <= 0.0 {
+            return (self.to_x, self.to_y);
+        }
+        let t = (now.duration_since(self.move_start).as_secs_f32() / self.move_dur).clamp(0.0, 1.0);
+        let e = if self.move_linear { t } else { ease_out_cubic(t) };
+        (self.from_x + (self.to_x - self.from_x) * e, self.from_y + (self.to_y - self.from_y) * e)
+    }
+
+    fn current_opacity(&self, now: Instant) -> f32 {
+        if self.fade_dur <= 0.0 {
+            return self.target_opacity;
+        }
+        let t = (now.duration_since(self.fade_start).as_secs_f32() / self.fade_dur).clamp(0.0, 1.0);
+        self.opacity + (self.target_opacity - self.opacity) * ease_out_cubic(t)
+    }
+
+    fn show(&mut self, msg: CursorMessage, w: f32, h: f32, reduced_motion: bool) -> u32 {
+        let now = Instant::now();
+        let cur_op = self.current_opacity(now);
+        let appearing = !self.shown || cur_op < 0.05;
+        let (rx, ry) = Self::rest_point(w, h);
+        if appearing {
+            self.from_x = rx;
+            self.from_y = ry;
+            self.to_x = rx;
+            self.to_y = ry;
+            self.move_dur = 0.0;
+            self.shown = true;
+            self.opacity = cur_op;
+            self.target_opacity = 1.0;
+            self.fade_start = now;
+            self.fade_dur = if reduced_motion { 0.1 } else { 0.24 };
+        }
+        self.click_at = None;
+        self.second_click_at = None;
+        self.drag_to = None;
+        self.drag_start_at = None;
+        self.return_at = None;
+        self.hide_at = None;
+        self.action = msg.action;
+        self.label = msg.label.chars().take(120).collect();
+        self.up = msg.up;
+
+        let Some(pt) = msg.at else {
+            self.resting = true;
+            let (cx, cy) = self.current_pos(now);
+            let dist = (rx - cx).hypot(ry - cy);
+            let secs = if reduced_motion || dist < 2.0 {
+                0.0
+            } else {
+                (0.26 + dist * 0.00035).clamp(0.26, 0.45)
+            };
+            self.from_x = cx;
+            self.from_y = cy;
+            self.to_x = rx;
+            self.to_y = ry;
+            self.move_start = now;
+            self.move_dur = secs;
+            self.move_linear = false;
+            self.hide_at = Some(now + Duration::from_secs_f32(secs + 3.0));
+            return (secs * 1000.0).round() as u32;
+        };
+
+        self.resting = false;
+        let tx = (pt.x as f32).clamp(0.0, (w - 2.0).max(0.0));
+        let ty = (pt.y as f32).clamp(0.0, (h - 2.0).max(0.0));
+        let (cx, cy) = self.current_pos(now);
+
+        if msg.live {
+            self.from_x = cx;
+            self.from_y = cy;
+            self.to_x = tx;
+            self.to_y = ty;
+            self.move_start = now;
+            self.move_dur = if appearing || reduced_motion { 0.0 } else { 1.0 / 60.0 };
+            self.move_linear = true;
+            self.return_at = Some(now + Duration::from_millis(900));
+            return 0;
+        }
+
+        let dist = (tx - cx).hypot(ty - cy);
+        let mut secs = if reduced_motion || dist < 2.0 {
+            0.0
+        } else {
+            (0.26 + dist * 0.00035).clamp(0.26, 0.45)
+        };
+        self.from_x = cx;
+        self.from_y = cy;
+        self.to_x = tx;
+        self.to_y = ty;
+        self.move_start = now;
+        self.move_dur = secs;
+        self.move_linear = false;
+
+        if matches!(msg.action, CursorAction::Click | CursorAction::Dblclick | CursorAction::Rightclick) {
+            if secs == 0.0 && !reduced_motion {
+                secs = 0.08;
+            }
+            self.click_at = Some(now + Duration::from_secs_f32(secs));
+            if msg.action == CursorAction::Dblclick {
+                self.second_click_at = Some(now + Duration::from_secs_f32(secs + 0.17));
+            }
+        }
+        let mut lasts = if msg.action == CursorAction::Dblclick { 0.17 } else { 0.0 };
+        if msg.action == CursorAction::Drag {
+            if let Some(to) = msg.to {
+                let dtx = (to.x as f32).clamp(0.0, (w - 2.0).max(0.0));
+                let dty = (to.y as f32).clamp(0.0, (h - 2.0).max(0.0));
+                let leg = (msg.ms as f32).clamp(0.0, 10_000.0) / 1000.0;
+                self.drag_to = Some((dtx, dty, leg));
+                self.drag_start_at = Some(now + Duration::from_secs_f32(secs + 0.17));
+                lasts = 0.17 + leg;
+            }
+        }
+        self.return_at = Some(now + Duration::from_secs_f32(secs + lasts + 0.6));
+        (secs * 1000.0).round() as u32
+    }
+
+    fn tick(&mut self, now: Instant, w: f32, h: f32, working: &str, reduced_motion: bool) -> bool {
+        let mut animating = false;
+        if let Some(ds) = self.drag_start_at {
+            if now >= ds {
+                self.drag_start_at = None;
+                if let Some((dtx, dty, leg)) = self.drag_to.take() {
+                    let (cx, cy) = self.current_pos(now);
+                    self.from_x = cx;
+                    self.from_y = cy;
+                    self.to_x = dtx;
+                    self.to_y = dty;
+                    self.move_start = now;
+                    self.move_dur = leg;
+                    self.move_linear = true;
+                }
+            }
+            animating = true;
+        }
+        if let Some(ret) = self.return_at {
+            if now >= ret {
+                self.return_at = None;
+                self.resting = true;
+                let (cx, cy) = self.current_pos(now);
+                let (rx, ry) = Self::rest_point(w, h);
+                let dist = (rx - cx).hypot(ry - cy);
+                let secs = if reduced_motion || dist < 2.0 {
+                    0.0
+                } else {
+                    (0.26 + dist * 0.00035).clamp(0.26, 0.45)
+                };
+                self.from_x = cx;
+                self.from_y = cy;
+                self.to_x = rx;
+                self.to_y = ry;
+                self.move_start = now;
+                self.move_dur = secs;
+                self.move_linear = false;
+                if self.label.is_empty() {
+                    self.label = working.to_string();
+                }
+                if !matches!(self.action, CursorAction::Type | CursorAction::Scroll) {
+                    self.action = CursorAction::Move;
+                }
+                self.hide_at = Some(now + Duration::from_secs_f32(secs + 3.0));
+            }
+            animating = true;
+        }
+        if let Some(hide) = self.hide_at {
+            if now >= hide {
+                self.hide_at = None;
+                self.opacity = self.current_opacity(now);
+                self.target_opacity = 0.0;
+                self.fade_start = now;
+                self.fade_dur = if reduced_motion { 0.1 } else { 0.25 };
+                self.shown = false;
+            }
+            animating = true;
+        }
+        if self.move_dur > 0.0 && now.duration_since(self.move_start).as_secs_f32() < self.move_dur {
+            animating = true;
+        }
+        if self.fade_dur > 0.0 && now.duration_since(self.fade_start).as_secs_f32() < self.fade_dur {
+            animating = true;
+        }
+        if let Some(c) = self.click_at {
+            if now.duration_since(c).as_secs_f32() < 0.7 || now < c {
+                animating = true;
+            } else {
+                self.click_at = None;
+            }
+        }
+        if let Some(c) = self.second_click_at {
+            if now.duration_since(c).as_secs_f32() < 0.7 || now < c {
+                animating = true;
+            } else {
+                self.second_click_at = None;
+            }
+        }
+        if self.shown && matches!(self.action, CursorAction::Type | CursorAction::Scroll | CursorAction::Hover) {
+            animating = true;
+        }
+        animating
+    }
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+struct SessionOverlay {
+    target_id: u64,
+    target_hwnd: HWND,
+    glass_hwnd: HWND,
+    bar_hwnd: HWND,
+    banner_hwnd: HWND,
+    state: OverlayState,
+    app: String,
+    compact: bool,
+    compact_at: Option<Instant>,
+    bar_hovered: bool,
+    hovered_btn: Option<usize>,
+    bar_buttons: Vec<HitButton>,
+    bar_rect: WinRect,
+    handoff_msg: Option<String>,
+    banner_hovered_btn: bool,
+    banner_btn_rect: Option<D2D_RECT_F>,
+    banner_rect: WinRect,
+    bounds: Option<WinRect>,
+    cursor: CursorAnim,
+    dirty_glass: bool,
+    dirty_bar: bool,
+    dirty_banner: bool,
+}
+
+struct AppState {
+    gfx: Gfx,
+    strings: OverlayStrings,
+    interactive: bool,
+    sessions: HashMap<u64, SessionOverlay>,
+    hwnd_to_window: HashMap<usize, (u64, SurfaceKind)>,
+    stdout: Arc<Mutex<io::Stdout>>,
+    cmd_rx: mpsc::Receiver<RawOverlayCommand>,
+    reduced_motion: bool,
+    last_reconcile: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SurfaceKind {
+    Bar,
+    Banner,
+}
+
+static mut APP_PTR: *mut AppState = std::ptr::null_mut();
+
+fn emit_event(out: &Mutex<io::Stdout>, ev: &OverlayEvent) {
+    if let Ok(line) = serde_json::to_string(ev) {
+        if let Ok(mut g) = out.lock() {
+            let _ = writeln!(g, "{line}");
+            let _ = g.flush();
+        }
+    }
+}
+
+fn query_bounds(hwnd: HWND) -> Option<WinRect> {
+    if !unsafe { IsWindow(hwnd).as_bool() } {
+        return None;
+    }
+    let mut cloaked: u32 = 0;
+    let _ = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            size_of::<u32>() as u32,
+        )
+    };
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } || cloaked != 0 {
+        return Some(WinRect { x: 0, y: 0, w: 0, h: 0 });
+    }
+    let mut rect = RECT::default();
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut rect as *mut RECT as *mut _,
+            size_of::<RECT>() as u32,
+        )
+        .is_ok()
+    };
+    if !ok && unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+    Some(WinRect {
+        x: rect.left,
+        y: rect.top,
+        w: (rect.right - rect.left).max(0),
+        h: (rect.bottom - rect.top).max(0),
+    })
+}
+
+fn is_reduced_motion() -> bool {
+    let mut anim: i32 = 1;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut anim as *mut i32 as *mut _),
+            Default::default(),
+        )
+        .is_ok()
+    };
+    ok && anim == 0
+}
+
+fn create_layered_window(class: windows::core::PCWSTR, transparent: bool) -> HWND {
+    let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+    let ex = WS_EX_LAYERED
+        | WS_EX_NOACTIVATE
+        | WS_EX_TOOLWINDOW
+        | if transparent { WS_EX_TRANSPARENT } else { Default::default() };
+    unsafe {
+        CreateWindowExW(
+            ex,
+            class,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            HWND::default(),
+            None,
+            hinst,
+            None,
+        )
+        .unwrap_or_default()
+    }
+}
+
+fn set_window_clickthrough(hwnd: HWND, clickthrough: bool) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let next = if clickthrough {
+            ex | WS_EX_TRANSPARENT.0
+        } else {
+            ex & !WS_EX_TRANSPARENT.0
+        };
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
+        }
+    }
+}
+
+fn place_above_target(target: HWND, surfaces: &[HWND]) {
+    unsafe {
+        // Walk upward (GW_HWNDPREV) from `target`, skipping our own overlay HWNDs so we anchor
+        // directly below the first external window above `target` (never against our own glass/bar).
+        let self_pid = GetCurrentProcessId();
+        let mut cur = target;
+        let mut anchor = HWND_TOP;
+        for _ in 0..64 {
+            match GetWindow(cur, GW_HWNDPREV) {
+                Ok(prev) if !prev.0.is_null() => {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(prev, Some(&mut pid));
+                    if pid != self_pid && !surfaces.contains(&prev) {
+                        anchor = prev;
+                        break;
+                    }
+                    cur = prev;
+                }
+                _ => {
+                    anchor = HWND_TOP;
+                    break;
+                }
+            }
+        }
+        let mut prev = anchor;
+        for &surf in surfaces {
+            if surf.0.is_null() {
+                continue;
+            }
+            let _ = SetWindowPos(surf, prev, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            prev = surf;
+        }
+    }
+}
+
+impl AppState {
+    fn handle_cmd(&mut self, cmd: RawOverlayCommand) {
+        match cmd.op.as_str() {
+            "strings" => {
+                if let Some(s) = cmd.strings {
+                    self.strings = s;
+                    for sess in self.sessions.values_mut() {
+                        sess.dirty_bar = true;
+                        sess.dirty_banner = true;
+                    }
+                }
+            }
+            "interactive" => {
+                if let Some(on) = cmd.on {
+                    self.interactive = on;
+                    for sess in self.sessions.values() {
+                        set_window_clickthrough(sess.bar_hwnd, !on);
+                        set_window_clickthrough(sess.banner_hwnd, !on);
+                    }
+                }
+            }
+            "set" => {
+                let Some(wid) = cmd.window_id else { return };
+                let state = cmd.state.unwrap_or(OverlayState::Active);
+                let app = cmd.app.unwrap_or_default();
+                let sess = self.ensure_session(wid, &app);
+                sess.app = app;
+                sess.state = state;
+                sess.compact = state == OverlayState::Idle;
+                sess.compact_at = if state == OverlayState::Active {
+                    Some(Instant::now() + COMPACT_AFTER)
+                } else {
+                    None
+                };
+                sess.dirty_glass = true;
+                sess.dirty_bar = true;
+            }
+            "cursor" => {
+                let Some(wid) = cmd.window_id else { return };
+                let Some(cur) = cmd.cursor else { return };
+                let (ms, visible) = if let Some(sess) = self.sessions.get_mut(&wid) {
+                    let b = query_bounds(sess.target_hwnd).unwrap_or(WinRect { x: 0, y: 0, w: 0, h: 0 });
+                    sess.bounds = Some(b);
+                    let visible = b.w > 0 && b.h > 0;
+                    let ms = if visible {
+                        sess.cursor.show(cur, b.w as f32, b.h as f32, self.reduced_motion)
+                    } else {
+                        0
+                    };
+                    sess.dirty_glass = true;
+                    (ms, visible)
+                } else {
+                    (0, false)
+                };
+                if let Some(id) = cmd.id {
+                    emit_event(&self.stdout, &OverlayEvent::Cursor { id, ms, visible });
+                }
+            }
+            "handoff" => {
+                let Some(wid) = cmd.window_id else { return };
+                if let Some(sess) = self.sessions.get_mut(&wid) {
+                    sess.handoff_msg = if cmd.open == Some(false) {
+                        None
+                    } else {
+                        Some(cmd.message.unwrap_or_default())
+                    };
+                    sess.dirty_banner = true;
+                }
+            }
+            "remove" => {
+                if let Some(wid) = cmd.window_id {
+                    self.remove_session(wid);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ensure_session(&mut self, wid: u64, app: &str) -> &mut SessionOverlay {
+        if !self.sessions.contains_key(&wid) {
+            let target_hwnd = HWND(wid as usize as *mut _);
+            let glass_hwnd = create_layered_window(w!("VixiOverlayGlass"), true);
+            let bar_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive);
+            let banner_hwnd = create_layered_window(w!("VixiOverlayBar"), !self.interactive);
+            self.hwnd_to_window.insert(bar_hwnd.0 as usize, (wid, SurfaceKind::Bar));
+            self.hwnd_to_window.insert(banner_hwnd.0 as usize, (wid, SurfaceKind::Banner));
+            let bounds = query_bounds(target_hwnd);
+            self.sessions.insert(
+                wid,
+                SessionOverlay {
+                    target_id: wid,
+                    target_hwnd,
+                    glass_hwnd,
+                    bar_hwnd,
+                    banner_hwnd,
+                    state: OverlayState::Active,
+                    app: app.to_string(),
+                    compact: false,
+                    compact_at: Some(Instant::now() + COMPACT_AFTER),
+                    bar_hovered: false,
+                    hovered_btn: None,
+                    bar_buttons: Vec::new(),
+                    bar_rect: WinRect { x: 0, y: 0, w: 0, h: 0 },
+                    handoff_msg: None,
+                    banner_hovered_btn: false,
+                    banner_btn_rect: None,
+                    banner_rect: WinRect { x: 0, y: 0, w: 0, h: 0 },
+                    bounds,
+                    cursor: CursorAnim::new(),
+                    dirty_glass: true,
+                    dirty_bar: true,
+                    dirty_banner: true,
+                },
+            );
+        }
+        self.sessions.get_mut(&wid).unwrap()
+    }
+
+    fn remove_session(&mut self, wid: u64) {
+        if let Some(sess) = self.sessions.remove(&wid) {
+            self.hwnd_to_window.remove(&(sess.bar_hwnd.0 as usize));
+            self.hwnd_to_window.remove(&(sess.banner_hwnd.0 as usize));
+            unsafe {
+                let _ = DestroyWindow(sess.glass_hwnd);
+                let _ = DestroyWindow(sess.bar_hwnd);
+                let _ = DestroyWindow(sess.banner_hwnd);
+            }
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let reconcile = now.duration_since(self.last_reconcile) >= Duration::from_millis(80);
+        if reconcile {
+            self.last_reconcile = now;
+        }
+        let mut closed: Vec<u64> = Vec::new();
+        let strings = self.strings.clone();
+        let reduced = self.reduced_motion;
+
+        for (&wid, sess) in self.sessions.iter_mut() {
+            if let Some(at) = sess.compact_at {
+                if now >= at {
+                    sess.compact_at = None;
+                    sess.compact = true;
+                    sess.dirty_bar = true;
+                }
+            }
+            if reconcile || sess.bounds.is_none() {
+                match query_bounds(sess.target_hwnd) {
+                    None => {
+                        closed.push(wid);
+                        continue;
+                    }
+                    Some(b) => {
+                        if sess.bounds != Some(b) {
+                            sess.bounds = Some(b);
+                            sess.dirty_glass = true;
+                            sess.dirty_bar = true;
+                            sess.dirty_banner = true;
+                        }
+                    }
+                }
+            }
+            let b = sess.bounds.unwrap_or(WinRect { x: 0, y: 0, w: 0, h: 0 });
+            if b.w <= 0 || b.h <= 0 {
+                unsafe {
+                    let _ = ShowWindow(sess.glass_hwnd, SW_HIDE);
+                    let _ = ShowWindow(sess.bar_hwnd, SW_HIDE);
+                    let _ = ShowWindow(sess.banner_hwnd, SW_HIDE);
+                }
+                continue;
+            }
+
+            if sess.cursor.tick(now, b.w as f32, b.h as f32, &strings.working, reduced) {
+                sess.dirty_glass = true;
+            }
+
+            if sess.dirty_glass {
+                sess.dirty_glass = false;
+                render_glass(&self.gfx, sess, b, now, reduced);
+                unsafe {
+                    let _ = ShowWindow(sess.glass_hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            if sess.dirty_bar {
+                sess.dirty_bar = false;
+                render_bar(&self.gfx, sess, b, &strings);
+                unsafe {
+                    let _ = ShowWindow(sess.bar_hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            if sess.dirty_banner {
+                sess.dirty_banner = false;
+                if sess.handoff_msg.is_some() {
+                    render_banner(&self.gfx, sess, b, &strings);
+                    unsafe {
+                        let _ = ShowWindow(sess.banner_hwnd, SW_SHOWNOACTIVATE);
+                    }
+                } else {
+                    unsafe {
+                        let _ = ShowWindow(sess.banner_hwnd, SW_HIDE);
+                    }
+                }
+            }
+            if reconcile {
+                let mut stack = Vec::with_capacity(3);
+                if sess.handoff_msg.is_some() {
+                    stack.push(sess.banner_hwnd);
+                }
+                stack.push(sess.bar_hwnd);
+                stack.push(sess.glass_hwnd);
+                place_above_target(sess.target_hwnd, &stack);
+            }
+        }
+
+        for wid in closed {
+            self.remove_session(wid);
+            emit_event(&self.stdout, &OverlayEvent::WindowClosed { window_id: wid });
+        }
+    }
+}
+
+fn render_glass(gfx: &Gfx, sess: &SessionOverlay, b: WinRect, now: Instant, reduced_motion: bool) {
+    let w = b.w as f32;
+    let h = b.h as f32;
+    gfx.render_layered(sess.glass_hwnd, b.x, b.y, b.w, b.h, |g| {
+        // 1. Red outline + soft inner glow matching Outline.swift
+        let outline_alpha = match sess.state {
+            OverlayState::Active => 1.0,
+            OverlayState::Idle => 0.45,
+            OverlayState::Takeover | OverlayState::Stopped => 0.0,
+        };
+        if outline_alpha > 0.0 {
+            let radius = 10.0f32.min(w / 2.0).min(h / 2.0);
+            if sess.state == OverlayState::Active {
+                // Soft inner glow (layered translucent inset strokes)
+                for (inset, alpha) in [(4.0f32, 0.22f32), (7.5, 0.12), (11.5, 0.05)] {
+                    if w > inset * 2.0 && h > inset * 2.0 {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: inset,
+                                top: inset,
+                                right: w - inset,
+                                bottom: h - inset,
+                            },
+                            radiusX: (radius - inset * 0.5).max(0.0),
+                            radiusY: (radius - inset * 0.5).max(0.0),
+                        };
+                        if let Ok(br) = g.brush(with_alpha(BrandColors::STAR, alpha)) {
+                            unsafe { g.rt.DrawRoundedRectangle(&rr, &br, 4.0, None) };
+                        }
+                    }
+                }
+            }
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: 1.5, top: 1.5, right: w - 1.5, bottom: h - 1.5 },
+                radiusX: (radius - 1.5).max(0.0),
+                radiusY: (radius - 1.5).max(0.0),
+            };
+            if let Ok(br) = g.brush(with_alpha(BrandColors::STAR, outline_alpha)) {
+                unsafe { g.rt.DrawRoundedRectangle(&rr, &br, 3.0, None) };
+            }
+        }
+
+        // 2. Cursor, halo, ripple, and label pill matching Cursor.swift
+        let op = sess.cursor.current_opacity(now);
+        if op <= 0.01 {
+            return;
+        }
+        let (cx, cy) = sess.cursor.current_pos(now);
+
+        // Hover / drag halo
+        let dragging = !sess.cursor.resting && sess.cursor.action == CursorAction::Drag;
+        let hovering = !sess.cursor.resting && sess.cursor.action == CursorAction::Hover;
+        if dragging || hovering {
+            let pulse = if hovering && !reduced_motion {
+                0.45 + 0.45 * (0.5 + 0.5 * (now.elapsed().as_secs_f32() * 5.0).sin())
+            } else {
+                0.9
+            };
+            let color = if dragging { BrandColors::RIPPLE } else { BrandColors::TEAL };
+            if dragging {
+                g.fill_ellipse(cx, cy, 13.0, with_alpha(BrandColors::RIPPLE, 0.28 * op));
+            }
+            g.draw_ellipse_ring(cx, cy, 13.0, with_alpha(color, pulse * op), 2.0, false);
+            g.draw_ellipse_ring(cx, cy, 14.5, with_alpha(BrandColors::WHITE, 0.5 * pulse * op), 1.0, false);
+        }
+
+        // Click ripples
+        let dashed = sess.cursor.action == CursorAction::Rightclick;
+        for c_opt in [sess.cursor.click_at, sess.cursor.second_click_at] {
+            if let Some(at) = c_opt {
+                if now >= at && !reduced_motion {
+                    let t = (now.duration_since(at).as_secs_f32() / 0.65).clamp(0.0, 1.0);
+                    if t < 1.0 {
+                        let e = ease_out_cubic(t);
+                        let r = 14.0 * (0.35 + (1.7 - 0.35) * e);
+                        let a = 0.95 * (1.0 - e) * op;
+                        g.draw_ellipse_ring(cx, cy, r, with_alpha(BrandColors::RIPPLE, a), 2.0, dashed);
+                        g.draw_ellipse_ring(cx, cy, r + 1.5, with_alpha(BrandColors::WHITE, 0.6 * a), 1.0, false);
+                    }
+                }
+            }
+        }
+
+        // Gradient arrow
+        let arrow_scale = if dragging { 0.9 } else { 1.0 };
+        g.draw_arrow_cursor(cx, cy, arrow_scale, op);
+
+        // Label pill
+        if !sess.cursor.label.is_empty() {
+            let side = 10.0f32;
+            let gap = 5.0f32;
+            let is_scroll = sess.cursor.action == CursorAction::Scroll;
+            let is_typing = sess.cursor.action == CursorAction::Type;
+            let chev_w = if is_scroll { 12.0 + gap } else { 0.0 };
+            let dots_w = if is_typing { gap + 13.0 } else { 0.0 };
+            let max_text = (280.0 - 2.0 * side - chev_w - dots_w).max(20.0);
+            let (tw, _) = g.measure_text(&sess.cursor.label, &g.font_tag, max_text, false);
+            let pill_w = (2.0 * side + chev_w + tw.min(max_text) + dots_w).max(24.0);
+            let pill_h = 22.0f32;
+            let (left_side, py) = if sess.cursor.resting {
+                (true, cy - 2.0)
+            } else {
+                let left = cx + 14.0 + pill_w + 8.0 > w && cx - 10.0 - pill_w >= 4.0;
+                let above = cy + 20.0 + pill_h + 8.0 > h && cy - 14.0 - pill_h >= 4.0;
+                (left, if above { cy - 14.0 - pill_h } else { cy + 20.0 })
+            };
+            let px = (if left_side { cx - 10.0 - pill_w } else { cx + 14.0 }).clamp(4.0, (w - pill_w - 4.0).max(4.0));
+            let py = py.clamp(4.0, (h - pill_h - 4.0).max(4.0));
+
+            let rr = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F { left: px, top: py, right: px + pill_w, bottom: py + pill_h },
+                radiusX: 11.0,
+                radiusY: 11.0,
+            };
+            if let Ok(br) = g.brush(with_alpha(BrandColors::INDIGO, op)) {
+                unsafe { g.rt.FillRoundedRectangle(&rr, &br) };
+            }
+            if let Ok(ring) = g.brush(with_alpha(BrandColors::WHITE, 0.30 * op)) {
+                unsafe { g.rt.DrawRoundedRectangle(&rr, &ring, 1.0, None) };
+            }
+            if is_scroll {
+                g.draw_chevron(px + side + 6.0, py + 11.0, sess.cursor.up, op);
+            }
+            g.draw_text(
+                &sess.cursor.label,
+                &g.font_tag,
+                D2D_RECT_F {
+                    left: px + side + chev_w,
+                    top: py,
+                    right: px + side + chev_w + tw.min(max_text) + 2.0,
+                    bottom: py + pill_h,
+                },
+                with_alpha(BrandColors::WHITE, op),
+                false,
+                false,
+            );
+            if is_typing {
+                let phase = (now.elapsed().as_secs_f32() * 6.0) as f32;
+                for i in 0..3 {
+                    let a = if reduced_motion {
+                        0.8
+                    } else {
+                        0.35 + 0.65 * (0.5 + 0.5 * (phase + i as f32 * 0.9).sin())
+                    };
+                    let dx = px + side + chev_w + tw.min(max_text) + gap + 1.5 + (i as f32) * 5.0;
+                    g.fill_ellipse(dx, py + 11.0, 1.5, with_alpha(BrandColors::WHITE, a * op));
+                }
+            }
+        }
+    });
+}
+
+fn render_bar(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &OverlayStrings) {
+    let expanded = !sess.compact || sess.bar_hovered;
+    let bar_h = 44i32;
+    let mut buttons: Vec<HitButton> = Vec::new();
+    let title: &str;
+    let bar_w: i32;
+
+    if !expanded {
+        title = "";
+        bar_w = 44;
+    } else {
+        let specs: Vec<(&str, &'static str, bool)> = match sess.state {
+            OverlayState::Active | OverlayState::Idle => {
+                title = &strings.using;
+                vec![(&strings.takeover, "takeover", false), (&strings.stop, "stop", true)]
+            }
+            OverlayState::Takeover => {
+                title = &strings.control;
+                vec![(&strings.handback, "handback", false)]
+            }
+            OverlayState::Stopped => {
+                title = &strings.stopped;
+                vec![(&strings.resume, "handback", false), (&strings.dismiss, "dismiss", false)]
+            }
+        };
+        let (title_w, _) = gfx.measure_text(title, &gfx.font_semibold, 240.0, false);
+        let mut btn_total = 0.0f32;
+        let mut measured_btns = Vec::new();
+        for (lbl, act, danger) in specs {
+            let (bw, _) = gfx.measure_text(lbl, &gfx.font_medium, 160.0, false);
+            let w = (bw + 24.0).max(48.0);
+            measured_btns.push((lbl.to_string(), act, danger, w));
+            btn_total += w;
+        }
+        btn_total += ((measured_btns.len().saturating_sub(1)) as f32) * 6.0;
+        let desired = (16.0 + 20.0 + 12.0 + title_w + 12.0 + btn_total + 10.0).ceil();
+        let max_w = ((b.w as f32) * 0.92).min(560.0).max(44.0);
+        bar_w = desired.min(max_w).round() as i32;
+
+        // Place buttons from the right edge inward
+        let mut cur_right = (bar_w as f32) - 8.0;
+        for (lbl, act, danger, w) in measured_btns.into_iter().rev() {
+            let rect = D2D_RECT_F {
+                left: cur_right - w,
+                top: 8.0,
+                right: cur_right,
+                bottom: 36.0,
+            };
+            buttons.push(HitButton { action: act, rect, label: lbl, danger, primary: false });
+            cur_right -= w + 6.0;
+        }
+        buttons.reverse();
+    }
+
+    let bx = b.x + (b.w - bar_w) / 2;
+    let by = b.y + b.h - bar_h - 16;
+    sess.bar_buttons = buttons;
+    sess.bar_rect = WinRect { x: bx, y: by, w: bar_w, h: bar_h };
+
+    let hovered_btn = sess.hovered_btn;
+    let btns_snapshot = sess.bar_buttons.clone();
+    let title_str = title.to_string();
+    let rtl = strings.rtl;
+
+    gfx.render_layered(sess.bar_hwnd, bx, by, bar_w, bar_h, |g| {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: (bar_w as f32) - 0.5,
+                bottom: (bar_h as f32) - 0.5,
+            },
+            radiusX: 22.0,
+            radiusY: 22.0,
+        };
+        if let Ok(bg) = g.brush(BrandColors::STAGE) {
+            unsafe { g.rt.FillRoundedRectangle(&rr, &bg) };
+        }
+        if let Ok(edge) = g.brush(BrandColors::HAIRLINE) {
+            unsafe { g.rt.DrawRoundedRectangle(&rr, &edge, 1.0, None) };
+        }
+        if !expanded {
+            g.draw_vixi_logo(12.0, 12.0, 20.0);
+            return;
+        }
+        g.draw_vixi_logo(14.0, 12.0, 20.0);
+        let text_right = btns_snapshot.first().map(|bt| bt.rect.left - 10.0).unwrap_or((bar_w as f32) - 12.0);
+        if text_right > 48.0 {
+            g.draw_text(
+                &title_str,
+                &g.font_semibold,
+                D2D_RECT_F { left: 44.0, top: 0.0, right: text_right, bottom: bar_h as f32 },
+                BrandColors::TEXT,
+                rtl,
+                false,
+            );
+        }
+        for (idx, bt) in btns_snapshot.iter().enumerate() {
+            let is_hov = hovered_btn == Some(idx);
+            let fill = if bt.danger {
+                if is_hov { BrandColors::DANGER_HOVER } else { BrandColors::DANGER_SOFT }
+            } else if is_hov {
+                BrandColors::BUTTON_HOVER
+            } else {
+                BrandColors::BUTTON
+            };
+            let text_col = if bt.danger { BrandColors::DANGER } else { BrandColors::TEXT };
+            let brr = D2D1_ROUNDED_RECT { rect: bt.rect, radiusX: 14.0, radiusY: 14.0 };
+            if let Ok(br) = g.brush(fill) {
+                unsafe { g.rt.FillRoundedRectangle(&brr, &br) };
+            }
+            let (lw, _) = g.measure_text(&bt.label, &g.font_medium, bt.rect.right - bt.rect.left, false);
+            let tx = bt.rect.left + ((bt.rect.right - bt.rect.left) - lw).max(0.0) / 2.0;
+            g.draw_text(
+                &bt.label,
+                &g.font_medium,
+                D2D_RECT_F { left: tx, top: bt.rect.top, right: bt.rect.right, bottom: bt.rect.bottom },
+                text_col,
+                rtl,
+                false,
+            );
+        }
+    });
+}
+
+fn render_banner(gfx: &Gfx, sess: &mut SessionOverlay, b: WinRect, strings: &OverlayStrings) {
+    let Some(ref msg) = sess.handoff_msg else { return };
+    let (app_w, _) = gfx.measure_text(&sess.app, &gfx.font_bold, 140.0, false);
+    let (msg_w, msg_h) = gfx.measure_text(msg, &gfx.font_semibold, 300.0, true);
+    let (btn_tw, _) = gfx.measure_text(&strings.cont, &gfx.font_medium, 120.0, false);
+    let btn_w = (btn_tw + 24.0).max(72.0);
+    let desired_w = (16.0 + 20.0 + 10.0 + app_w + 10.0 + msg_w + 12.0 + btn_w + 10.0).ceil();
+    let bw = desired_w.min(((b.w as f32) * 0.92).min(560.0)).max(200.0).round() as i32;
+    let bh = (msg_h + 20.0).clamp(44.0, 120.0).round() as i32;
+    let bx = b.x + (b.w - bw) / 2;
+    let by = b.y + 16;
+
+    let btn_rect = D2D_RECT_F {
+        left: (bw as f32) - 8.0 - btn_w,
+        top: ((bh as f32) - 28.0) / 2.0,
+        right: (bw as f32) - 8.0,
+        bottom: ((bh as f32) + 28.0) / 2.0,
+    };
+    sess.banner_btn_rect = Some(btn_rect);
+    sess.banner_rect = WinRect { x: bx, y: by, w: bw, h: bh };
+
+    let app_str = sess.app.clone();
+    let msg_str = msg.clone();
+    let cont_str = strings.cont.clone();
+    let hovered = sess.banner_hovered_btn;
+    let rtl = strings.rtl;
+
+    gfx.render_layered(sess.banner_hwnd, bx, by, bw, bh, |g| {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: (bw as f32) - 0.5,
+                bottom: (bh as f32) - 0.5,
+            },
+            radiusX: 22.0,
+            radiusY: 22.0,
+        };
+        if let Ok(bg) = g.brush(BrandColors::STAGE) {
+            unsafe { g.rt.FillRoundedRectangle(&rr, &bg) };
+        }
+        if let Ok(edge) = g.brush(BrandColors::HAIRLINE) {
+            unsafe { g.rt.DrawRoundedRectangle(&rr, &edge, 1.0, None) };
+        }
+        g.draw_vixi_logo(14.0, ((bh as f32) - 20.0) / 2.0, 20.0);
+        g.draw_text(
+            &app_str,
+            &g.font_bold,
+            D2D_RECT_F { left: 42.0, top: 0.0, right: 42.0 + app_w + 4.0, bottom: bh as f32 },
+            BrandColors::TEXT,
+            rtl,
+            false,
+        );
+        g.draw_text(
+            &msg_str,
+            &g.font_semibold,
+            D2D_RECT_F {
+                left: 42.0 + app_w + 10.0,
+                top: 4.0,
+                right: btn_rect.left - 10.0,
+                bottom: (bh as f32) - 4.0,
+            },
+            BrandColors::TEXT,
+            rtl,
+            true,
+        );
+        let brr = D2D1_ROUNDED_RECT { rect: btn_rect, radiusX: 14.0, radiusY: 14.0 };
+        if let Ok(br) = g.brush(if hovered { BrandColors::DANGER } else { BrandColors::STAR }) {
+            unsafe { g.rt.FillRoundedRectangle(&brr, &br) };
+        }
+        let tx = btn_rect.left + ((btn_rect.right - btn_rect.left) - btn_tw).max(0.0) / 2.0;
+        g.draw_text(
+            &cont_str,
+            &g.font_medium,
+            D2D_RECT_F { left: tx, top: btn_rect.top, right: btn_rect.right, bottom: btn_rect.bottom },
+            BrandColors::WHITE,
+            rtl,
+            false,
+        );
+    });
+}
+
+fn pt_in_rect(x: f32, y: f32, r: D2D_RECT_F) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    if APP_PTR.is_null() {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let app = &mut *APP_PTR;
+    match msg {
+        WM_VIXI_CMD => {
+            while let Ok(cmd) = app.cmd_rx.try_recv() {
+                app.handle_cmd(cmd);
+            }
+            app.tick();
+            return LRESULT(0);
+        }
+        WM_VIXI_EOF => {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        WM_TIMER if wparam.0 == TIMER_TICK => {
+            app.tick();
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+            if let Some(&(wid, kind)) = app.hwnd_to_window.get(&(hwnd.0 as usize)) {
+                if let Some(sess) = app.sessions.get_mut(&wid) {
+                    match kind {
+                        SurfaceKind::Bar => {
+                            let prev_hov = sess.bar_hovered;
+                            let prev_btn = sess.hovered_btn;
+                            sess.bar_hovered = true;
+                            sess.hovered_btn = sess
+                                .bar_buttons
+                                .iter()
+                                .position(|b| pt_in_rect(x, y, b.rect));
+                            if !prev_hov || prev_btn != sess.hovered_btn {
+                                sess.dirty_bar = true;
+                            }
+                        }
+                        SurfaceKind::Banner => {
+                            let now_hov = sess
+                                .banner_btn_rect
+                                .map(|r| pt_in_rect(x, y, r))
+                                .unwrap_or(false);
+                            if now_hov != sess.banner_hovered_btn {
+                                sess.banner_hovered_btn = now_hov;
+                                sess.dirty_banner = true;
+                            }
+                        }
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSELEAVE => {
+            if let Some(&(wid, kind)) = app.hwnd_to_window.get(&(hwnd.0 as usize)) {
+                if let Some(sess) = app.sessions.get_mut(&wid) {
+                    match kind {
+                        SurfaceKind::Bar => {
+                            if sess.bar_hovered || sess.hovered_btn.is_some() {
+                                sess.bar_hovered = false;
+                                sess.hovered_btn = None;
+                                sess.dirty_bar = true;
+                            }
+                        }
+                        SurfaceKind::Banner => {
+                            if sess.banner_hovered_btn {
+                                sess.banner_hovered_btn = false;
+                                sess.dirty_banner = true;
+                            }
+                        }
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            if let Some(&(wid, kind)) = app.hwnd_to_window.get(&(hwnd.0 as usize)) {
+                if let Some(sess) = app.sessions.get(&wid) {
+                    match kind {
+                        SurfaceKind::Bar => {
+                            if let Some(bt) = sess.bar_buttons.iter().find(|b| pt_in_rect(x, y, b.rect)) {
+                                emit_event(
+                                    &app.stdout,
+                                    &OverlayEvent::Button { window_id: wid, action: bt.action },
+                                );
+                            }
+                        }
+                        SurfaceKind::Banner => {
+                            if sess.banner_btn_rect.map(|r| pt_in_rect(x, y, r)).unwrap_or(false) {
+                                emit_event(
+                                    &app.stdout,
+                                    &OverlayEvent::Button { window_id: wid, action: "handoff_continue" },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn main() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
+    for class_name in [w!("VixiOverlayGlass"), w!("VixiOverlayBar"), w!("VixiOverlayHost")] {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        unsafe { RegisterClassW(&wc) };
+    }
+
+    let host = create_layered_window(w!("VixiOverlayHost"), true);
+    let gfx = match Gfx::new() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+
+    let (cmd_tx, cmd_rx) = mpsc::channel::<RawOverlayCommand>();
+    let host_raw = host.0 as usize;
+    thread::Builder::new()
+        .name("vixi-overlay-stdin".into())
+        .spawn(move || {
+            let stdin = io::stdin();
+            for line in stdin.lock().lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(cmd) = serde_json::from_str::<RawOverlayCommand>(&line) {
+                    if cmd_tx.send(cmd).is_ok() {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(host_raw as *mut _),
+                                WM_VIXI_CMD,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            }
+            unsafe {
+                let _ = PostMessageW(HWND(host_raw as *mut _), WM_VIXI_EOF, WPARAM(0), LPARAM(0));
+            }
+        })
+        .expect("spawn stdin reader");
+
+    let mut state = Box::new(AppState {
+        gfx,
+        strings: OverlayStrings::default(),
+        interactive: true,
+        sessions: HashMap::new(),
+        hwnd_to_window: HashMap::new(),
+        stdout: Arc::new(Mutex::new(io::stdout())),
+        cmd_rx,
+        reduced_motion: is_reduced_motion(),
+        last_reconcile: Instant::now(),
+    });
+    unsafe {
+        APP_PTR = &mut *state;
+        SetTimer(host, TIMER_TICK, 16, None);
+    }
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, HWND::default(), 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    unsafe {
+        let _ = KillTimer(host, TIMER_TICK);
+        let ids: Vec<u64> = state.sessions.keys().copied().collect();
+        for id in ids {
+            state.remove_session(id);
+        }
+        let _ = DestroyWindow(host);
+        APP_PTR = std::ptr::null_mut();
+    }
+}

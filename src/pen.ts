@@ -35,8 +35,16 @@ export interface Presses {
   readonly mouse?: WindowPoint | undefined;
 }
 
+export interface PenCapabilities {
+  readonly draw?: boolean;
+  readonly click?: boolean;
+  readonly press?: boolean;
+}
+
 /** Each of them rejects with a PenError. */
 export interface Pen {
+  /** Which operations this pen supports (omitted means all). */
+  readonly capabilities?: PenCapabilities;
   /** An abort lifts the pen where it is. */
   draw(job: PenJob, signal: AbortSignal, moved: (at: WindowPoint) => void): Promise<void>;
   click(windowId: number, click: Click, signal: AbortSignal, expectedPid?: number): Promise<void>;

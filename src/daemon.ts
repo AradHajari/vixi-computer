@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { AppClient } from "./appClient.ts";
+import { closeCalcBridges } from "./bridges/index.ts";
 import { defaultSocketPath } from "./client.ts";
 import { ConsentStore } from "./consent.ts";
 import { SYSTEM } from "./desk.ts";
@@ -26,6 +27,8 @@ import { computerHome, ensurePrivateDir } from "./paths.ts";
 import { blockApps } from "./policy.ts";
 import type { DaemonEvent, DaemonRequest, DaemonResponse } from "./protocol.ts";
 import { DAEMON_PROTOCOL, VERSION } from "./version.ts";
+import { hasLinuxHelper, LinuxHelperClient } from "./linuxHelper.ts";
+import { hasWinHelper, WinHelperClient } from "./winHelper.ts";
 import { systemLanguage } from "./words.ts";
 
 const MAX_REQUEST_BYTES = 4 * 1024 * 1024;
@@ -250,43 +253,82 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     // tool.call will still surface a malformed blocked.json error.
   }
   const language = await systemLanguage();
-  const overlay = process.platform === "darwin" ? new NativeOverlay(language) : noOverlay;
+  const overlay =
+    process.platform === "darwin" || process.platform === "win32" || process.platform === "linux"
+      ? new NativeOverlay(language)
+      : noOverlay;
   const drivers = driverPool();
   const app = mac ? new AppClient(appSocket()) : undefined;
+  const win =
+    process.platform === "win32" && !process.env.VIXI_CUA_DRIVER && hasWinHelper()
+      ? new WinHelperClient()
+      : undefined;
+  const linuxNative =
+    process.platform === "linux" && !process.env.VIXI_CUA_DRIVER && hasLinuxHelper()
+      ? new LinuxHelperClient()
+      : undefined;
+  const native = app ?? win;
   const engine = new ComputerEngine({
     drivers,
     consent,
     overlay,
     words: language.words,
-    ...(app
+    ...(native
       ? {
-          pen: app,
-          focus: (window) => app.focus(window),
-          windowState: (window, signal) => app.windowState(window, signal),
+          pen: native,
+          focus: (window) => native.focus(window),
+          windowState: (window, signal) => native.windowState(window, signal),
           coverAt: (window, signal) =>
-            app.coverAt(
+            native.coverAt(
               {
                 ...window,
                 ...(overlay.pid === undefined ? {} : { ignorePid: overlay.pid }),
               },
               signal,
             ),
-          makeKey: (window) => app.makeKey(window),
-          cellAt: (window, at) => app.cellAt(window, at),
-          holds: app,
-          dock: app,
-          onScreen: () => app.screen(),
-          isLocked: () => app.isLocked(),
+          makeKey: (window) => native.makeKey(window),
+          cellAt: (window, at) => native.cellAt(window, at),
+          holds: native,
+          dock: native,
+          onScreen: () => native.screen(),
+          isLocked: () => native.isLocked(),
+          // On Windows, enforce strict zero-cursor-steal / zero-keyboard-steal by default;
+          // foreground SendInput escalation requires explicit VIXI_ALLOW_FOREGROUND=1 opt-in.
+          ...(process.platform === "win32" && process.env.VIXI_ALLOW_FOREGROUND !== "1"
+            ? { canForeground: false }
+            : {}),
           foreground: {
-            idleMs: async () => (await app.user()).idleMs,
-            frontmost: async () => (await app.user()).front,
-            restore: (front) => app.bringForward(front),
+            idleMs: async () => (await native.user()).idleMs,
+            frontmost: async () => (await native.user()).front,
+            restore: (front) => native.bringForward(front),
           },
         }
-      : {
-          // Without macOS keyboard-isolation and focus-restoration safeguards, never fabricate idle or steal foreground.
-          canForeground: false,
-        }),
+      : linuxNative
+        ? {
+            focus: (window) => linuxNative.focus(window),
+            windowState: (window, signal) => linuxNative.windowState(window, signal),
+            coverAt: (window, signal) =>
+              linuxNative.coverAt(
+                {
+                  ...window,
+                  ...(overlay.pid === undefined ? {} : { ignorePid: overlay.pid }),
+                },
+                signal,
+              ),
+            onScreen: () => linuxNative.screen(),
+            isLocked: () => linuxNative.isLocked(),
+            // Strict zero-interference on Linux by default (never steal cursor/keyboard).
+            canForeground: false,
+            foreground: {
+              idleMs: async () => (await linuxNative.user()).idleMs,
+              frontmost: async () => (await linuxNative.user()).front,
+            },
+          }
+        : {
+            // Without keyboard-isolation and focus-restoration safeguards, never fabricate idle or steal foreground.
+            canForeground: false,
+            ...(process.platform === "win32" ? { isLocked: async () => true } : {}),
+          }),
     reloadBlocked: () => blockApps(readBlocked(home)),
   });
 
@@ -305,6 +347,9 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
       new Promise((resolve) => setTimeout(resolve, 1500)),
     ]);
     overlay.close();
+    win?.close();
+    linuxNative?.close();
+    closeCalcBridges();
     await Promise.race([
       drivers.close().catch(() => undefined),
       new Promise((resolve) => setTimeout(resolve, 2000)),
@@ -483,6 +528,9 @@ export async function serve(socketPath = defaultSocketPath()): Promise<NodeNet.S
     });
   } catch (error) {
     overlay.close();
+    win?.close();
+    linuxNative?.close();
+    closeCalcBridges();
     release();
     throw error;
   }
