@@ -71,11 +71,21 @@ struct Keys {
     }
     let modifiers = press.modifiers + needed.filter { !has($0) }
     try target.holding(modifiers) { flags in
+      if flags.contains(.maskCommand) { letSettle() }
       for down in [true, false] {
         send(code, down: down, flags, isText ? press.key : nil)
         Thread.sleep(forTimeInterval: Self.gap)
       }
     }
+  }
+
+  /// Holds cmd for a moment, as a hand does. Text that is set, and not typed, belongs to a change of the document that ends with
+  /// the app's next event. AppKit then looks whether it may save by itself, for some milliseconds, and hears the answer on the
+  /// main thread. With cmd+w or cmd+s in the meantime the main thread waits for the answer, for ever.
+  private func letSettle() {
+    target.waitForApp()
+    Thread.sleep(forTimeInterval: 0.03)
+    target.waitForApp()
   }
 
   private func send(_ code: Int, down: Bool, _ flags: CGEventFlags, _ text: String?) {

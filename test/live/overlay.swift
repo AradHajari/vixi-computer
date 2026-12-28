@@ -4,6 +4,7 @@
 import AppKit
 
 if CommandLine.arguments.contains("--window") { Subject.run() }
+if CommandLine.arguments.contains("--document") { Document.run() }
 setvbuf(stdout, nil, _IOLBF, 0)
 
 let app = NSApplication.shared
@@ -274,6 +275,33 @@ private func checkOnly() {
   window.does("uncover")
 }
 
+/// An agent writes into a new document and closes it in the same breath. The app has to ask what is to become of the text.
+private func checkShortcutAfterText() {
+  guard AXIsProcessTrusted() else {
+    return skip("a shortcut after a text: this terminal has no permission for Accessibility")
+  }
+  let (process, output) = (Process(), Pipe())
+  process.executableURL = Bundle.main.executableURL
+  process.arguments = ["--document"]
+  (process.standardInput, process.standardOutput) = (Pipe(), output)
+  try! process.run()
+  defer { process.terminate(); Darwin.kill(process.processIdentifier, SIGKILL) }
+  let id = CGWindowID(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self).trimmingCharacters(in: .newlines))!
+  let app = AXUIElementCreateApplication(process.processIdentifier)
+  AXUIElementSetMessagingTimeout(app, 1)
+  pause(0.6)
+  let asks = { ((app.value(kAXWindowsAttribute) as [AXUIElement]?)?.first?.value(kAXChildrenAttribute) as [AXUIElement]?)?
+    .contains { $0.value(kAXRoleAttribute) == kAXSheetRole } == true }
+  do {
+    try KeyWindow.moveForAgent(in: process.processIdentifier, to: id)
+    let field = app.element(kAXFocusedUIElementAttribute)
+    let isSet = field.map { AXUIElementSetAttributeValue($0, kAXSelectedTextAttribute as CFString, "one" as CFString) } == .success
+    check("a new document takes a text", isSet)
+    try Keys.press([KeyPress(key: "w", modifiers: ["cmd"])], window: id, mouse: nil) { false }
+  } catch { check("cmd+w goes to a new document: \(error)", false) }
+  check("cmd+w right after a text: the app asks about it, and does not hang", wait(4, until: asks))
+}
+
 /// The bar of an idle session is only the logo, and opens under the user's pointer.
 private func checkSmallBar() {
   guard AXIsProcessTrusted() else {
@@ -520,6 +548,7 @@ Thread.detachNewThread {
   checkSmallBar()
   checkTiny()
   checkOnly()
+  checkShortcutAfterText()
   checkMissionControl()
   checkElsewhere()
   checkAllDesktops()
