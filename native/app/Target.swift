@@ -378,7 +378,13 @@ struct Target {
       let pid = info[kCGWindowOwnerPID as String] as? pid_t,
       let box = info[kCGWindowBounds as String] as? NSDictionary,
       let frame = CGRect(dictionaryRepresentation: box)
-    else { throw PenError(code: "not_found", message: "the window is gone") }
+    else {
+      // The app would take keys and clicks for one of its windows that are on the screen.
+      guard SkyLight.info(of: window) == nil else {
+        throw PenError(code: "failed", message: "the window is minimized: name the element, or bring the window to the front")
+      }
+      throw PenError(code: "not_found", message: "the window is gone")
+    }
     if let expectedPid, pid != expectedPid {
       throw PenError(code: "not_found", message: "window owner changed")
     }
