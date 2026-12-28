@@ -380,6 +380,25 @@ describe("the windows of an agent's live preview", () => {
     // The overlay hears when it is closed, though it is in no list.
     w.press({ event: "window_closed", windowId: 13 });
     expect(w.list()).toMatchObject([{ title: "Groceries", state: "live" }]);
+    // And the toolbar is, when they have stopped the agent in the page.
+    w.press({ event: "button", windowId: 11, action: "stop" });
+    const [frame, ended] = [vi.fn(), vi.fn()];
+    w.engine.stream.subscribe(13, { frame, ended });
+    await vi.advanceTimersByTimeAsync(500);
+    expect([frame.mock.calls.length, ended.mock.calls.length]).toEqual([0, 1]);
+  });
+
+  it("leave no picture when their app was blocked before they were closed", async () => {
+    let reloadBlocked = () => undefined as void;
+    const w = reopening({ engine: { reloadBlocked: () => reloadBlocked() } });
+    await w.call("computer_observe", { app: "Notes" });
+    expect(w.list()).toMatchObject([{ state: "live" }]);
+    reloadBlocked = () => {
+      throw new Error("nobody can tell which apps are blocked");
+    };
+    expect(w.list()).toMatchObject([{ state: "private" }]);
+    w.press({ event: "window_closed", windowId: 11 });
+    expect(w.views.list("t1")).toEqual({ views: [], closed: [] });
   });
 
   it("take no click that waited for another agent's when they were closed", async () => {
@@ -495,13 +514,16 @@ describe("the windows of an agent's live preview", () => {
     }
   });
 
-  it("take no key from a call that began with another app's window under their number", async () => {
+  it.each([
+    ["names them", true],
+    ["does not name them", false],
+  ])("take no key that %s and was meant for another app's window", async (_, isNamed) => {
     const press = vi.fn(async () => undefined);
     const w = reopening({ press });
     await w.call("computer_observe", { app: "Notes" });
     const { id } = w.list()[0]!;
     press.mockImplementationOnce(async () => (w.replace(), void (await w.call("computer_list"))));
-    const key = { tool: "press", key: "a", window_id: 11 };
+    const key = { tool: "press", key: "a", ...(isNamed ? { window_id: 11 } : {}) };
     const acted = w.call("computer_act", { window_id: 11, steps: [key, key] });
     await vi.advanceTimersByTimeAsync(5000);
     expect(await acted).toMatchObject({ status: "error", completedCount: 1 });

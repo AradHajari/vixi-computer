@@ -257,12 +257,17 @@ class Trail {
   private readonly shown = new Set<number>();
   /** Windows of the app that already existed when the trail began (never newly opened dialogs after a Space switch). */
   private readonly initial = new Set<number>();
+  /** Whose each window was when the steps first had to do with it. */
+  private readonly owners = new Map<number, number>();
   /** Whether the current top window was on screen at the last look (to detect Space switches). */
   private topShown: boolean;
   private readonly desk: Desk;
 
-  constructor(desk: Desk, start: AppWindow) {
+  /** `named`: the windows that steps name. */
+  constructor(desk: Desk, start: AppWindow, named: ReadonlyArray<number>) {
     this.desk = desk;
+    this.owners.set(start.windowId, start.pid);
+    for (const id of named) this.known(id);
     this.pictured = start.windowId;
     this.topShown = start.isShown;
     // Only put the app's main window underneath `start` if it shares the same Space (not another Space's window).
@@ -276,24 +281,30 @@ class Trail {
     this.know(start, true);
   }
 
-  /** The windows that have opened and are still there. */
-  get left(): AppWindow[] {
-    const windows = [...this.opened].flatMap((id) => this.desk.windows.known(id) ?? []);
-    return windows.filter(({ isShown }) => isShown);
+  /** The window with a number, unless that is another app's by now: then the one that was meant is gone. */
+  known(windowId: number): AppWindow | undefined {
+    const window = this.desk.windows.known(windowId);
+    if (window && !this.owners.has(windowId)) this.owners.set(windowId, window.pid);
+    return window?.pid === this.owners.get(windowId) ? window : undefined;
   }
 
-  /** The window a step goes to when it does not say. */
-  top(step?: Step): AppWindow | undefined {
-    const { windows } = this.desk;
-    if (step && onPicture(step)) return windows.known(this.pictured);
-    return this.stack.flatMap((id) => windows.known(id) ?? []).at(-1);
+  /** The windows that have opened and are still there. */
+  get left(): AppWindow[] {
+    return [...this.opened].flatMap((id) => this.known(id) ?? []).filter(({ isShown }) => isShown);
+  }
+
+  /** The window a step goes to: the one it names and no other, or else the one that is on top. */
+  top(step?: Step, named?: number): AppWindow | undefined {
+    if (named !== undefined) return this.known(named);
+    if (step && onPicture(step)) return this.known(this.pictured);
+    return this.stack.flatMap((id) => this.known(id) ?? []).at(-1);
   }
 
   goTo(windowId: number): void {
     this.pictured = windowId;
     const at = this.stack.indexOf(windowId);
     this.stack = at < 0 ? [windowId] : this.stack.slice(0, at + 1);
-    const window = this.desk.windows.known(windowId);
+    const window = this.known(windowId);
     if (window) {
       this.topShown = window.isShown;
       if (at < 0) this.know(window, true);
@@ -303,6 +314,7 @@ class Trail {
   /** An app's windows are not news. */
   private know(window: AppWindow, seedInitial = false): void {
     for (const { windowId, isShown } of this.desk.windows.ofApp(window)) {
+      this.known(windowId);
       if (seedInitial) this.initial.add(windowId);
       if (isShown) this.shown.add(windowId);
     }
@@ -314,23 +326,22 @@ class Trail {
     const before = this.stack.at(-1);
     const app = this.top();
     await windows.list();
-    const appNow = app ? windows.known(app.windowId) : undefined;
+    const appNow = app && this.known(app.windowId);
     // An app may keep a dialog it has closed off the screen, to show it again.
-    const closed = [...this.shown].filter((id) => !windows.known(id)?.isShown);
+    const closed = [...this.shown].filter((id) => !this.known(id)?.isShown);
     for (const id of closed) this.shown.delete(id);
     // Drop a hidden window from the stack only when the window beneath it is still on screen (so leaving a Space
     // does not pop the active window or a dialog back to another window).
     this.stack = this.stack.filter((id, at) => {
-      if (!windows.known(id)) return false;
+      if (!this.known(id)) return false;
       if (at === 0) return true;
       if (!closed.includes(id)) return true;
-      const under = this.stack[at - 1];
-      return windows.known(under)?.isShown !== true;
+      return this.known(this.stack[at - 1]!)?.isShown !== true;
     });
     // Keep any on-screen window still in the stack tracked in `shown` (so a dialog surviving a Space round-trip
     // is properly popped when it later closes, and the active window returning to view is never re-opened).
     for (const id of this.stack) {
-      if (windows.known(id)?.isShown) this.shown.add(id);
+      if (this.known(id)?.isShown) this.shown.add(id);
     }
     const current = appNow ?? app;
     const peers = current ? windows.ofApp(current) : [];
@@ -433,7 +444,7 @@ export class StepRunner {
     delayMs: number,
   ): Promise<StepsOutcome> {
     const { windows } = this.desk;
-    const trail = new Trail(this.desk, start);
+    const trail = new Trail(this.desk, start, this.windowsOf(run, steps));
     const used = new Map<number, AppWindow>();
     const unverified = new Set<number>();
     let foreground = false;
@@ -466,11 +477,11 @@ export class StepRunner {
       { step, index }: Task,
       circumstances: Omit<Circumstances, "latest">,
     ) => {
-      const isBound = this.windowOf(run, step) !== undefined;
+      const wanted = this.windowOf(run, step);
       if (!window) return GONE;
       const latest = async () => {
-        if (!isBound) await trail.update();
-        return enter(trail.top());
+        if (wanted === undefined) await trail.update();
+        return enter(trail.top(undefined, wanted));
       };
       const aimed = await this.aimed(run, window, step, field);
       const done = await this.perform(run, window, aimed, {
@@ -500,8 +511,6 @@ export class StepRunner {
       }).map((part) => ({ ...part, index: first + part.index, ways: 0 }));
     };
     const todo = tasksFrom(0);
-    /** The processes of the windows that steps name: one that has the number of such a window later is not meant. */
-    const pids = new Map(this.windowsOf(run, steps).map((id) => [id, windows.known(id)?.pid]));
     for (let at = 0; at < todo.length; at++) {
       const task = todo[at]!;
       const { index, step, ways } = task;
@@ -516,13 +525,7 @@ export class StepRunner {
       if (wanted !== undefined) trail.goTo(wanted);
       // The keyboard stays with a dialog that has opened since.
       else if (moves) await trail.update();
-      const top = trail.top(step);
-      const isAnother =
-        wanted !== undefined &&
-        pids.has(wanted) &&
-        top !== undefined &&
-        top.pid !== pids.get(wanted);
-      const target = isAnother ? undefined : enter(top);
+      const target = enter(trail.top(step, wanted));
       // Rewrite pixel clicks on spreadsheet cells before privacy inspection so rewritten clicks are checked once right before input.
       const isOnTop = target !== undefined && target.windowId === trail.top()?.windowId;
       const cell = isOnTop && (await this.cellUnder(run, target, step));
@@ -595,7 +598,8 @@ export class StepRunner {
         still,
         byHand: startsSpan(step, next?.step),
       });
-      const instead = isOpen && failure && this.instead(run, trail.top(step), step, failure, field);
+      const meant = trail.top(step, wanted);
+      const instead = isOpen && failure && this.instead(run, meant, step, failure, field);
       if (instead) {
         insert(instead);
         continue;

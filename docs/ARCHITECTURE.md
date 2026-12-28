@@ -233,8 +233,8 @@ The chat shows the window an agent works in as it is, in clients with
   has its own worker. Its capture sessions close two seconds after the last request.
 - [`Views`](../src/views.ts) decides in the daemon which windows a session may see. Stop, Take over,
   a handoff, a blocked or protected app, a private file and the lock screen each end the picture at
-  once. A window that changes is checked again and again while somebody looks, in up to a quarter of the
-  time.
+  once. While somebody looks, a window that changes is checked again and again. The checks take up a
+  quarter of the time at most.
 - Capture starts only when somebody looks.
 - The floating window on [macOS](../native/overlay/Floating.swift) and
   [Windows](../native/platform/windows-overlay/src/floating.rs) shows the same picture when the user

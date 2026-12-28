@@ -512,7 +512,8 @@ export class Desk {
 
   /** Why no call may touch a window now, if so. In full screen its toolbar is a window too: that belongs to it. */
   refusal(windowId: number): ReturnType<WindowControl["refusal"]> {
-    const all = [windowId, ...this.windows.stripsOf(windowId)];
+    const { windowId: owner } = this.windows.known(windowId) ?? { windowId };
+    const all = [owner, ...this.windows.stripsOf(owner)];
     return all.map((id) => this.control.refusal(id)).find(Boolean);
   }
 

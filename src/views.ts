@@ -316,6 +316,7 @@ export class Views {
   private standing(known: Known, window: AppWindow): View["state"] {
     const state = this.stateOf(window);
     if (state !== "live") this.forget(known);
+    if (state === "private") known.isPrivate = true;
     return state;
   }
 

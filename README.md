@@ -186,8 +186,8 @@ later. Not on Linux yet. **[See it on macOS and Windows](https://tavix.dev/compu
 When you see neither the chat nor that window, a small floating window has the same picture. Click it to
 bring the real one to the front. **×** hides it for this reply. Turn it off for good with a right-click or
 `node dist/cli.mjs float off`. It stays away while you share or record the screen, as far as Vixi can
-tell: some recorders don't show themselves. With the chat in a browser, a see-through window over it can
-keep the floating window away.
+tell: some recorders don't show themselves. If your chat is in a browser, it may also stay away while a
+see-through window covers that browser.
 
 On Windows 10, the system draws a yellow border around a window while its picture is taken.
 

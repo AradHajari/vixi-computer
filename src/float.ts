@@ -95,9 +95,8 @@ export class Floats {
     const { pid, windowId } = window ?? {};
     const who = { from, card, hasCard, isWatched };
     const shown = isPast ? undefined : picture;
-    // Another picture takes its place at once.
-    const mustClear = isPrivate || (state.mustClear && !shown);
-    if (mustClear && this.told.get(threadId)) this.clear(threadId);
+    // Also when there is another picture: the overlay may not show that one yet.
+    if ((isPrivate || state.mustClear) && this.told.get(threadId)) this.clear(threadId);
     const message = { ...who, ...about, view: id, isLost, pid, windowId, picture: shown };
     this.told.set(threadId, !isPrivate && (!!shown || !!this.told.get(threadId)));
     const wants = await this.overlay.float(threadId, message);

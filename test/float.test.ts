@@ -276,21 +276,12 @@ it("takes the last picture away before it is about the next view", async () => {
   ]);
   await floats.say({ ...state, mustClear: true });
   expect(heard).toHaveLength(4);
-});
-
-it("puts the next picture in the place of the last one, which has to go, at once", async () => {
-  const { floats, heard, eraOf } = daemon();
-  const tab = { ...view, id: "t", kind: "tab" } as const;
+  // Also when the next one is there: the overlay may be about to show another session's.
   await floats.say({ ...state, view: tab, picture });
   await floats.say({ ...state, picture, mustClear: true });
-  expect(heard.slice(1)).toMatchObject([["a", { view: "w", picture }]]);
-  // One that comes too late is none.
-  await floats.say({ ...state, view: tab, picture });
-  eraOf.mockReturnValue("2");
-  await floats.say({ ...state, picture, mustClear: true });
-  expect(heard.slice(3)).toMatchObject([
+  expect(heard.slice(5)).toMatchObject([
     ["a", undefined],
-    ["a", { view: "w" }],
+    ["a", { view: "w", picture }],
   ]);
 });
 
