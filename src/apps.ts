@@ -159,7 +159,7 @@ export class Apps {
       const id = main?.window_id;
       const isShown = main?.is_on_screen !== false;
       if (id !== undefined && id === last && (isShown || (isAsked && desk.now() >= until))) {
-        await desk.windows.listWindows();
+        await desk.windows.list();
         const window = desk.windows.known(id);
         if (window) return window;
       }

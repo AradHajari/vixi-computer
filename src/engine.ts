@@ -21,7 +21,7 @@ import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
 import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
-import { pause, Turns } from "./presence.ts";
+import { orStopped, pause, Turns } from "./presence.ts";
 import { kindOf, privateInTitle } from "./private.ts";
 import {
   Refused,
@@ -192,7 +192,7 @@ export class ComputerEngine {
     run.signal.throwIfAborted();
     switch (name) {
       case "computer_list":
-        return this.apps.list(str(args.app));
+        return orStopped(this.apps.list(str(args.app)), run.signal);
       case "computer_observe":
         return args.full_screen === true ? this.observeScreen(run, args) : this.observe(run, args);
       case "computer_act":

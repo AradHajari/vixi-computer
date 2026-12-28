@@ -1,7 +1,8 @@
 // What a call asks the driver besides its own work. On Windows, a list of all apps takes most of a second, and a health report
 // may take four.
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { WindowDirectory } from "../src/windows.ts";
 import { answer, screen, world } from "./helpers.ts";
 
 const steps = [{ tool: "click", name: "Save" }];
@@ -26,6 +27,8 @@ function desktop(platform: "darwin" | "win32" = "win32") {
     isLocked: false,
     /** How long the driver takes to answer which windows there are. */
     delay: 0,
+    /** What the driver does when it is told to start an app: the process number of that. */
+    launch: () => 0,
   };
   const made = world({
     engine: { platform, now: () => performance.now(), isLocked: async () => now.isLocked },
@@ -33,13 +36,14 @@ function desktop(platform: "darwin" | "win32" = "win32") {
       list_apps: async () => {
         const { apps } = now;
         await new Promise((resolve) => setTimeout(resolve, 5));
-        return answer({ apps });
+        return apps.length > 0 ? answer({ apps }) : answer({}, "no apps", { isError: true });
       },
-      list_windows: async () => {
+      list_windows: async ({ pid }) => {
         const { windows, delay } = now;
         await new Promise((resolve) => setTimeout(resolve, delay));
-        return answer({ windows });
+        return answer({ windows: windows.filter((w) => pid === undefined || w.pid === pid) });
       },
+      launch_app: () => answer({ pid: now.launch() }),
     },
   });
   const call = async (
@@ -60,14 +64,19 @@ function desktop(platform: "darwin" | "win32" = "win32") {
 }
 
 it("a click looks for new windows, and does not ask again which apps there are", async () => {
-  const { act, call, count } = desktop();
+  const { act, call, count, now } = desktop();
   await call("computer_observe", { app: "Notes" });
-  for (const args of [{ window_id: 11 }, { app: "Notes" }]) {
+  for (const args of [{ window_id: 11 }, { app: "Notes" }, { app: "notes.exe" }]) {
     expect((await act(args)).status).toBe("ok");
     expect(await count("list_apps", () => act(args))).toBe(0);
     expect(await count("list_windows", () => act(args))).toBeGreaterThan(1);
   }
   await vi.advanceTimersByTimeAsync(60_000);
+  expect(await count("list_apps", () => act({ window_id: 11 }))).toBe(1);
+  now.windows = [...now.windows, window(31, 300, "nameless.exe", "")];
+  expect(await count("list_apps", () => act({ window_id: 11 }))).toBeGreaterThan(1);
+  await vi.advanceTimersByTimeAsync(11_000);
+  // For each call from now on, but not for each step.
   expect(await count("list_apps", () => act({ window_id: 11 }))).toBe(1);
 });
 
@@ -87,27 +96,81 @@ it.each([
 ])(
   "asks again when a process has the number of one that has ended: %s",
   async (_, name, isLater) => {
-    const { act, call, now } = desktop();
+    const { act, call, count, now } = desktop();
+    now.windows = [...now.windows, window(21, 200, "idle.exe", "Nothing")];
+    const rest = now.windows.slice(1);
     await call("computer_observe", { app: "Notes" });
-    now.apps = [app("Bitwarden", "vault.exe", 100)];
+    now.apps = [app("Bitwarden", "vault.exe", 100), now.apps[1]!];
     if (isLater) {
-      now.windows = [];
-      await act({ window_id: 11 });
+      now.windows = rest;
+      expect(await count("list_apps", () => act({ window_id: 21 }))).toBe(0);
     }
-    now.windows = [window(11, 100, name, "Mine")];
+    now.windows = [window(11, 100, name, "Mine"), ...rest];
     expect(await act({ window_id: 11 })).toMatchObject({ status: "not_found" });
   },
 );
 
-it("asks again for a process that is no app yet, and always before the agent may touch its window", async () => {
-  const { act, call, count, now } = desktop();
-  await call("computer_observe", { app: "Notes" });
-  now.windows = [...now.windows, window(31, 300, "Tresor", "Mine")];
-  expect(await count("list_apps", () => act({ window_id: 11 }))).toBeGreaterThan(0);
+it("does not take a process for the one that had its number after a time without an answer", async () => {
+  let apps = [app("Notes", "notes.exe", 100)];
+  let windows = [window(11, 100, "notes.exe", "Groceries")];
+  const read = async (tool: string) =>
+    tool === "list_windows" ? answer({ windows }) : answer({ apps }, "", { isError: !apps.length });
+  const directory = new WindowDirectory(read, "win32");
+  await directory.list();
+  apps = [];
+  windows = [window(11, 100, "vault.exe", "Mine")];
+  await expect(directory.listWindows()).rejects.toThrow("list_apps");
   await vi.advanceTimersByTimeAsync(11_000);
-  expect(await count("list_apps", () => act({ window_id: 11 }))).toBe(0);
-  now.apps = [...now.apps, app("Tresor", "bitwarden", 300)];
-  expect(await call("computer_observe", { window_id: 31 })).toMatchObject({ status: "not_found" });
+  apps = [app("Bitwarden", "vault.exe", 100)];
+  await directory.listWindows();
+  expect(directory.known(11)?.name).toBe("Bitwarden");
+});
+
+const vault = app("Tresor", "com.bitwarden.desktop", 300);
+describe.each([
+  ["that is not there", []],
+  ["that is not running", [{ ...vault, running: false }]],
+  ["without an id", [{ ...vault, bundle_id: undefined }]],
+])("an app %s for the driver at first, and a blocked one later", (_, before) => {
+  async function unnamed() {
+    const made = desktop("darwin");
+    const { call, now } = made;
+    await call("computer_observe", { app: "Notes" });
+    const { apps } = now;
+    now.apps = [...apps, ...before] as typeof apps;
+    now.windows = [...now.windows, window(31, 300, "Tresor", "Mine")];
+    await call("computer_observe", { window_id: 11 });
+    await vi.advanceTimersByTimeAsync(11_000);
+    return { ...made, name: () => void (now.apps = [...apps, vault]) };
+  }
+
+  const inStep = [...steps, { ...steps[0]!, window_id: 31 }];
+  it.each([
+    ["it is read", "not_found", "computer_observe", { window_id: 31 }],
+    [
+      "it is read with another",
+      "not_found",
+      "computer_observe",
+      { app: "Notes", window_ids: [11, 31] },
+    ],
+    ["a later step is in it", "blocked", "computer_act", { app: "Notes", steps: inStep }],
+  ] as const)("is refused when %s", async (_, status, tool, args) => {
+    const { call, name } = await unnamed();
+    expect((await call(tool, args)).status).toBe("ok");
+    name();
+    const refused = await call(tool, args);
+    expect(refused.status).toBe(status);
+    // Before the first step, not after it.
+    expect(refused).not.toHaveProperty("completedCount");
+  });
+
+  it("is not read when it is what another app starts", async () => {
+    const { call, name, now } = await unnamed();
+    now.launch = () => (name(), 300);
+    expect(screen(await call("computer_app", { action: "launch", app: "Idle" }))).not.toMatch(
+      /Mine|Tresor/,
+    );
+  });
 });
 
 it("asks for an app that has no window each time, because it may have been started or have ended", async () => {
@@ -177,6 +240,15 @@ it.each([
   expect(await count("health_report", list)).toBe(0);
   await at(ms + 2100);
   expect(await count("health_report", list)).toBe(1);
+});
+
+it("a list that is waiting for another one ends when it is cancelled", async () => {
+  const { engine, now, start } = desktop();
+  now.delay = 1000;
+  const lists = [start("computer_list"), start("computer_list")];
+  await vi.advanceTimersByTimeAsync(1100);
+  await engine.stop();
+  expect(await Promise.all(lists)).toMatchObject([{ status: "ok" }, { code: "stopped" }]);
 });
 
 it("nothing is said of the windows of a Windows computer that is locked", async () => {
