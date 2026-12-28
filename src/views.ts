@@ -48,6 +48,7 @@ const SHARE = 1 / 4;
 const SOON_MS = 150;
 /** Somebody who has just looked is still there. */
 const WATCHED_MS = 2000;
+const MOST_CLOSED = 100;
 
 type Verdict = "live" | "private" | "busy";
 
@@ -59,8 +60,8 @@ interface About {
 const isSame = (a: About, b: About) => a.words === b.words && a.turns === b.turns;
 
 interface Known {
+  /** Another one after the window has been closed: its app may open it again with something else in it. */
   readonly id: string;
-  readonly windowId: number;
   /** What it was called while Vixi had it. */
   title?: string;
   /** It is one that says what is open in it. */
@@ -96,9 +97,11 @@ export class Views {
   private readonly camera: Camera | undefined;
   /** Reads again which apps the user has blocked, and fails when nobody can tell. */
   private readonly reloadBlocked: () => void;
-  /** Window numbers are used again, by this daemon and the next. */
   private readonly run = randomUUID();
-  private readonly known = new Map<string, Known>();
+  private count = 0;
+  /** By window. */
+  private readonly known = new Map<number, Known>();
+  /** The views whose windows have been closed. Of any other that is no more, nobody can tell. */
   private readonly closed = new Set<string>();
   /** The looks under way, by what ends them, and the view of each. */
   private readonly waiting = new Map<() => void, string>();
@@ -116,23 +119,18 @@ export class Views {
     this.handoffs = handoffs;
     this.camera = camera;
     this.reloadBlocked = reloadBlocked;
+    desk.onClosed = (windowId) => this.close(windowId);
   }
 
   list(threadId: string): View[] {
     if (!this.camera) return [];
-    for (const [id, { windowId }] of this.known)
-      if (!this.desk.control.isHeld(windowId)) this.known.delete(id);
-    return this.windowsOf(threadId).map(({ window, id, at }): View => {
-      const state = this.standing(id, window);
+    for (const windowId of this.known.keys())
+      if (!this.desk.control.isHeld(windowId)) this.known.delete(windowId);
+    return this.windowsOf(threadId).map(({ window, known, at }): View => {
+      const state = this.standing(known, window);
       // While the user has the window, what they open in it is theirs.
-      if (state === "live") this.name(id, window, window.title);
-      return {
-        id,
-        kind: "window",
-        title: this.knownOf(id, window).title ?? window.name,
-        at,
-        state,
-      };
+      if (state === "live") this.name(known, window, window.title);
+      return { id: known.id, kind: "window", title: known.title ?? window.name, at, state };
     });
   }
 
@@ -145,7 +143,7 @@ export class Views {
     this.waiting.set(stop, id);
     try {
       const look = await Promise.race([this.see(threadId, id, wish, signal), found]);
-      const known = this.known.get(id);
+      const known = this.knownBy(id);
       if (look.state === "private" && known) this.hide(known);
       // Whoever found it, until there is a picture without it, it is still there.
       return look.state === "busy" && this.isPrivate(id) ? { state: "private" } : look;
@@ -176,12 +174,12 @@ export class Views {
     // Again when the window had to be checked: what was in it then is not what is in the picture, but in the next one.
     // It says what is open in it only once a check has found it.
     for (let tries = 0; tries < 3; tries++) {
-      const window = this.find(threadId, id);
-      if (!window || !this.camera) return { state: this.isClosed(id) ? "gone" : "busy" };
-      const before = this.standing(id, window);
+      const found = this.find(threadId, id);
+      if (!found || !this.camera) return { state: this.closed.has(id) ? "gone" : "busy" };
+      const { window, known } = found;
+      const before = this.standing(known, window);
       if (before !== "live") return { state: before };
       const { turns } = this;
-      const known = this.knownOf(id, window);
       const era = this.eraOf(id);
       known.watchedAt = performance.now();
       const left = Math.max(0, end - performance.now());
@@ -200,11 +198,11 @@ export class Views {
         },
         signal,
       );
+      if (shot.gone && this.knownBy(id)) this.desk.forget(windowId);
       // Meanwhile the user may have taken the window or blocked its app.
-      if (shot.gone) return { state: "gone" };
-      if (!this.find(threadId, id)) return { state: this.isClosed(id) ? "gone" : "busy" };
+      if (!this.find(threadId, id)) return { state: this.closed.has(id) ? "gone" : "busy" };
       if (shot.locked) this.forget(known);
-      const after = shot.locked ? "private" : this.standing(id, window);
+      const after = shot.locked ? "private" : this.standing(known, window);
       if (after !== "live") return { state: after };
       const { hash, sharp = false, title = "", mime, data, width, corner } = shot;
       // If they have had it, or something private was found, the picture is of no use, whatever is in the window now.
@@ -232,7 +230,7 @@ export class Views {
       if (verdict !== "live") return { state: verdict };
       if (era !== this.eraOf(id)) return { state: "busy" };
       known.isPrivate = false;
-      this.name(id, window, title);
+      this.name(known, window, title);
       const picture = data !== undefined &&
         mime && { mime, data, era, ...(width ? { width } : {}), ...(corner ? { corner } : {}) };
       return { state: "live", hash: `${era}.${hash}`, sharp, ...(picture ? { picture } : {}) };
@@ -240,29 +238,25 @@ export class Views {
     return { state: "busy" };
   }
 
-  /** The window has been closed. Its app may keep it, and open it again. */
-  close(windowId: number): void {
-    for (const [id, known] of this.known) if (known.windowId === windowId) this.closed.add(id);
-  }
-
-  /** Otherwise it is there, but not the agent's any more. */
-  private isClosed(id: string): boolean {
-    const [pid, windowId] = id.split("-").slice(-2).map(Number);
-    return this.closed.has(id) || this.desk.windows.knownAnywhere(windowId!)?.pid !== pid;
+  private close(windowId: number): void {
+    const known = this.known.get(windowId);
+    if (!known) return;
+    this.known.delete(windowId);
+    this.closed.add(known.id);
+    // Nobody asks for those from long ago.
+    if (this.closed.size > MOST_CLOSED) this.closed.delete(this.closed.values().next().value!);
   }
 
   /** Brings its window to the front. Whether there is one. */
   show(threadId: string, id: string): boolean {
-    const window = this.find(threadId, id);
-    if (window) void this.desk.bringForward(window.windowId);
-    return window !== undefined;
+    const found = this.find(threadId, id);
+    if (found) void this.desk.bringForward(found.window.windowId);
+    return found !== undefined;
   }
 
   isWatching(windowId: number): boolean {
-    const now = performance.now();
-    return [...this.known.values()].some(
-      (known) => known.windowId === windowId && now - known.watchedAt < WATCHED_MS,
-    );
+    const { watchedAt = -Infinity } = this.known.get(windowId) ?? {};
+    return performance.now() - watchedAt < WATCHED_MS;
   }
 
   /** Counts up when any window changes hands. */
@@ -270,40 +264,43 @@ export class Views {
     return this.desk.control.turns + this.handoffs.turns;
   }
 
-  private windowsOf(threadId: string): { window: AppWindow; id: string; at: number }[] {
+  private windowsOf(threadId: string): { window: AppWindow; known: Known; at: number }[] {
     return this.desk.control.usedBy(threadId).flatMap(({ windowId, pid, at }) => {
       const window = this.desk.windows.knownAnywhere(windowId);
-      const id = `${this.run}-${pid}-${windowId}`;
-      return window?.pid === pid ? [{ window, id, at }] : [];
+      return window?.pid === pid ? [{ window, known: this.knownOf(windowId), at }] : [];
     });
   }
 
-  private find(threadId: string, id: string): AppWindow | undefined {
-    return this.windowsOf(threadId).find((view) => view.id === id)?.window;
+  private find(threadId: string, id: string): { window: AppWindow; known: Known } | undefined {
+    return this.windowsOf(threadId).find(({ known }) => known.id === id);
   }
 
   /** Its window, as long as that may be shown. */
   shown(threadId: string, id: string): AppWindow | undefined {
-    const window = this.find(threadId, id);
-    return window && this.standing(id, window) === "live" ? window : undefined;
+    const { window, known } = this.find(threadId, id) ?? {};
+    return window && this.standing(known!, window) === "live" ? window : undefined;
   }
 
   /** Whether the last look or check has found something private in it. */
   isPrivate(id: string): boolean {
-    return this.known.get(id)?.isPrivate === true;
+    return this.knownBy(id)?.isPrivate === true;
   }
 
   /** Only a picture of the present one may be shown. */
   eraOf(id: string): string {
-    return `${this.turns}.${this.known.get(id)?.era}`;
+    return `${this.turns}.${this.knownBy(id)?.era}`;
   }
 
-  private knownOf(id: string, { windowId }: AppWindow): Known {
-    let known = this.known.get(id);
+  private knownBy(id: string): Known | undefined {
+    return [...this.known.values()].find((known) => known.id === id);
+  }
+
+  private knownOf(windowId: number): Known {
+    let known = this.known.get(windowId);
     if (!known) {
-      this.closed.delete(id);
-      known = { id, windowId, since: 0, watchedAt: -Infinity, era: ++this.eras };
-      this.known.set(id, known);
+      const id = `${this.run}-${++this.count}`;
+      known = { id, since: 0, watchedAt: -Infinity, era: ++this.eras };
+      this.known.set(windowId, known);
     }
     return known;
   }
@@ -315,9 +312,9 @@ export class Views {
   }
 
   /** Whether it may be shown at all. Once it may not, what a check has found before counts no more. */
-  private standing(id: string, window: AppWindow): View["state"] {
+  private standing(known: Known, window: AppWindow): View["state"] {
     const state = this.stateOf(window);
-    if (state !== "live") this.forget(this.knownOf(id, window));
+    if (state !== "live") this.forget(known);
     return state;
   }
 
@@ -332,9 +329,9 @@ export class Views {
     return isBlockedApp(window) || isProtectedApp(window) ? "private" : "live";
   }
 
-  private name(id: string, window: AppWindow, title: string): void {
+  private name(known: Known, window: AppWindow, title: string): void {
     const isPrivate = privateIn(window, { window_title: title }) !== undefined;
-    this.knownOf(id, window).title = (!isPrivate && title.trim().slice(0, 200)) || window.name;
+    known.title = (!isPrivate && title.trim().slice(0, 200)) || window.name;
   }
 
   /**

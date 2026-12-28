@@ -139,6 +139,7 @@ describe("Cross-platform zero-interference bridges & helpers", () => {
       title: "Night.png - Krita",
       layer: 0,
       isShown: true,
+      closings: 0,
       bounds: { x: 0, y: 0, width: 1000, height: 800 },
     };
     const ac = new AbortController();

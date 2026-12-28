@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Floats, floatFor } from "../src/float.ts";
 import type { Front } from "../src/leases.ts";
 import { noOverlay } from "../src/overlay.ts";
+import { PenError } from "../src/pen.ts";
 import { type Look, PreviewSession } from "../src/preview/session.ts";
 import type { Camera } from "../src/views.ts";
 import { answer, ELEMENTS, png, settle, tempDir, world, type WorldOptions } from "./helpers.ts";
@@ -273,6 +274,160 @@ describe("the windows of an agent's live preview", () => {
     const acted = w.call("computer_act", { window_id: 11, steps });
     await vi.advanceTimersByTimeAsync(5000);
     expect(await acted).toMatchObject({ code: "stale_observation" });
+  });
+
+  /** Two apps with a window each, and a way to say what Notes has: undefined for no window, 11 being closed and kept. */
+  function reopening(options: WorldOptions = {}) {
+    const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };
+    const other = { ...seen, window_id: 21, pid: 200, title: "Calculator" };
+    const notes = { ...seen, window_id: 11, pid: 100, title: "Groceries", is_on_screen: true };
+    let isThere = true;
+    const list_windows = () => answer({ windows: isThere ? [notes, other] : [other] });
+    const w = desktop({ ...options, tools: { list_windows, ...options.tools } });
+    const list = () => w.call("computer_list", {}, { threadId: "t9" });
+    return {
+      ...w,
+      leave: () => ((isThere = false), list()),
+      come: () => ((isThere = true), list()),
+    };
+  }
+
+  it("are not known by a screenshot that was being made when they left the list", async () => {
+    const image = { mime: "image/png", data: png(1200, 800) };
+    let during = async (): Promise<unknown> => undefined;
+    const w = reopening({
+      tools: {
+        get_window_state: async () => {
+          await during();
+          return answer({ snapshot_id: "s1", elements: ELEMENTS }, "", { image });
+        },
+      },
+    });
+    during = w.leave;
+    const looked = await w.call("computer_observe", { app: "Notes", screenshot: true });
+    expect(looked).toMatchObject({ code: "stale_observation" });
+    during = async () => undefined;
+    await w.come();
+    const steps = [{ tool: "click", x: 200, y: 200 }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ code: "stale_observation" });
+    expect(w.byHand).toEqual([]);
+  });
+
+  it("take no click that waited for another agent's when they were closed", async () => {
+    let finish = () => {};
+    const click = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    const w = reopening({ click });
+    const steps = [{ tool: "click", x: 200, y: 200 }];
+    await w.call("computer_observe", { app: "Notes", screenshot: true });
+    await w.call("computer_observe", { app: "Calculator", screenshot: true }, { threadId: "t2" });
+    const first = w.call("computer_act", { window_id: 21, steps }, { threadId: "t2" });
+    await vi.advanceTimersByTimeAsync(1000);
+    const second = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(click).toHaveBeenCalledTimes(1);
+    w.press({ event: "window_closed", windowId: 11 });
+    finish();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await first).toMatchObject({ status: "ok" });
+    expect(await second).toMatchObject({ code: "stale_observation" });
+    expect(w.byHand).toEqual(["21 left 1 at 100,100"]);
+  });
+
+  it("end what is being typed into them when they are closed, which is no failure of the step that closed them", async () => {
+    const press = vi.fn(
+      (_: number, __: unknown, signal: AbortSignal) =>
+        new Promise<void>((_, reject) =>
+          signal.addEventListener("abort", () => reject(new PenError("stopped", "stopped"))),
+        ),
+    );
+    const w = reopening({ press });
+    await w.call("computer_observe", { app: "Notes" });
+    const steps = [{ tool: "press", key: "cmd+w" }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(press).toHaveBeenCalledTimes(1);
+    w.press({ event: "window_closed", windowId: 21 });
+    expect(press.mock.calls[0]![2].aborted).toBe(false);
+    void w.leave();
+    w.press({ event: "window_closed", windowId: 11 });
+    expect(press.mock.calls[0]![2].aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ status: "ok" });
+  });
+
+  it("are other views when they are opened again, however soon", async () => {
+    for (const isSeen of [false, true]) {
+      const w = reopening();
+      await w.call("computer_observe", { app: "Notes" });
+      const { id } = w.list()[0]!;
+      if (isSeen) await w.leave();
+      w.press({ event: "window_closed", windowId: 11 });
+      await w.come();
+      await w.call("computer_observe", { app: "Notes" });
+      const again = w.list();
+      expect(again).toMatchObject([{ title: "Groceries", state: "live" }]);
+      expect(again[0]!.id).not.toBe(id);
+      expect(await w.look(id)).toEqual({ state: "gone" });
+      expect(await w.look(again[0]!.id)).toMatchObject({ state: "live" });
+      // The agent has let go of it, and it is still there.
+      await w.call("computer_session", { action: "release" });
+      expect(await w.look(again[0]!.id)).toEqual({ state: "busy" });
+    }
+  });
+
+  it("are not said to be closed by a daemon that has only just started", async () => {
+    const before = reopening();
+    await before.call("computer_observe", { app: "Notes" });
+    const { id } = before.list()[0]!;
+    expect(await reopening().look(id)).toEqual({ state: "busy" });
+  });
+
+  it("are closed when their camera says so", async () => {
+    const w = reopening();
+    await w.call("computer_observe", { app: "Notes", screenshot: true });
+    const { id } = w.list()[0]!;
+    w.camera.mockResolvedValueOnce({ gone: true });
+    expect(await w.look(id)).toEqual({ state: "gone" });
+    const steps = [{ tool: "click", x: 200, y: 200 }];
+    const acted = w.call("computer_act", { window_id: 11, steps });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await acted).toMatchObject({ code: "stale_observation" });
+  });
+
+  it("take no click by the pixels of a screenshot from before the time in which nobody watched them", async () => {
+    const steps = [{ tool: "click", x: 200, y: 200 }];
+    const act = async (w: ReturnType<typeof reopening>) => {
+      const acted = w.call("computer_act", { window_id: 11, steps });
+      await vi.advanceTimersByTimeAsync(5000);
+      return acted;
+    };
+    const w = reopening();
+    await w.call("computer_observe", { app: "Notes", screenshot: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await act(w)).toMatchObject({ status: "ok" });
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await act(w)).toMatchObject({ status: "error", code: "stale_observation" });
+    expect(w.byHand).toHaveLength(1);
+  });
+
+  it("are free for the next agent when they are opened again", async () => {
+    const w = reopening();
+    const steps = [{ tool: "click", name: "Save" }];
+    await w.call("computer_observe", { app: "Notes" });
+    expect(await w.call("computer_act", { window_id: 11, steps })).toMatchObject({ status: "ok" });
+    const other = { threadId: "t2" };
+    await w.call("computer_observe", { app: "Notes" }, other);
+    expect(await w.call("computer_act", { window_id: 11, steps }, other)).toMatchObject({
+      code: "lease_busy",
+    });
+    w.press({ event: "window_closed", windowId: 11 });
+    await w.come();
+    await w.call("computer_observe", { app: "Notes" }, other);
+    expect(await w.call("computer_act", { window_id: 11, steps }, other)).toMatchObject({
+      status: "ok",
+    });
   });
 
   it.each([
@@ -834,7 +989,8 @@ it("the floating window has a picture again after any window has changed hands",
   isWanted = false;
   await vi.advanceTimersByTimeAsync(300);
   const before = views.eraOf(notes!.id);
-  const windowId = Number(other!.id.split("-").at(-1));
+  expect(other!.title).toBe("Calculator");
+  const windowId = 21;
   event({ event: "button", windowId, action: "takeover" });
   event({ event: "button", windowId, action: "handback" });
   expect(views.eraOf(notes!.id)).not.toBe(before);

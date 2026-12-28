@@ -22,7 +22,7 @@ import { noOverlay, type CursorMessage, type Overlay, type WindowPoint } from ".
 import { PenError, type Pen } from "./pen.ts";
 import { Pointer } from "./pointer.ts";
 import { isBlockedApp, isProtectedApp, type AppIdentity } from "./policy.ts";
-import { orStopped, pause } from "./presence.ts";
+import { orStopped, pause, Turns } from "./presence.ts";
 import { privateInTitle } from "./private.ts";
 import {
   Refused,
@@ -168,8 +168,10 @@ export class Desk {
   readonly windows: WindowDirectory;
   readonly hooks: ForegroundHooks;
   readonly memories = new Map<string, WindowMemory>();
-  /** When a window was last closed. */
-  private readonly closedAt = new Map<number, number>();
+  /** A window has been closed. Its app may keep it, and open it again. */
+  onClosed: (windowId: number) => void = () => undefined;
+  /** Of Vixi's own input: one at a time gets to the app that sends it. */
+  private readonly inputs = new Turns();
   private readonly gate: ForegroundGate;
   private readonly guard: FrontGuard | undefined;
   /** When cua-driver last sent background input to each process (its send-back window lasts ~2 s). */
@@ -214,10 +216,13 @@ export class Desk {
     this.words = options.words ?? ENGLISH;
     this.now = options.now ?? Date.now;
     this.leases = new LeaseTable({ now: this.now });
-    this.control = new WindowControl(this.overlay);
+    // Meanwhile it may be closed, and opened again with something else in it: the pixels of its last picture mean nothing.
+    this.control = new WindowControl(this.overlay, (windowId) => {
+      for (const memory of this.memories.values()) memory.forgetShot(windowId);
+    });
     this.pointer = new Pointer(this.overlay, (windowId) => live.isWatching(windowId), this.words);
     this.windows = new WindowDirectory((tool) => this.system(tool, {}), this.platform);
-    this.windows.onList = () => this.forgetClosed();
+    this.windows.onList = (gone) => this.forgetClosed(gone);
     this.hooks = {
       // Unknown counts as now, so that nothing barges in.
       idleMs: async () => 0,
@@ -263,23 +268,29 @@ export class Desk {
     }
   }
 
-  /** Keep the native app alive and check the keyboard after any wait for its startup. */
-  usePen(run: Run, window: AppWindow, send: () => Promise<void>): Promise<void> {
+  /** Keep the native app alive, and check the keyboard and the window after any wait. */
+  usePen(run: Run, window: AppWindow, send: (signal: AbortSignal) => Promise<void>): Promise<void> {
     const guarded = async () => {
-      await Promise.all(run.kept.values());
       await this.checkKeyboard(window);
       run.signal.throwIfAborted();
-      this.checkStillOpen(run, window);
+      this.checkStillOpen(window);
+      const closed = this.windows.closings.signal(window.windowId);
       try {
-        return await send();
+        await send(AbortSignal.any([run.signal, closed]));
       } catch (error) {
+        // It may be this very step that has closed the window. What was left of it had nowhere to go.
+        if (closed.aborted && !run.signal.aborted) return;
         if (error instanceof PenError && error.code === "user_active") {
           throw new UserActiveError(error.message);
         }
         throw error;
       }
     };
-    return orStopped(this.drivers.during(guarded), run.signal);
+    const inTurn = async () => {
+      await Promise.all(run.kept.values());
+      await this.inputs.take("", run.signal, guarded);
+    };
+    return orStopped(this.drivers.during(inTurn), run.signal);
   }
 
   async drive(run: Run, tool: string, args: Args, input?: AppWindow): Promise<DriverResult> {
@@ -298,7 +309,7 @@ export class Desk {
         ...(input && {
           beforeSend: async () => {
             await this.checkKeyboard(input);
-            this.checkStillOpen(run, input);
+            this.checkStillOpen(input);
           },
         }),
       });
@@ -397,15 +408,17 @@ export class Desk {
   }
 
   /** It has been closed. Its app may keep it, and open it again with something else in it. */
-  forget(windowId: number): void {
-    this.closedAt.set(windowId, Date.now());
+  forget(windowId: number, appId = this.windows.knownAnywhere(windowId)?.appId): void {
     for (const memory of this.memories.values()) memory.keep((one) => one.windowId !== windowId);
     this.pointer.keep((id) => id !== windowId);
+    if (appId !== undefined) this.leases.release(undefined, leaseKey(appId, windowId));
     this.windows.forget(windowId);
+    this.onClosed(windowId);
   }
 
   /** Window ids are used again, and what was known of a closed window must not pass for the next one with its id. */
-  private forgetClosed(): void {
+  private forgetClosed(gone: ReadonlyArray<AppWindow>): void {
+    for (const { windowId, appId } of gone) this.forget(windowId, appId);
     // One that is out of sight may be closed: when it is back, the agent has to look at it again.
     for (const memory of this.memories.values()) {
       memory.keep(({ windowId, pid }) => this.windows.known(windowId)?.pid === pid);
@@ -623,12 +636,11 @@ export class Desk {
     }
   }
 
-  /** A call that began before the window was closed does not mean the one that may have its id now. */
-  checkStillOpen(run: Run, { windowId }: AppWindow): void {
-    if ((this.closedAt.get(windowId) ?? 0) < run.startedAt) return;
-    throw new Refused(
-      fail("stale_observation", `Window ${windowId} was closed meanwhile. List the windows again.`),
-    );
+  /** What was meant for a window before it was closed is not for the one that may have its id now. */
+  checkStillOpen({ windowId, closings }: AppWindow): void {
+    if (!this.windows.closings.isSince(closings, windowId)) return;
+    const message = `Window ${windowId} was closed or minimized meanwhile. List the windows again.`;
+    throw new Refused(fail("stale_observation", message));
   }
 
   /** The user wants the window: its app, which is kept behind theirs, may come to the front and stay there. */

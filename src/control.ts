@@ -53,9 +53,12 @@ export class WindowControl {
   /** Counts up when a window changes hands: the user takes it, or Vixi lets go of it. */
   turns = 0;
   private readonly overlay: Overlay;
+  /** From now on nobody hears when the window is closed. */
+  private readonly onRelease: (windowId: number) => void;
 
-  constructor(overlay: Overlay) {
+  constructor(overlay: Overlay, onRelease: (windowId: number) => void = () => undefined) {
     this.overlay = overlay;
+    this.onRelease = onRelease;
   }
 
   /** Why no call may touch this window now, if so. */
@@ -123,6 +126,7 @@ export class WindowControl {
     clearTimeout(hold.timer);
     this.holds.delete(windowId);
     this.overlay.remove(windowId);
+    this.onRelease(windowId);
   }
 
   /**
@@ -163,7 +167,10 @@ export class WindowControl {
 
   /** The overlay process died, and the next one knows nothing. */
   redraw(): void {
-    for (const hold of this.holds.values()) this.overlay.set(hold.windowId, hold.state, hold.app);
+    for (const { windowId, state, app } of this.holds.values()) {
+      this.overlay.set(windowId, state, app);
+      this.onRelease(windowId);
+    }
   }
 
   private become(hold: Hold, state: OverlayState): void {

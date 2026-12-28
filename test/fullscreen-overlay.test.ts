@@ -17,6 +17,7 @@ const chromeMain: AppWindow = {
   title: "Connect your browser to your agent",
   layer: 0,
   isShown: true,
+  closings: 0,
   bounds: { x: 0, y: 121, width: 1470, height: 835 },
   spaceIds: [12],
 };
@@ -29,6 +30,7 @@ const chromeTabStrip: AppWindow = {
   title: "",
   layer: 0,
   isShown: true,
+  closings: 0,
   bounds: { x: 0, y: 33, width: 1470, height: 41 },
   spaceIds: [12],
 };
@@ -41,6 +43,7 @@ const chromeOmniboxStrip: AppWindow = {
   title: "",
   layer: 0,
   isShown: true,
+  closings: 0,
   bounds: { x: 0, y: 74, width: 1470, height: 47 },
   spaceIds: [12],
 };
@@ -53,6 +56,7 @@ const chromeToolbarContainer: AppWindow = {
   title: "",
   layer: 0,
   isShown: true,
+  closings: 0,
   bounds: { x: 0, y: 33, width: 1470, height: 124 },
   spaceIds: [12],
 };
@@ -65,6 +69,7 @@ const chromeBookmarksStrip: AppWindow = {
   title: "",
   layer: 0,
   isShown: true,
+  closings: 0,
   bounds: { x: 0, y: 74, width: 1470, height: 81 },
   spaceIds: [14],
 };
@@ -84,6 +89,7 @@ const extensionPopup: AppWindow = {
   title: "",
   layer: 0,
   isShown: true,
+  closings: 0,
   bounds: { x: 1050, y: 80, width: 380, height: 420 },
   spaceIds: [12],
 };

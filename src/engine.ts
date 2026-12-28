@@ -21,7 +21,7 @@ import { Handoffs } from "./handoff.ts";
 import { TAKEN_OVER, UserActiveError, type LeaseTable } from "./leases.ts";
 import type { OverlayEvent } from "./overlay.ts";
 import { isBlockedApp, isProtectedApp, isSensitiveBlocked } from "./policy.ts";
-import { orStopped, pause } from "./presence.ts";
+import { pause, Turns } from "./presence.ts";
 import { kindOf, privateInTitle } from "./private.ts";
 import {
   Refused,
@@ -70,7 +70,7 @@ export class ComputerEngine {
   private readonly reloadBlocked: (() => void) | undefined;
   /** The calls under way, with their ids. */
   private readonly runs = new Map<Run, string | undefined>();
-  private readonly actQueues = new Map<string, Promise<void>>();
+  private readonly acts = new Turns();
   private healthyUntil = 0;
 
   constructor(options: EngineOptions) {
@@ -189,7 +189,8 @@ export class ComputerEngine {
       case "computer_observe":
         return args.full_screen === true ? this.observeScreen(run, args) : this.observe(run, args);
       case "computer_act":
-        return this.serializeAct(run, () => this.act(run, args));
+        // Two calls of one agent never mix their steps.
+        return this.acts.take(run.caller.threadId, run.signal, () => this.act(run, args));
       case "computer_app":
         return this.apps.act(run, args);
       case "computer_clipboard":
@@ -284,29 +285,6 @@ export class ComputerEngine {
     if (isError || !image) return fail("driver_error", text || "No picture was returned.");
     desk.consent.audit({ type: "observe", threadId: run.caller.threadId, appId: "desktop" });
     return { status: "ok", result: { screenshots: [image] } };
-  }
-
-  /** Serializes `computer_act` per thread so concurrent calls from one agent never interleave, while Stop aborts queued calls immediately. */
-  private async serializeAct<T>(run: Run, work: () => Promise<T>): Promise<T> {
-    const key = run.caller.threadId;
-    const prev = this.actQueues.get(key) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = prev.then(() => gate);
-    this.actQueues.set(key, tail);
-    try {
-      await orStopped(prev, run.signal);
-      run.signal.throwIfAborted();
-      return await work();
-    } finally {
-      release();
-      // Only remove our tail from the map once BOTH earlier calls (`prev`) and our gate have settled.
-      void tail.finally(() => {
-        if (this.actQueues.get(key) === tail) this.actQueues.delete(key);
-      });
-    }
   }
 
   private async act(run: Run, args: Args): Promise<ToolOutcome> {
@@ -543,7 +521,6 @@ export class ComputerEngine {
     const { windowId } = event;
     if (event.event === "window_closed") {
       this.handoffs.end(windowId, "window_closed");
-      this.views.close(windowId);
       control.release(windowId);
       return this.desk.forget(windowId);
     }

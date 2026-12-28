@@ -1,4 +1,5 @@
 // The apps and windows an agent may work with, and which of them a tool call means.
+import { Closings } from "./closings.ts";
 import type { DriverResult } from "./driver/mcpStdio.ts";
 import type { Front } from "./leases.ts";
 import { isBlockedApp, plainName } from "./policy.ts";
@@ -26,6 +27,8 @@ export interface AppWindow extends Target {
   readonly isShown: boolean;
   readonly bounds?: Rect;
   readonly spaceIds?: ReadonlyArray<number>;
+  /** How many had been closed when it was listed. */
+  readonly closings: number;
 }
 
 /** Open and Save panels are on macOS's layer for modal panels. */
@@ -160,7 +163,9 @@ export class WindowDirectory {
   private stripOwners = new Map<number, number>();
   /** The user's front window at the last listing. */
   front: Front | undefined;
-  onList: () => void = () => undefined;
+  /** After each listing, with the windows that their apps no longer have. */
+  onList: (gone: ReadonlyArray<AppWindow>) => void = () => undefined;
+  readonly closings = new Closings();
   private readonly read: (tool: string) => Promise<DriverResult>;
   private readonly isDarwin: boolean;
 
@@ -190,6 +195,7 @@ export class WindowDirectory {
 
   /** It has been closed, though its app may keep it. */
   forget(windowId: number): void {
+    this.closings.add(windowId);
     this.outOfSight.delete(windowId);
   }
 
@@ -216,6 +222,7 @@ export class WindowDirectory {
   /** Lists open windows and returns both the filtered app list and an immutable snapshot of all shown windows. */
   async listSnapshot(): Promise<{ apps: ComputerApp[]; shown: AppWindow[] }> {
     const seq = ++this.listing;
+    const closings = this.closings.count;
     const [appsResult, windowsResult] = await Promise.all([
       this.read("list_apps"),
       this.read("list_windows"),
@@ -250,6 +257,7 @@ export class WindowDirectory {
         title,
         layer: w.layer ?? 0,
         isShown: w.is_on_screen !== false,
+        closings,
         ...(bounds ? { bounds } : {}),
         ...(spaceIds ? { spaceIds } : {}),
       });
@@ -287,11 +295,21 @@ export class WindowDirectory {
         const before = this.targets.get(id) ?? this.outOfSight.get(id);
         if (before?.pid === pid) outOfSight.set(id, { ...before!, isShown: false });
       }
+      const isMissing =
+        (from: ReadonlyMap<number, AppWindow>) =>
+        ({ windowId, pid }: AppWindow) =>
+          from.get(windowId)?.pid !== pid && !stripOwners.has(windowId);
+      const left = [...this.targets.values()].filter(isMissing(targets));
+      const gone = [...left, ...this.outOfSight.values()]
+        .filter(isMissing(outOfSight))
+        .filter(isMissing(targets));
       this.outOfSight = outOfSight;
       this.targets = targets;
       this.rawShown = rawShown;
       this.stripOwners = stripOwners;
-      this.onList();
+      // One that is only out of sight may come back with something else in it, too.
+      for (const { windowId } of left) this.closings.add(windowId);
+      this.onList(gone);
     }
     return {
       apps: [...apps.values()].filter((app) => !isBlockedApp(app)),

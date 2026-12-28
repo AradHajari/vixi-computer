@@ -59,8 +59,8 @@ export class Canvas {
       if (!pen) {
         throw new PenError("unavailable", "draw requires native helper or Krita bridge");
       }
-      const draw = () =>
-        pen.draw({ windowId, pid: window.pid, strokes: batch, ms }, run.signal, moved);
+      const draw = (signal: AbortSignal) =>
+        pen.draw({ windowId, pid: window.pid, strokes: batch, ms }, signal, moved);
       if (!needsForeground) {
         await desk.usePen(run, window, draw);
         return;

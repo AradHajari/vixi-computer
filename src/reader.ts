@@ -424,7 +424,7 @@ export class Reader {
       allowUnprovenShotIfStructured,
       state.probe,
     );
-    this.desk.checkStillOpen(run, window);
+    this.desk.checkStillOpen(window);
     return state;
   }
 }

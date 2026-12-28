@@ -757,8 +757,8 @@ export class StepRunner {
     const { pen } = desk;
     if (!pen || !frame) return false;
     const press = async (...keys: KeyPress[]) => {
-      await desk.usePen(run, window, () =>
-        pen.press(window.windowId, { keys }, run.signal, window.pid),
+      await desk.usePen(run, window, (signal) =>
+        pen.press(window.windowId, { keys }, signal, window.pid),
       );
       await pause(FOCUS_MS, run.signal);
     };
@@ -1194,7 +1194,7 @@ export class StepRunner {
     step: Step,
     must = false,
     recentFocus?: Focus,
-  ): Promise<(() => Promise<void>) | undefined> {
+  ): Promise<((signal: AbortSignal) => Promise<void>) | undefined> {
     const { desk } = this;
     const { pen } = desk;
     const { tool, args } = step;
@@ -1207,7 +1207,8 @@ export class StepRunner {
     const at = memory.toPoint(windowId, args.x, args.y, window.bounds);
     const click = (at: WindowPoint, count: Click["count"], isRight = false) => {
       const modifiers = (args.modifiers ?? []) as string[];
-      return () => pen.click(windowId, { at, count, isRight, modifiers }, run.signal, window.pid);
+      return (signal: AbortSignal) =>
+        pen.click(windowId, { at, count, isRight, modifiers }, signal, window.pid);
     };
     if (tool === "hover") return at && click(at, 0);
     if (named(step)) {
@@ -1242,8 +1243,8 @@ export class StepRunner {
             key: held.length > 0 ? key.toLowerCase() : key,
             modifiers: held.reverse(),
           });
-    return () =>
-      pen.press(windowId, { keys: press, mouse: memory.mouse(windowId) }, run.signal, window.pid);
+    return (signal) =>
+      pen.press(windowId, { keys: press, mouse: memory.mouse(windowId) }, signal, window.pid);
   }
 
   /** A step in the driver's words. */
