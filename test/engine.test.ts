@@ -193,13 +193,16 @@ describe("dialogs", () => {
     }
   });
 
-  it("types nothing into another app's window that has the number of an untitled dialog by then", async () => {
+  it("types nothing into another app's window that has the number of one of two untitled dialogs by then", async () => {
     const other = { pid: 200, window_id: 19, title: "Calculator", layer: 0 };
     let windows: Array<typeof main> = [main];
+    let asked = 0;
     const { call, of } = world({
       engine: {
         focus: async ({ windowId }) => {
-          if (windowId !== 11 || windows[1]?.title !== "") return { password: false, here: true };
+          // It is asked once for each of them.
+          if (windowId !== 11 || windows.length === 1 || asked++ > 1)
+            return { password: false, here: true };
           // Another agent looks, once the dialog has gone.
           windows = [main, other];
           await call("computer_list", {}, { threadId: "t2" });
@@ -209,7 +212,8 @@ describe("dialogs", () => {
       tools: {
         list_windows: () => answer({ windows }),
         run_steps: () => {
-          if (windows.length === 1) windows = [main, { ...dialog, layer: 0, title: "" }];
+          const untitled = { ...dialog, layer: 0, title: "" };
+          if (windows.length === 1) windows = [main, { ...untitled, window_id: 18 }, untitled];
           return answer({ steps: [] });
         },
       },

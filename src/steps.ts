@@ -345,6 +345,8 @@ class Trail {
     }
     const current = appNow ?? app;
     const peers = current ? windows.ofApp(current) : [];
+    // All before the app is asked anything: by the time it answers, their numbers may be other windows'.
+    for (const { windowId } of peers) this.known(windowId);
     const isDarwin = this.desk.platform === "darwin";
     for (const window of peers) {
       if (this.shown.has(window.windowId) || !window.isShown || !isDialog(window, peers, isDarwin))
@@ -359,8 +361,6 @@ class Trail {
       ) {
         continue;
       }
-      // By the time the app has answered, its number may be another one's.
-      this.known(window.windowId);
       if (!window.title && current && (await this.hasKeyboard(current))) continue;
       this.shown.add(window.windowId);
       this.stack.push(window.windowId);
