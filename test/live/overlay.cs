@@ -61,7 +61,8 @@ sealed class Check : Form {
     static IntPtr target;
     static string name;
     static int failures;
-    static volatile bool done;
+    static volatile bool done, moving;
+    static int motionSamples, missing;
     static int samples, stray, transitions;
     static int frames, outlines, floatingOutlines;
     static bool wants;
@@ -111,10 +112,10 @@ sealed class Check : Form {
             DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked == 0;
     }
 
-    static IntPtr Panel(string title) {
+    static IntPtr Panel(string title, string cls=null) {
         var h = IntPtr.Zero;
         int pid;
-        while ((h = FindWindowEx(IntPtr.Zero, h, null, title)) != IntPtr.Zero) {
+        while ((h = FindWindowEx(IntPtr.Zero, h, cls, title)) != IntPtr.Zero) {
             GetWindowThreadProcessId(h, out pid);
             if (pid == overlay.Id && OnScreen(h)) return h;
         }
@@ -123,6 +124,10 @@ sealed class Check : Form {
 
     static void Watch() {
         while (!done) {
+            if (moving) {
+                motionSamples++;
+                if (Panel(name,"VixiOverlayGlass")==IntPtr.Zero || Panel(name,"VixiOverlayBar")==IntPtr.Zero) missing++;
+            }
             // Read the owner on both sides so a transition during sampling cannot count.
             if (!OnScreen(target) && Panel(name) != IntPtr.Zero && !OnScreen(target)) {
                 // SW_HIDE clears WS_VISIBLE before DWM presents the change.
@@ -134,6 +139,24 @@ sealed class Check : Form {
             samples++;
             Thread.Sleep(2);
         }
+    }
+
+    static void MoveAndResize(Check form) {
+        var original=form.Bounds;
+        moving=true;
+        for (int i=0; i<120; i++) {
+            var r=original;
+            int d=(int)(55*Math.Sin(i*Math.PI/15));
+            if (i<60) r.Offset(d,d);
+            else r.Inflate(d,d);
+            form.Bounds=r;
+            Wait(16);
+        }
+        form.Bounds=original;
+        moving=false;
+        Test("outline and bar stay visible through moves and resizes ("+missing+" missing in "+
+            motionSamples+" samples)",motionSamples>0 && missing==0);
+        Wait(250);
     }
 
     // One screen read contains both the red outline and the blue document.
@@ -332,6 +355,7 @@ sealed class Check : Form {
                 Use();
                 Wait(600);
                 Test("panels on their window", OnScreen(target) && Panel(name)!=IntPtr.Zero);
+                MoveAndResize(form);
                 var picture=Look(Process.GetCurrentProcess().Id,target,"preview.png");
                 Test("sharp picture", picture.ContainsKey("data") && (bool)picture["sharp"] && picture.ContainsKey("width"));
                 // Compare the document alone. The real cursor returns to its resting place during this check.

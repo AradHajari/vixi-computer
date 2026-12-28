@@ -327,7 +327,11 @@ impl Camera {
             self.device = Some(Device::new().ok()?);
         }
         let device = self.device.as_ref()?;
-        let parts = stack(hwnd, pid, overlay)?;
+        // A window and its panels can move between reads. Skip this sample,
+        // keeping their capture sessions ready for the next one.
+        let Some(parts) = stack(hwnd, pid, overlay) else {
+            return Some(false);
+        };
         let title = window_title(hwnd);
         if self.parts != parts || self.title != title {
             // A menu opening or the overlay restarting must not interrupt a live
@@ -354,8 +358,12 @@ impl Camera {
             return Some(false);
         }
         if dirty || self.pixels.is_empty() {
-            if self.parts != stack(hwnd, pid, overlay)? || self.title != window_title(hwnd) {
+            if self.title != window_title(hwnd) {
                 return None;
+            }
+            if stack(hwnd, pid, overlay).as_ref() != Some(&self.parts) {
+                self.pixels.clear();
+                return Some(false);
             }
             let base = self.parts[0].bounds;
             self.pixels.clone_from(&self.layers[0].pixels);

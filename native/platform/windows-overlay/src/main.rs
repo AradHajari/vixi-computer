@@ -40,13 +40,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, KillTimer,
     PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, SystemParametersInfoW, TranslateMessage, ASFW_ANY, EVENT_OBJECT_CLOAKED,
-    EVENT_OBJECT_HIDE, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_HWNDPREV, GW_OWNER, HWND_TOP,
-    MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE,
+    GW_HWNDPREV, GW_OWNER, HWND_TOP, MA_NOACTIVATE, MSG, SPI_GETCLIENTAREAANIMATION,
+    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::gfx::{with_alpha, BrandColors, Gfx};
@@ -607,6 +607,84 @@ fn place_above_target(target: HWND, surfaces: &[HWND]) {
 }
 
 impl SessionOverlay {
+    // During a move the pixels are unchanged. Move the entire stack in one
+    // transaction so a capture can never see the bar one step behind the glass.
+    fn translate(&mut self, from: WinRect, to: WinRect) -> windows::core::Result<()> {
+        let (dx, dy) = (to.x - from.x, to.y - from.y);
+        let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSENDCHANGING;
+        unsafe {
+            let mut batch = BeginDeferWindowPos(3)?;
+            for (hwnd, rect) in [
+                (self.glass_hwnd, from),
+                (self.bar_hwnd, self.bar_rect),
+                (self.banner_hwnd, self.banner_rect),
+            ] {
+                if hwnd == self.banner_hwnd && self.handoff_msg.is_none() {
+                    continue;
+                }
+                batch = DeferWindowPos(batch, hwnd, None, rect.x + dx, rect.y + dy, 0, 0, flags)?;
+            }
+            EndDeferWindowPos(batch)?;
+        }
+        for rect in [&mut self.bar_rect, &mut self.banner_rect] {
+            rect.x += dx;
+            rect.y += dy;
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, b: WinRect, now: Instant) {
+        if let Some(old) = self.bounds.replace(b) {
+            if old == b {
+                return;
+            }
+            if self.reveal_at.is_none()
+                && old.w == b.w
+                && old.h == b.h
+                && self.translate(old, b).is_ok()
+            {
+                return;
+            }
+        } else {
+            // DWM reports the final bounds at the start of a restore animation.
+            // Only a returning owner needs time to reach them.
+            self.reveal_at = Some(now + Duration::from_millis(250));
+        }
+        self.dirty_glass = true;
+        self.dirty_bar = true;
+        self.dirty_banner = true;
+    }
+
+    fn paint(
+        &mut self,
+        gfx: &Gfx,
+        strings: &OverlayStrings,
+        b: WinRect,
+        now: Instant,
+        reduced: bool,
+    ) {
+        if self.dirty_bar {
+            self.dirty_bar = false;
+            let old = self.bar_rect;
+            render_bar(gfx, self, b, strings);
+            self.dirty_glass |= old != self.bar_rect;
+        }
+        if self.dirty_glass {
+            self.dirty_glass = false;
+            render_glass(gfx, self, b, now, reduced);
+        }
+        if self.dirty_banner {
+            self.dirty_banner = false;
+            if self.handoff_msg.is_some() {
+                render_banner(gfx, self, b, strings);
+            } else {
+                unsafe {
+                    let _ = ShowWindow(self.banner_hwnd, SW_HIDE);
+                }
+            }
+        }
+    }
+
     fn cloak(&self, on: bool) {
         let value = i32::from(on);
         for h in [self.glass_hwnd, self.bar_hwnd, self.banner_hwnd] {
@@ -654,9 +732,9 @@ impl SessionOverlay {
 
 // DWM cloaks owned popups with their owner. A plain ShowWindow(SW_HIDE)
 // does not, so also withdraw them on the visibility event, before the next tick.
-unsafe extern "system" fn disappearing(
+unsafe extern "system" fn window_changed(
     _: HWINEVENTHOOK,
-    _: u32,
+    event: u32,
     hwnd: HWND,
     object: i32,
     _: i32,
@@ -664,8 +742,20 @@ unsafe extern "system" fn disappearing(
     _: u32,
 ) {
     if object == 0 && !hwnd.0.is_null() && !APP_PTR.is_null() {
-        if let Some(session) = (*APP_PTR).sessions.get_mut(&(hwnd.0 as u64)) {
-            session.hide();
+        let app = &mut *APP_PTR;
+        if let Some(session) = app.sessions.get_mut(&(hwnd.0 as u64)) {
+            if event != EVENT_OBJECT_LOCATIONCHANGE {
+                session.hide();
+            } else if session.bounds.is_some() && session.reveal_at.is_none() {
+                // Follow just this owner, without waiting for the next timer tick.
+                let Some(b) = query_bounds(hwnd).filter(|b| b.w > 0 && b.h > 0) else {
+                    session.hide();
+                    return;
+                };
+                let now = Instant::now();
+                session.follow(b, now);
+                session.paint(&app.gfx, &app.strings, b, now, app.reduced_motion);
+            }
         }
     }
 }
@@ -862,21 +952,7 @@ impl AppState {
                 sess.hide();
                 continue;
             }
-            if sess.bounds != Some(b) {
-                let returning = sess.bounds.is_none();
-                sess.hide();
-                sess.bounds = Some(b);
-                // The final frame bounds become readable at the *start* of the
-                // DWM restore animation. Let the owner reach them before revealing.
-                sess.reveal_at = Some(if returning {
-                    now + Duration::from_millis(250)
-                } else {
-                    sess.reveal_at.unwrap_or(now)
-                });
-                sess.dirty_glass = true;
-                sess.dirty_bar = true;
-                sess.dirty_banner = true;
-            }
+            sess.follow(b, now);
 
             if sess.reveal_at.is_some_and(|at| now < at) {
                 continue;
@@ -888,26 +964,7 @@ impl AppState {
                 sess.dirty_glass = true;
             }
 
-            if sess.dirty_bar {
-                sess.dirty_bar = false;
-                let old = sess.bar_rect;
-                render_bar(&self.gfx, sess, b, &strings);
-                sess.dirty_glass |= old != sess.bar_rect;
-            }
-            if sess.dirty_glass {
-                sess.dirty_glass = false;
-                render_glass(&self.gfx, sess, b, now, reduced);
-            }
-            if sess.dirty_banner {
-                sess.dirty_banner = false;
-                if sess.handoff_msg.is_some() {
-                    render_banner(&self.gfx, sess, b, &strings);
-                } else {
-                    unsafe {
-                        let _ = ShowWindow(sess.banner_hwnd, SW_HIDE);
-                    }
-                }
-            }
+            sess.paint(&self.gfx, &strings, b, now, reduced);
             // Render while hidden. Only reveal a whole, still attached stack.
             let mut shown = false;
             for panel in [sess.glass_hwnd, sess.bar_hwnd, sess.banner_hwnd] {
@@ -1883,6 +1940,7 @@ fn main() {
     }
 
     let hooks = [
+        EVENT_OBJECT_LOCATIONCHANGE,
         EVENT_OBJECT_HIDE,
         EVENT_OBJECT_CLOAKED,
         EVENT_SYSTEM_MINIMIZESTART,
@@ -1892,7 +1950,7 @@ fn main() {
             event,
             event,
             None,
-            Some(disappearing),
+            Some(window_changed),
             0,
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
