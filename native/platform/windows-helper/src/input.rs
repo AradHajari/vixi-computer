@@ -15,20 +15,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_MOVE_NOCOALESCE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
     MOUSE_EVENT_FLAGS, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
-    VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_UP,
+    VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME,
+    VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    IsIconic, IsWindowVisible, PostMessageW, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    EnumChildWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic,
+    IsWindowVisible, PostMessageW, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
 use crate::guard::{DesktopGuard, VIXI_EXTRA_INFO};
-use crate::win32::{
-    hwnd_from_u64, is_cloaked, is_valid_window, pid_matches_window, window_bounds,
-};
+use crate::win32::{hwnd_from_u64, is_cloaked, is_valid_window, pid_matches_window, window_bounds};
 
 const MAX_POINTS: usize = 100_000;
 const DEFAULT_SPEED_PX_PER_SEC: f64 = 1200.0;
@@ -42,7 +40,10 @@ pub struct InputError {
 
 impl InputError {
     pub fn new(code: &'static str, msg: impl Into<String>) -> Self {
-        Self { code, message: msg.into() }
+        Self {
+            code,
+            message: msg.into(),
+        }
     }
 }
 
@@ -56,7 +57,12 @@ fn screen_to_abs(px: i32, py: i32) -> (i32, i32) {
     (nx.clamp(0, 65535), ny.clamp(0, 65535))
 }
 
-fn send_mouse(guard: &DesktopGuard, px: i32, py: i32, flags: MOUSE_EVENT_FLAGS) -> Result<(), InputError> {
+fn send_mouse(
+    guard: &DesktopGuard,
+    px: i32,
+    py: i32,
+    flags: MOUSE_EVENT_FLAGS,
+) -> Result<(), InputError> {
     guard.note_vixi_input();
     let (dx, dy) = screen_to_abs(px, py);
     let input = INPUT {
@@ -93,7 +99,11 @@ struct ButtonGuard<'a> {
 impl<'a> Drop for ButtonGuard<'a> {
     fn drop(&mut self) {
         if self.down {
-            let up = if self.right { MOUSEEVENTF_RIGHTUP } else { MOUSEEVENTF_LEFTUP };
+            let up = if self.right {
+                MOUSEEVENTF_RIGHTUP
+            } else {
+                MOUSEEVENTF_LEFTUP
+            };
             let _ = send_mouse(self.guard, self.last_x, self.last_y, up);
             self.down = false;
         }
@@ -177,7 +187,11 @@ fn send_vk(guard: &DesktopGuard, vk: VIRTUAL_KEY, key_up: bool) -> Result<(), In
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if key_up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if key_up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 time: 0,
                 dwExtraInfo: VIXI_EXTRA_INFO,
             },
@@ -221,16 +235,29 @@ fn send_unicode_char(guard: &DesktopGuard, ch: char) -> Result<(), InputError> {
         };
         let sent = unsafe { SendInput(&[down, up], size_of::<INPUT>() as i32) };
         if sent != 2 {
-            return Err(InputError::new("failed", "Windows rejected unicode keyboard input"));
+            return Err(InputError::new(
+                "failed",
+                "Windows rejected unicode keyboard input",
+            ));
         }
     }
     Ok(())
 }
 
-fn verify_target(window_id: u64, expected_pid: Option<u32>) -> Result<(windows::Win32::Foundation::HWND, crate::win32::WinRect), InputError> {
+fn verify_target(
+    window_id: u64,
+    expected_pid: Option<u32>,
+) -> Result<(windows::Win32::Foundation::HWND, crate::win32::WinRect), InputError> {
     let hwnd = hwnd_from_u64(window_id);
-    if !is_valid_window(hwnd) || !unsafe { IsWindowVisible(hwnd).as_bool() } || unsafe { IsIconic(hwnd).as_bool() } || is_cloaked(hwnd) {
-        return Err(InputError::new("not_found", "the window is gone or minimized"));
+    if !is_valid_window(hwnd)
+        || !unsafe { IsWindowVisible(hwnd).as_bool() }
+        || unsafe { IsIconic(hwnd).as_bool() }
+        || is_cloaked(hwnd)
+    {
+        return Err(InputError::new(
+            "not_found",
+            "the window is gone or minimized",
+        ));
     }
     if let Some(pid) = expected_pid {
         if !pid_matches_window(hwnd, pid) {
@@ -242,7 +269,10 @@ fn verify_target(window_id: u64, expected_pid: Option<u32>) -> Result<(windows::
     Ok((hwnd, bounds))
 }
 
-fn foreground_still_target(hwnd: windows::Win32::Foundation::HWND, expected_pid: Option<u32>) -> bool {
+fn foreground_still_target(
+    hwnd: windows::Win32::Foundation::HWND,
+    expected_pid: Option<u32>,
+) -> bool {
     let fg = unsafe { GetForegroundWindow() };
     if fg == hwnd {
         return true;
@@ -267,18 +297,27 @@ where
     F: FnMut([f64; 2]),
 {
     if arg.strokes.is_empty() {
-        return Err(InputError::new("invalid", "a stroke needs at least two points"));
+        return Err(InputError::new(
+            "invalid",
+            "a stroke needs at least two points",
+        ));
     }
     let mut parsed: Vec<Vec<[f64; 2]>> = Vec::with_capacity(arg.strokes.len());
     let mut total_pts = 0usize;
     for flat in &arg.strokes {
         if flat.len() < 4 || flat.len() % 2 != 0 {
-            return Err(InputError::new("invalid", "a stroke needs pairs of coordinates"));
+            return Err(InputError::new(
+                "invalid",
+                "a stroke needs pairs of coordinates",
+            ));
         }
         let mut pts = Vec::with_capacity(flat.len() / 2);
         for chunk in flat.chunks_exact(2) {
             if !chunk[0].is_finite() || !chunk[1].is_finite() {
-                return Err(InputError::new("invalid", "stroke coordinates must be finite"));
+                return Err(InputError::new(
+                    "invalid",
+                    "stroke coordinates must be finite",
+                ));
             }
             pts.push([chunk[0], chunk[1]]);
         }
@@ -297,13 +336,32 @@ where
         let (hwnd, bounds) = verify_target(arg.window_id, arg.pid)?;
         for &[x, y] in stroke {
             if x < 0.0 || y < 0.0 || x > bounds.width as f64 || y > bounds.height as f64 {
-                return Err(InputError::new("invalid", "a point lies outside the window"));
+                return Err(InputError::new(
+                    "invalid",
+                    "a point lies outside the window",
+                ));
             }
         }
         if arg.background {
-            draw_stroke_bg(hwnd, bounds, stroke, duration_override, cancel, &mut on_move)?;
+            draw_stroke_bg(
+                hwnd,
+                bounds,
+                stroke,
+                duration_override,
+                cancel,
+                &mut on_move,
+            )?;
         } else {
-            draw_stroke_fg(guard, hwnd, arg.pid, bounds, stroke, duration_override, cancel, &mut on_move)?;
+            draw_stroke_fg(
+                guard,
+                hwnd,
+                arg.pid,
+                bounds,
+                stroke,
+                duration_override,
+                cancel,
+                &mut on_move,
+            )?;
         }
     }
     Ok(())
@@ -319,8 +377,15 @@ struct CursorRestoreGuard {
 impl CursorRestoreGuard {
     fn capture() -> Self {
         let mut pt = POINT::default();
-        let orig = if unsafe { GetCursorPos(&mut pt).is_ok() } { Some(pt) } else { None };
-        Self { orig, last_sent: None }
+        let orig = if unsafe { GetCursorPos(&mut pt).is_ok() } {
+            Some(pt)
+        } else {
+            None
+        };
+        Self {
+            orig,
+            last_sent: None,
+        }
     }
 
     fn note_sent(&mut self, x: i32, y: i32) {
@@ -373,9 +438,18 @@ unsafe extern "system" fn enum_child_hit(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 /// Resolve the deepest visible, enabled child HWND containing screen point `(sx, sy)` (falls back to `root`).
 fn deepest_child_at(root: HWND, sx: i32, sy: i32) -> HWND {
-    let mut ctx = ChildHitCtx { sx, sy, best: root, best_area: i64::MAX };
+    let mut ctx = ChildHitCtx {
+        sx,
+        sy,
+        best: root,
+        best_area: i64::MAX,
+    };
     unsafe {
-        let _ = EnumChildWindows(root, Some(enum_child_hit), LPARAM(&mut ctx as *mut ChildHitCtx as isize));
+        let _ = EnumChildWindows(
+            root,
+            Some(enum_child_hit),
+            LPARAM(&mut ctx as *mut ChildHitCtx as isize),
+        );
     }
     ctx.best
 }
@@ -394,18 +468,32 @@ where
     F: FnMut([f64; 2]),
 {
     if !foreground_still_target(hwnd, expected_pid) {
-        return Err(InputError::new("user_active", "target window is not in front"));
+        return Err(InputError::new(
+            "user_active",
+            "target window is not in front",
+        ));
     }
     let mut cursor_restore = CursorRestoreGuard::capture();
     let first = stroke[0];
     let sx = bounds.x + first[0].round() as i32;
     let sy = bounds.y + first[1].round() as i32;
 
-    send_mouse(guard, sx, sy, MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE)?;
+    send_mouse(
+        guard,
+        sx,
+        sy,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE,
+    )?;
     cursor_restore.note_sent(sx, sy);
     thread::sleep(FRAME_REST);
     send_mouse(guard, sx, sy, MOUSEEVENTF_LEFTDOWN)?;
-    let mut btn = ButtonGuard { guard, down: true, right: false, last_x: sx, last_y: sy };
+    let mut btn = ButtonGuard {
+        guard,
+        down: true,
+        right: false,
+        last_x: sx,
+        last_y: sy,
+    };
     thread::sleep(FRAME_REST);
     on_move(first);
 
@@ -413,7 +501,8 @@ where
         .windows(2)
         .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
         .sum();
-    let total_secs = duration_override.unwrap_or_else(|| (length / DEFAULT_SPEED_PX_PER_SEC).max(0.03));
+    let total_secs =
+        duration_override.unwrap_or_else(|| (length / DEFAULT_SPEED_PX_PER_SEC).max(0.03));
     let pace = total_secs / ((stroke.len() - 1).max(1) as f64);
     let start = Instant::now();
     let mut last_emit = Instant::now();
@@ -423,11 +512,19 @@ where
             return Err(InputError::new("stopped", "stopped"));
         }
         if !foreground_still_target(hwnd, expected_pid) {
-            return Err(InputError::new("user_active", "focus moved away during stroke"));
+            return Err(InputError::new(
+                "user_active",
+                "focus moved away during stroke",
+            ));
         }
         let px = bounds.x + pt[0].round() as i32;
         let py = bounds.y + pt[1].round() as i32;
-        send_mouse(guard, px, py, MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE)?;
+        send_mouse(
+            guard,
+            px,
+            py,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE,
+        )?;
         cursor_restore.note_sent(px, py);
         btn.last_x = px;
         btn.last_y = py;
@@ -487,10 +584,20 @@ where
     let p0 = to_client(stroke[0]);
     // Send 3 hover moves (for toolkits that require cursor-enter before press) without touching cursor/focus.
     for delta in [-4, -2, 0] {
-        post_checked(target, WM_MOUSEMOVE, WPARAM(0), make_lparam(p0.x + delta, p0.y + delta))?;
+        post_checked(
+            target,
+            WM_MOUSEMOVE,
+            WPARAM(0),
+            make_lparam(p0.x + delta, p0.y + delta),
+        )?;
         thread::sleep(FRAME_REST);
     }
-    post_checked(target, WM_LBUTTONDOWN, WPARAM(0x0001 /* MK_LBUTTON */), make_lparam(p0.x, p0.y))?;
+    post_checked(
+        target,
+        WM_LBUTTONDOWN,
+        WPARAM(0x0001 /* MK_LBUTTON */),
+        make_lparam(p0.x, p0.y),
+    )?;
     thread::sleep(FRAME_REST);
     on_move(stroke[0]);
 
@@ -498,20 +605,40 @@ where
         .windows(2)
         .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
         .sum();
-    let total_secs = duration_override.unwrap_or_else(|| (length / DEFAULT_SPEED_PX_PER_SEC).max(0.03));
+    let total_secs =
+        duration_override.unwrap_or_else(|| (length / DEFAULT_SPEED_PX_PER_SEC).max(0.03));
     let pace = total_secs / ((stroke.len() - 1).max(1) as f64);
     let start = Instant::now();
     let mut last_p = p0;
 
     for (i, &pt) in stroke.iter().enumerate().skip(1) {
         if cancel.load(Ordering::Relaxed) {
-            let _ = unsafe { PostMessageW(target, WM_LBUTTONUP, WPARAM(0), make_lparam(last_p.x, last_p.y)) };
+            let _ = unsafe {
+                PostMessageW(
+                    target,
+                    WM_LBUTTONUP,
+                    WPARAM(0),
+                    make_lparam(last_p.x, last_p.y),
+                )
+            };
             return Err(InputError::new("stopped", "stopped"));
         }
         let cp = to_client(pt);
         last_p = cp;
-        if let Err(err) = post_checked(target, WM_MOUSEMOVE, WPARAM(0x0001), make_lparam(cp.x, cp.y)) {
-            let _ = unsafe { PostMessageW(target, WM_LBUTTONUP, WPARAM(0), make_lparam(last_p.x, last_p.y)) };
+        if let Err(err) = post_checked(
+            target,
+            WM_MOUSEMOVE,
+            WPARAM(0x0001),
+            make_lparam(cp.x, cp.y),
+        ) {
+            let _ = unsafe {
+                PostMessageW(
+                    target,
+                    WM_LBUTTONUP,
+                    WPARAM(0),
+                    make_lparam(last_p.x, last_p.y),
+                )
+            };
             return Err(err);
         }
         on_move(pt);
@@ -520,7 +647,12 @@ where
             thread::sleep(left.min(Duration::from_millis(20)));
         }
     }
-    post_checked(target, WM_LBUTTONUP, WPARAM(0), make_lparam(last_p.x, last_p.y))?;
+    post_checked(
+        target,
+        WM_LBUTTONUP,
+        WPARAM(0),
+        make_lparam(last_p.x, last_p.y),
+    )?;
     thread::sleep(FRAME_REST);
     Ok(())
 }
@@ -530,22 +662,38 @@ pub fn execute_click(
     arg: &NativeClickArg,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), InputError> {
-    let ClickArg { at, count, is_right, ref modifiers } = arg.click;
+    let ClickArg {
+        at,
+        count,
+        is_right,
+        ref modifiers,
+    } = arg.click;
     if count > 3 || !at[0].is_finite() || !at[1].is_finite() {
         return Err(InputError::new("invalid", "invalid click parameters"));
     }
     let (hwnd, bounds) = verify_target(arg.window_id, arg.pid)?;
     if at[0] < 0.0 || at[1] < 0.0 || at[0] > bounds.width as f64 || at[1] > bounds.height as f64 {
-        return Err(InputError::new("invalid", "click point lies outside window"));
+        return Err(InputError::new(
+            "invalid",
+            "click point lies outside window",
+        ));
     }
     if !foreground_still_target(hwnd, arg.pid) {
-        return Err(InputError::new("user_active", "target window is not in front"));
+        return Err(InputError::new(
+            "user_active",
+            "target window is not in front",
+        ));
     }
     let mut cursor_restore = CursorRestoreGuard::capture();
     let sx = bounds.x + at[0].round() as i32;
     let sy = bounds.y + at[1].round() as i32;
     let _mods = ModifierGuard::press(guard, modifiers)?;
-    send_mouse(guard, sx, sy, MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE)?;
+    send_mouse(
+        guard,
+        sx,
+        sy,
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE,
+    )?;
     cursor_restore.note_sent(sx, sy);
     thread::sleep(FRAME_REST);
     let (down_flag, _up_flag) = if is_right {
@@ -558,10 +706,19 @@ pub fn execute_click(
             return Err(InputError::new("stopped", "stopped"));
         }
         if !foreground_still_target(hwnd, arg.pid) {
-            return Err(InputError::new("user_active", "focus moved away during click"));
+            return Err(InputError::new(
+                "user_active",
+                "focus moved away during click",
+            ));
         }
         send_mouse(guard, sx, sy, down_flag)?;
-        let btn = ButtonGuard { guard, down: true, right: is_right, last_x: sx, last_y: sy };
+        let btn = ButtonGuard {
+            guard,
+            down: true,
+            right: is_right,
+            last_x: sx,
+            last_y: sy,
+        };
         thread::sleep(Duration::from_millis(25));
         drop(btn);
         if c + 1 < count {
@@ -578,14 +735,20 @@ pub fn execute_keys(
 ) -> Result<(), InputError> {
     let (hwnd, _) = verify_target(arg.window_id, arg.pid)?;
     if !foreground_still_target(hwnd, arg.pid) {
-        return Err(InputError::new("user_active", "target window is not in front"));
+        return Err(InputError::new(
+            "user_active",
+            "target window is not in front",
+        ));
     }
     for kp in &arg.keys {
         if cancel.load(Ordering::Relaxed) {
             return Err(InputError::new("stopped", "stopped"));
         }
         if !foreground_still_target(hwnd, arg.pid) {
-            return Err(InputError::new("user_active", "focus moved away during keys"));
+            return Err(InputError::new(
+                "user_active",
+                "focus moved away during keys",
+            ));
         }
         press_one(guard, kp)?;
         thread::sleep(Duration::from_millis(12));
@@ -606,7 +769,10 @@ fn press_one(guard: &DesktopGuard, kp: &KeyPressArg) -> Result<(), InputError> {
         return Err(InputError::new("invalid", "empty key"));
     };
     if chars.next().is_some() {
-        return Err(InputError::new("invalid", format!("unknown key \"{}\"", kp.key)));
+        return Err(InputError::new(
+            "invalid",
+            format!("unknown key \"{}\"", kp.key),
+        ));
     }
     if kp.modifiers.is_empty() && !ch.is_ascii_control() {
         return send_unicode_char(guard, ch);
@@ -616,8 +782,8 @@ fn press_one(guard: &DesktopGuard, kp: &KeyPressArg) -> Result<(), InputError> {
         return send_unicode_char(guard, ch);
     }
     let vk = VIRTUAL_KEY((scan & 0xFF) as u16);
-    let need_shift = ((scan >> 8) & 1) != 0
-        && !kp.modifiers.iter().any(|m| m.eq_ignore_ascii_case("shift"));
+    let need_shift =
+        ((scan >> 8) & 1) != 0 && !kp.modifiers.iter().any(|m| m.eq_ignore_ascii_case("shift"));
     if need_shift {
         send_vk(guard, VK_SHIFT, false)?;
     }

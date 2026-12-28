@@ -9,12 +9,12 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1PathGeometry,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_ROUND,
-    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1PathGeometry, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle, D2D1_BRUSH_PROPERTIES, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM,
+    D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
@@ -22,8 +22,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -60,7 +59,10 @@ pub const fn rgba(r: u8, g: u8, b: u8, a: f32) -> D2D1_COLOR_F {
 }
 
 pub fn with_alpha(c: D2D1_COLOR_F, a: f32) -> D2D1_COLOR_F {
-    D2D1_COLOR_F { a: (c.a * a).clamp(0.0, 1.0), ..c }
+    D2D1_COLOR_F {
+        a: (c.a * a).clamp(0.0, 1.0),
+        ..c
+    }
 }
 
 pub struct Gfx {
@@ -77,7 +79,8 @@ pub struct Gfx {
 
 impl Gfx {
     pub fn new() -> windows::core::Result<Self> {
-        let d2d: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
+        let d2d: ID2D1Factory =
+            unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -169,9 +172,18 @@ impl Gfx {
         unsafe { self.rt.CreateSolidColorBrush(&color, None) }
     }
 
-    pub fn measure_text(&self, text: &str, fmt: &IDWriteTextFormat, max_w: f32, wrap: bool) -> (f32, f32) {
+    pub fn measure_text(
+        &self,
+        text: &str,
+        fmt: &IDWriteTextFormat,
+        max_w: f32,
+        wrap: bool,
+    ) -> (f32, f32) {
         let wide: Vec<u16> = text.encode_utf16().collect();
-        let Ok(layout) = (unsafe { self.dwrite.CreateTextLayout(&wide, fmt, max_w.max(1.0), 200.0) }) else {
+        let Ok(layout) = (unsafe {
+            self.dwrite
+                .CreateTextLayout(&wide, fmt, max_w.max(1.0), 200.0)
+        }) else {
             return (0.0, 16.0);
         };
         unsafe {
@@ -182,7 +194,10 @@ impl Gfx {
             });
             let mut metrics = DWRITE_TEXT_METRICS::default();
             if layout.GetMetrics(&mut metrics).is_ok() {
-                return (metrics.widthIncludingTrailingWhitespace.ceil(), metrics.height.ceil());
+                return (
+                    metrics.widthIncludingTrailingWhitespace.ceil(),
+                    metrics.height.ceil(),
+                );
             }
         }
         (0.0, 16.0)
@@ -216,7 +231,10 @@ impl Gfx {
             }
             if let Ok(br) = self.brush(color) {
                 self.rt.DrawTextLayout(
-                    D2D_POINT_2F { x: rect.left, y: rect.top },
+                    D2D_POINT_2F {
+                        x: rect.left,
+                        y: rect.top,
+                    },
                     &layout,
                     &br,
                     Default::default(),
@@ -230,10 +248,22 @@ impl Gfx {
     where
         F: FnOnce(&Gfx),
     {
-        self.render_with_alpha(hwnd, x, y, width, height, 255, |g| { draw(g); true });
+        self.render_with_alpha(hwnd, x, y, width, height, 255, |g| {
+            draw(g);
+            true
+        });
     }
 
-    pub fn render_with_alpha<F>(&self, hwnd: HWND, x: i32, y: i32, width: i32, height: i32, alpha: u8, draw: F) -> bool
+    pub fn render_with_alpha<F>(
+        &self,
+        hwnd: HWND,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        alpha: u8,
+        draw: F,
+    ) -> bool
     where
         F: FnOnce(&Gfx) -> bool,
     {
@@ -261,16 +291,29 @@ impl Gfx {
             if let Ok(hbmp) = dib {
                 if !hbmp.is_invalid() {
                     let old = SelectObject(mem_dc, hbmp);
-                    let bind_rect = RECT { left: 0, top: 0, right: width, bottom: height };
+                    let bind_rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: width,
+                        bottom: height,
+                    };
                     let mut drawn = false;
                     if self.rt.BindDC(mem_dc, &bind_rect).is_ok() {
                         self.rt.BeginDraw();
-                        self.rt.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
+                        self.rt.Clear(Some(&D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.0,
+                        }));
                         let ok = draw(self);
                         drawn = self.rt.EndDraw(None, None).is_ok() && ok;
                     }
                     let pt_dst = POINT { x, y };
-                    let sz = SIZE { cx: width, cy: height };
+                    let sz = SIZE {
+                        cx: width,
+                        cy: height,
+                    };
                     let pt_src = POINT { x: 0, y: 0 };
                     let blend = BLENDFUNCTION {
                         BlendOp: AC_SRC_OVER as u8,
@@ -278,17 +321,19 @@ impl Gfx {
                         SourceConstantAlpha: alpha,
                         AlphaFormat: AC_SRC_ALPHA as u8,
                     };
-                    presented = drawn && UpdateLayeredWindow(
-                        hwnd,
-                        screen_dc,
-                        Some(&pt_dst),
-                        Some(&sz),
-                        mem_dc,
-                        Some(&pt_src),
-                        COLORREF(0),
-                        Some(&blend),
-                        ULW_ALPHA,
-                    ).is_ok();
+                    presented = drawn
+                        && UpdateLayeredWindow(
+                            hwnd,
+                            screen_dc,
+                            Some(&pt_dst),
+                            Some(&sz),
+                            mem_dc,
+                            Some(&pt_src),
+                            COLORREF(0),
+                            Some(&blend),
+                            ULW_ALPHA,
+                        )
+                        .is_ok();
                     SelectObject(mem_dc, old);
                     let _ = DeleteObject(hbmp);
                 }
@@ -302,8 +347,12 @@ impl Gfx {
     pub fn draw_vixi_logo(&self, x: f32, y: f32, size: f32) {
         // Exact match with Brand.logoSquares and Brand.logoStar in native/overlay/Brand.swift (416x416 box).
         let s = size / 416.0;
-        let Ok(white) = self.brush(BrandColors::WHITE) else { return };
-        let Ok(star) = self.brush(BrandColors::STAR) else { return };
+        let Ok(white) = self.brush(BrandColors::WHITE) else {
+            return;
+        };
+        let Ok(star) = self.brush(BrandColors::STAR) else {
+            return;
+        };
         unsafe {
             for (ox, oy) in [(0.0f32, 0.0f32), (292.0, 0.0), (0.0, 292.0), (292.0, 292.0)] {
                 let rr = D2D1_ROUNDED_RECT {
@@ -333,59 +382,63 @@ impl Gfx {
                         (208.0 + rx, 208.0 + ry)
                     };
                     let mut cur = (145.0f32, 21.0f32);
-                    let to_pt = |p: (f32, f32)| D2D_POINT_2F { x: x + p.0 * s, y: y + p.1 * s };
+                    let to_pt = |p: (f32, f32)| D2D_POINT_2F {
+                        x: x + p.0 * s,
+                        y: y + p.1 * s,
+                    };
                     sink.BeginFigure(to_pt(cur), D2D1_FIGURE_BEGIN_FILLED);
 
                     // CoreGraphics CGPathAddArcToPoint equivalent (tangent corner p1 from cur -> p1 -> p2 with radius r)
-                    let add_arc_to = |sink: &windows::Win32::Graphics::Direct2D::ID2D1GeometrySink,
-                                      cur: &mut (f32, f32),
-                                      p1: (f32, f32),
-                                      p2: (f32, f32),
-                                      r: f32| {
-                        let v1x = cur.0 - p1.0;
-                        let v1y = cur.1 - p1.1;
-                        let v2x = p2.0 - p1.0;
-                        let v2y = p2.1 - p1.1;
-                        let l1 = v1x.hypot(v1y);
-                        let l2 = v2x.hypot(v2y);
-                        if l1 < 1e-4 || l2 < 1e-4 {
-                            sink.AddLine(to_pt(p1));
-                            *cur = p1;
-                            return;
-                        }
-                        let u1 = (v1x / l1, v1y / l1);
-                        let u2 = (v2x / l2, v2y / l2);
-                        let dot = (u1.0 * u2.0 + u1.1 * u2.1).clamp(-1.0, 1.0);
-                        let half = dot.acos() * 0.5;
-                        let tan_h = half.tan();
-                        if tan_h.abs() < 1e-4 {
-                            sink.AddLine(to_pt(p1));
-                            *cur = p1;
-                            return;
-                        }
-                        let dist = r / tan_h;
-                        let t1 = (p1.0 + u1.0 * dist, p1.1 + u1.1 * dist);
-                        let t2 = (p1.0 + u2.0 * dist, p1.1 + u2.1 * dist);
-                        // Cross product determines sweep direction in Y-down coordinates
-                        let cross = u1.0 * u2.1 - u1.1 * u2.0;
-                        let sweep = if cross > 0.0 {
-                            windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
-                        } else {
-                            windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_CLOCKWISE
+                    let add_arc_to =
+                        |sink: &windows::Win32::Graphics::Direct2D::ID2D1GeometrySink,
+                         cur: &mut (f32, f32),
+                         p1: (f32, f32),
+                         p2: (f32, f32),
+                         r: f32| {
+                            let v1x = cur.0 - p1.0;
+                            let v1y = cur.1 - p1.1;
+                            let v2x = p2.0 - p1.0;
+                            let v2y = p2.1 - p1.1;
+                            let l1 = v1x.hypot(v1y);
+                            let l2 = v2x.hypot(v2y);
+                            if l1 < 1e-4 || l2 < 1e-4 {
+                                sink.AddLine(to_pt(p1));
+                                *cur = p1;
+                                return;
+                            }
+                            let u1 = (v1x / l1, v1y / l1);
+                            let u2 = (v2x / l2, v2y / l2);
+                            let dot = (u1.0 * u2.0 + u1.1 * u2.1).clamp(-1.0, 1.0);
+                            let half = dot.acos() * 0.5;
+                            let tan_h = half.tan();
+                            if tan_h.abs() < 1e-4 {
+                                sink.AddLine(to_pt(p1));
+                                *cur = p1;
+                                return;
+                            }
+                            let dist = r / tan_h;
+                            let t1 = (p1.0 + u1.0 * dist, p1.1 + u1.1 * dist);
+                            let t2 = (p1.0 + u2.0 * dist, p1.1 + u2.1 * dist);
+                            // Cross product determines sweep direction in Y-down coordinates
+                            let cross = u1.0 * u2.1 - u1.1 * u2.0;
+                            let sweep = if cross > 0.0 {
+                                windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE
+                            } else {
+                                windows::Win32::Graphics::Direct2D::D2D1_SWEEP_DIRECTION_CLOCKWISE
+                            };
+                            sink.AddLine(to_pt(t1));
+                            sink.AddArc(&windows::Win32::Graphics::Direct2D::D2D1_ARC_SEGMENT {
+                                point: to_pt(t2),
+                                size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F {
+                                    width: r * s,
+                                    height: r * s,
+                                },
+                                rotationAngle: 0.0,
+                                sweepDirection: sweep,
+                                arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_SMALL,
+                            });
+                            *cur = t2;
                         };
-                        sink.AddLine(to_pt(t1));
-                        sink.AddArc(&windows::Win32::Graphics::Direct2D::D2D1_ARC_SEGMENT {
-                            point: to_pt(t2),
-                            size: windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F {
-                                width: r * s,
-                                height: r * s,
-                            },
-                            rotationAngle: 0.0,
-                            sweepDirection: sweep,
-                            arcSize: windows::Win32::Graphics::Direct2D::D2D1_ARC_SIZE_SMALL,
-                        });
-                        *cur = t2;
-                    };
 
                     for turn in 0..4 {
                         let tip = rot(271.0, 21.0, turn);
@@ -452,15 +505,23 @@ impl Gfx {
 
             // Teal -> Indigo -> Lavender gradient fill
             let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: with_alpha(BrandColors::TEAL, opacity) },
-                D2D1_GRADIENT_STOP { position: 0.45, color: with_alpha(BrandColors::INDIGO, opacity) },
-                D2D1_GRADIENT_STOP { position: 1.0, color: with_alpha(BrandColors::LAVENDER, opacity) },
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: with_alpha(BrandColors::TEAL, opacity),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.45,
+                    color: with_alpha(BrandColors::INDIGO, opacity),
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: with_alpha(BrandColors::LAVENDER, opacity),
+                },
             ];
-            if let Ok(stop_col) = self.rt.CreateGradientStopCollection(
-                &stops,
-                D2D1_GAMMA_2_2,
-                D2D1_EXTEND_MODE_CLAMP,
-            ) {
+            if let Ok(stop_col) =
+                self.rt
+                    .CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+            {
                 let gprops = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                     startPoint: pt(3.0, 3.0),
                     endPoint: pt(19.0, 20.0),
@@ -470,29 +531,43 @@ impl Gfx {
                     transform: windows::Foundation::Numerics::Matrix3x2::identity(),
                 };
                 if let Ok(grad) =
-                    self.rt.CreateLinearGradientBrush(&gprops, Some(&bprops), &stop_col)
+                    self.rt
+                        .CreateLinearGradientBrush(&gprops, Some(&bprops), &stop_col)
                 {
                     self.rt.FillGeometry(&path, &grad, None);
                 }
             }
             if let Ok(edge) = self.brush(with_alpha(BrandColors::WHITE, opacity)) {
-                self.rt.DrawGeometry(&path, &edge, 1.8 * scale, Some(&self.stroke_round));
+                self.rt
+                    .DrawGeometry(&path, &edge, 1.8 * scale, Some(&self.stroke_round));
             }
         }
     }
 
     pub fn draw_chevron(&self, cx: f32, cy: f32, up: bool, opacity: f32) {
-        let Ok(path) = (unsafe { self.d2d.CreatePathGeometry() }) else { return };
+        let Ok(path) = (unsafe { self.d2d.CreatePathGeometry() }) else {
+            return;
+        };
         unsafe {
             let Ok(sink) = path.Open() else { return };
             let dy = if up { -2.0 } else { 2.0 };
-            sink.BeginFigure(D2D_POINT_2F { x: cx - 3.5, y: cy - dy }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: cx - 3.5,
+                    y: cy - dy,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
             sink.AddLine(D2D_POINT_2F { x: cx, y: cy + dy });
-            sink.AddLine(D2D_POINT_2F { x: cx + 3.5, y: cy - dy });
+            sink.AddLine(D2D_POINT_2F {
+                x: cx + 3.5,
+                y: cy - dy,
+            });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             let _ = sink.Close();
             if let Ok(br) = self.brush(with_alpha(BrandColors::WHITE, opacity)) {
-                self.rt.DrawGeometry(&path, &br, 1.8, Some(&self.stroke_round));
+                self.rt
+                    .DrawGeometry(&path, &br, 1.8, Some(&self.stroke_round));
             }
         }
     }
@@ -517,7 +592,11 @@ impl Gfx {
                     &ellipse,
                     &br,
                     width,
-                    if dashed { Some(&self.stroke_dashed) } else { None },
+                    if dashed {
+                        Some(&self.stroke_dashed)
+                    } else {
+                        None
+                    },
                 );
             }
         }

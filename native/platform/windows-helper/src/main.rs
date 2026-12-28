@@ -23,12 +23,26 @@ use windows::Win32::UI::HiDpi::{
 use crate::guard::DesktopGuard;
 use crate::input::{execute_click, execute_draw, execute_keys};
 use crate::uia::UiaWorker;
-use crate::win32::{bring_forward, cover_at, foreground_window, is_desktop_locked, quit_pid, screen_apps};
+use crate::win32::{
+    bring_forward, cover_at, foreground_window, is_desktop_locked, quit_pid, screen_apps,
+};
 
 enum InputTask {
-    Draw { id: u64, arg: vixi_protocol::DrawArg, cancel: Arc<AtomicBool> },
-    Click { id: u64, arg: vixi_protocol::NativeClickArg, cancel: Arc<AtomicBool> },
-    Keys { id: u64, arg: vixi_protocol::NativeKeysArg, cancel: Arc<AtomicBool> },
+    Draw {
+        id: u64,
+        arg: vixi_protocol::DrawArg,
+        cancel: Arc<AtomicBool>,
+    },
+    Click {
+        id: u64,
+        arg: vixi_protocol::NativeClickArg,
+        cancel: Arc<AtomicBool>,
+    },
+    Keys {
+        id: u64,
+        arg: vixi_protocol::NativeKeysArg,
+        cancel: Arc<AtomicBool>,
+    },
 }
 
 fn write_json_line<T: serde::Serialize>(out: &Mutex<io::Stdout>, value: &T) {
@@ -68,12 +82,20 @@ fn main() {
                     match task {
                         InputTask::Draw { id, arg, cancel } => {
                             let res = execute_draw(&guard, &arg, &cancel, |at| {
-                                write_json_line(&out, &HelperProgress { progress_id: id, at });
+                                write_json_line(
+                                    &out,
+                                    &HelperProgress {
+                                        progress_id: id,
+                                        at,
+                                    },
+                                );
                             });
                             cancels.lock().unwrap().remove(&id);
                             match res {
                                 Ok(()) => write_json_line(&out, &HelperReply::ok_empty(id)),
-                                Err(e) => write_json_line(&out, &HelperReply::err(id, e.code, e.message)),
+                                Err(e) => {
+                                    write_json_line(&out, &HelperReply::err(id, e.code, e.message))
+                                }
                             }
                         }
                         InputTask::Click { id, arg, cancel } => {
@@ -81,7 +103,9 @@ fn main() {
                             cancels.lock().unwrap().remove(&id);
                             match res {
                                 Ok(()) => write_json_line(&out, &HelperReply::ok_empty(id)),
-                                Err(e) => write_json_line(&out, &HelperReply::err(id, e.code, e.message)),
+                                Err(e) => {
+                                    write_json_line(&out, &HelperReply::err(id, e.code, e.message))
+                                }
                             }
                         }
                         InputTask::Keys { id, arg, cancel } => {
@@ -89,7 +113,9 @@ fn main() {
                             cancels.lock().unwrap().remove(&id);
                             match res {
                                 Ok(()) => write_json_line(&out, &HelperReply::ok_empty(id)),
-                                Err(e) => write_json_line(&out, &HelperReply::err(id, e.code, e.message)),
+                                Err(e) => {
+                                    write_json_line(&out, &HelperReply::err(id, e.code, e.message))
+                                }
                             }
                         }
                     }
@@ -110,7 +136,10 @@ fn main() {
         let req: HelperRequest = match serde_json::from_str(&line) {
             Ok(r) => r,
             Err(err) => {
-                write_json_line(&stdout, &HelperReply::err(0, "invalid", format!("bad request: {err}")));
+                write_json_line(
+                    &stdout,
+                    &HelperReply::err(0, "invalid", format!("bad request: {err}")),
+                );
                 continue;
             }
         };
@@ -127,7 +156,10 @@ fn main() {
                 });
             }
             HelperOp::Lock => {
-                write_json_line(&stdout, &HelperReply::ok(id, json!({ "locked": is_desktop_locked() })));
+                write_json_line(
+                    &stdout,
+                    &HelperReply::ok(id, json!({ "locked": is_desktop_locked() })),
+                );
             }
             HelperOp::User => {
                 let locked = is_desktop_locked();
@@ -187,7 +219,9 @@ fn main() {
                 let out = Arc::clone(&stdout);
                 thread::spawn(move || {
                     let val = match window.at {
-                        Some([x, y]) => uia.cell_at(window.pid, window.window_id.unwrap_or(0), x, y),
+                        Some([x, y]) => {
+                            uia.cell_at(window.pid, window.window_id.unwrap_or(0), x, y)
+                        }
                         None => json!({}),
                     };
                     write_json_line(&out, &HelperReply::ok(id, val));
@@ -213,7 +247,9 @@ fn main() {
                 write_json_line(&stdout, &HelperReply::ok(id, json!({ "holdId": hold_id })));
             }
             HelperOp::LetForward { forward } => match guard.let_forward(forward.holds_keys) {
-                Ok(hold_id) => write_json_line(&stdout, &HelperReply::ok(id, json!({ "holdId": hold_id }))),
+                Ok(hold_id) => {
+                    write_json_line(&stdout, &HelperReply::ok(id, json!({ "holdId": hold_id })))
+                }
                 Err(msg) => write_json_line(&stdout, &HelperReply::err(id, "hold_failed", msg)),
             },
             HelperOp::EndHold { hold_id } => {
@@ -230,26 +266,44 @@ fn main() {
                 if quit_pid(pid) {
                     write_json_line(&stdout, &HelperReply::ok_empty(id));
                 } else {
-                    write_json_line(&stdout, &HelperReply::err(id, "not_found", "no visible window for pid"));
+                    write_json_line(
+                        &stdout,
+                        &HelperReply::err(id, "not_found", "no visible window for pid"),
+                    );
                 }
             }
             HelperOp::Reopen { .. } => {
-                write_json_line(&stdout, &HelperReply::err(id, "unsupported", "reopen is macOS-only"));
+                write_json_line(
+                    &stdout,
+                    &HelperReply::err(id, "unsupported", "reopen is macOS-only"),
+                );
             }
             HelperOp::Draw(arg) => {
                 let flag = Arc::new(AtomicBool::new(false));
                 cancels.lock().unwrap().insert(id, Arc::clone(&flag));
-                let _ = input_tx.send(InputTask::Draw { id, arg, cancel: flag });
+                let _ = input_tx.send(InputTask::Draw {
+                    id,
+                    arg,
+                    cancel: flag,
+                });
             }
             HelperOp::Click(arg) => {
                 let flag = Arc::new(AtomicBool::new(false));
                 cancels.lock().unwrap().insert(id, Arc::clone(&flag));
-                let _ = input_tx.send(InputTask::Click { id, arg, cancel: flag });
+                let _ = input_tx.send(InputTask::Click {
+                    id,
+                    arg,
+                    cancel: flag,
+                });
             }
             HelperOp::Keys(arg) => {
                 let flag = Arc::new(AtomicBool::new(false));
                 cancels.lock().unwrap().insert(id, Arc::clone(&flag));
-                let _ = input_tx.send(InputTask::Keys { id, arg, cancel: flag });
+                let _ = input_tx.send(InputTask::Keys {
+                    id,
+                    arg,
+                    cancel: flag,
+                });
             }
         }
     }

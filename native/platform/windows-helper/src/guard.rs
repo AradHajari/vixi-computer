@@ -12,16 +12,16 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, VIRTUAL_KEY, VK_LMENU, VK_LWIN, VK_MENU, VK_RMENU,
-    VK_RWIN, VK_TAB,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, VIRTUAL_KEY, VK_LMENU, VK_LWIN,
+    VK_MENU, VK_RMENU, VK_RWIN, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, PostThreadMessageW,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, EVENT_SYSTEM_FOREGROUND, HHOOK,
     KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT,
-    WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::win32::{
@@ -52,7 +52,9 @@ impl GuardEntry {
         if let Some(path) = process_image_path(pid) {
             let lower = path.to_lowercase();
             let want = self.app_id.to_lowercase();
-            return lower == want || lower.ends_with(&format!("\\{want}")) || lower.ends_with(&format!("\\{want}.exe"));
+            return lower == want
+                || lower.ends_with(&format!("\\{want}"))
+                || lower.ends_with(&format!("\\{want}.exe"));
         }
         false
     }
@@ -110,7 +112,10 @@ impl GuardState {
     }
 
     fn is_kept_pid(&self, pid: u32) -> Option<u64> {
-        self.kept.values().find(|e| e.matches(pid)).map(|e| e.hold_id)
+        self.kept
+            .values()
+            .find(|e| e.matches(pid))
+            .map(|e| e.hold_id)
     }
 
     fn emit(&self, ev: HelperEvent) {
@@ -186,7 +191,14 @@ impl DesktopGuard {
         if s.users_front.is_none() {
             s.users_front = foreground_window();
         }
-        s.kept.insert(hold_id, GuardEntry { hold_id, app_id, pid });
+        s.kept.insert(
+            hold_id,
+            GuardEntry {
+                hold_id,
+                app_id,
+                pid,
+            },
+        );
         hold_id
     }
 
@@ -349,7 +361,11 @@ unsafe extern "system" fn kb_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> 
                 // Buffer into the active key-hold transaction and suppress delivery to agent's foreground window.
                 if let Some(hold) = s.lifts.values_mut().find(|h| h.holds_keys) {
                     if hold.keys.len() < 256 {
-                        let up_flag = if msg == WM_KEYUP || msg == WM_SYSKEYUP { 0x80 } else { 0 };
+                        let up_flag = if msg == WM_KEYUP || msg == WM_SYSKEYUP {
+                            0x80
+                        } else {
+                            0
+                        };
                         hold.keys.push(BufferedKey {
                             vk,
                             scan: info.scanCode as u16,
@@ -381,7 +397,10 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                         s.emit(HelperEvent {
                             event: "keepBack",
                             hold_id,
-                            chosen: Some(ChosenWindow { pid: hit_pid, window_id: Some(hit_hwnd) }),
+                            chosen: Some(ChosenWindow {
+                                pid: hit_pid,
+                                window_id: Some(hit_hwnd),
+                            }),
                             left: None,
                         });
                     } else if let Some((prev_pid, _)) = s.users_front {
@@ -427,11 +446,16 @@ unsafe extern "system" fn win_event_proc(
         let is_kept = s.is_kept_pid(pid).is_some();
         let chosen = s
             .chose_at
-            .map(|t| t.elapsed() < CHOICE_WINDOW && (s.chose_pid.is_none() || s.chose_pid == Some(pid)))
+            .map(|t| {
+                t.elapsed() < CHOICE_WINDOW && (s.chose_pid.is_none() || s.chose_pid == Some(pid))
+            })
             .unwrap_or(false);
         if is_kept && !chosen {
             if let Some((u_pid, u_win)) = s.users_front {
-                if u_pid != pid && is_valid_window(hwnd_from_u64(u_win)) && pid_matches_window(hwnd_from_u64(u_win), u_pid) {
+                if u_pid != pid
+                    && is_valid_window(hwnd_from_u64(u_win))
+                    && pid_matches_window(hwnd_from_u64(u_win), u_pid)
+                {
                     Some((u_pid, u_win))
                 } else {
                     None

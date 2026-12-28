@@ -5,8 +5,10 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, POINT, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -14,11 +16,11 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumChildWindows, EnumWindows, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindowAsync,
-    ASFW_ANY, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GW_ENABLEDPOPUP, GW_HWNDPREV, LWA_ALPHA, SW_RESTORE,
-    WM_CLOSE, WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, PostMessageW, SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GA_ROOT,
+    GA_ROOTOWNER, GWL_EXSTYLE, GW_ENABLEDPOPUP, GW_HWNDPREV, LWA_ALPHA, SW_RESTORE, WM_CLOSE,
+    WS_EX_LAYERED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +87,12 @@ pub fn window_bounds(hwnd: HWND) -> Option<WinRect> {
     if width <= 0 || height <= 0 {
         return None;
     }
-    Some(WinRect { x: rect.left, y: rect.top, width, height })
+    Some(WinRect {
+        x: rect.left,
+        y: rect.top,
+        width,
+        height,
+    })
 }
 
 pub fn window_pid(hwnd: HWND) -> Option<u32> {
@@ -147,7 +154,12 @@ pub fn process_image_path(pid: u32) -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
     let ok = unsafe {
-        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
     }
     .is_ok();
     let _ = unsafe { CloseHandle(handle) };
@@ -188,7 +200,10 @@ pub fn resolve_effective_pid(hwnd: HWND) -> Option<u32> {
         }
         BOOL(1)
     }
-    let mut search = Search { host_pid, found_pid: None };
+    let mut search = Search {
+        host_pid,
+        found_pid: None,
+    };
     let _ = unsafe { EnumChildWindows(hwnd, Some(cb), LPARAM(&mut search as *mut _ as isize)) };
     Some(search.found_pid.unwrap_or(host_pid))
 }
@@ -231,7 +246,9 @@ pub fn is_window_transparent_clickthrough(hwnd: HWND) -> bool {
     if (ex & WS_EX_LAYERED.0) != 0 {
         let mut alpha: u8 = 255;
         let mut flags = windows::Win32::UI::WindowsAndMessaging::LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
-        if unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }.is_ok() {
+        if unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }
+            .is_ok()
+        {
             if (flags.0 & LWA_ALPHA.0) != 0 && alpha == 0 {
                 return true;
             }
@@ -279,7 +296,10 @@ pub fn screen_apps() -> Vec<(String, String)> {
         }
         BOOL(1)
     }
-    let mut collect = Collect { seen: HashSet::new(), out: Vec::new() };
+    let mut collect = Collect {
+        seen: HashSet::new(),
+        out: Vec::new(),
+    };
     let _ = unsafe { EnumWindows(Some(cb), LPARAM(&mut collect as *mut _ as isize)) };
     collect.out
 }
@@ -406,7 +426,10 @@ pub fn top_window_of_pid(pid: u32) -> Option<HWND> {
     }
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let state = &mut *(lparam.0 as *mut Search);
-        if IsWindowVisible(hwnd).as_bool() && !is_cloaked(hwnd) && pid_matches_window(hwnd, state.pid) {
+        if IsWindowVisible(hwnd).as_bool()
+            && !is_cloaked(hwnd)
+            && pid_matches_window(hwnd, state.pid)
+        {
             if let Some(b) = window_bounds(hwnd) {
                 if b.width > 10 && b.height > 10 {
                     state.found = Some(hwnd);
@@ -449,7 +472,9 @@ pub fn has_enabled_popup(hwnd: HWND) -> bool {
         return false;
     }
     match unsafe { GetWindow(hwnd, GW_ENABLEDPOPUP) } {
-        Ok(popup) => !popup.0.is_null() && popup != hwnd && unsafe { IsWindowVisible(popup).as_bool() },
+        Ok(popup) => {
+            !popup.0.is_null() && popup != hwnd && unsafe { IsWindowVisible(popup).as_bool() }
+        }
         Err(_) => false,
     }
 }

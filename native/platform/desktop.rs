@@ -2,8 +2,8 @@
 use std::mem::size_of;
 use windows::core::PWSTR;
 use windows::Win32::System::RemoteDesktop::{
-    WTSFreeMemory, WTSQuerySessionInformationW, WTSConnectState, WTSSessionInfoEx, WTSActive,
-    WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSINFOEXW,
+    WTSActive, WTSConnectState, WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    WTSINFOEXW, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
@@ -85,7 +85,10 @@ pub fn is_desktop_locked() -> bool {
         if !got_name {
             return true;
         }
-        let nul = name_buf.iter().position(|&c| c == 0).unwrap_or(name_buf.len());
+        let nul = name_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(name_buf.len());
         let desk_name = String::from_utf16_lossy(&name_buf[..nul]);
         !desk_name.eq_ignore_ascii_case("Default")
     }

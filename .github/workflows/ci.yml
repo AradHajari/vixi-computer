@@ -44,6 +44,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:all
+      - run: cargo fmt --check
+        working-directory: native/platform
       - run: cargo test --workspace
         working-directory: native/platform
       - run: npm test

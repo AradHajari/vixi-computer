@@ -5,23 +5,24 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use windows::core::VARIANT;
-use windows::Win32::Foundation::{HWND, POINT, RECT, WPARAM, LPARAM};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTreeWalker,
-    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
-    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_CustomControlTypeId,
-    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
-    UIA_GroupControlTypeId, UIA_HelpTextPropertyId, UIA_IsPasswordPropertyId,
-    UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
-    UIA_NativeWindowHandlePropertyId, UIA_PaneControlTypeId, UIA_ProcessIdPropertyId,
-    UIA_SelectionItemIsSelectedPropertyId, UIA_TabItemControlTypeId, UIA_TableControlTypeId,
-    UIA_TextControlTypeId, UIA_TitleBarControlTypeId, UIA_ValueValuePropertyId,
-    UIA_WindowControlTypeId,
+    UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_ComboBoxControlTypeId,
+    UIA_ControlTypePropertyId, UIA_CustomControlTypeId, UIA_DataItemControlTypeId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_GroupControlTypeId,
+    UIA_HelpTextPropertyId, UIA_IsPasswordPropertyId, UIA_MenuBarControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId,
+    UIA_PaneControlTypeId, UIA_ProcessIdPropertyId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
+    UIA_TitleBarControlTypeId, UIA_ValueValuePropertyId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetGUIThreadInfo, GetWindowLongPtrW, SendMessageTimeoutW, GA_ROOT, GWL_STYLE,
-    GUITHREADINFO, SMTO_ABORTIFHUNG,
+    GetAncestor, GetGUIThreadInfo, GetWindowLongPtrW, SendMessageTimeoutW, GA_ROOT, GUITHREADINFO,
+    GWL_STYLE, SMTO_ABORTIFHUNG,
 };
 
 use crate::win32::{
@@ -72,7 +73,15 @@ impl UiaWorker {
 
     pub fn focus(&self, pid: u32, window_id: u64) -> Value {
         let (reply, rx) = mpsc::channel();
-        if self.tx.send(UiaJob::Focus { pid, window_id, reply }).is_err() {
+        if self
+            .tx
+            .send(UiaJob::Focus {
+                pid,
+                window_id,
+                reply,
+            })
+            .is_err()
+        {
             return json!({});
         }
         rx.recv_timeout(UIA_TIMEOUT).unwrap_or_else(|_| json!({}))
@@ -88,18 +97,35 @@ impl UiaWorker {
         let (reply, rx) = mpsc::channel();
         if self
             .tx
-            .send(UiaJob::WindowState { pid, window_id, inspect, skip_table_cells, reply })
+            .send(UiaJob::WindowState {
+                pid,
+                window_id,
+                inspect,
+                skip_table_cells,
+                reply,
+            })
             .is_err()
         {
             return json!({ "blank": false, "complete": false, "documentKnown": false });
         }
-        rx.recv_timeout(UIA_TIMEOUT)
-            .unwrap_or_else(|_| json!({ "blank": false, "complete": false, "documentKnown": false }))
+        rx.recv_timeout(UIA_TIMEOUT).unwrap_or_else(
+            |_| json!({ "blank": false, "complete": false, "documentKnown": false }),
+        )
     }
 
     pub fn cell_at(&self, pid: u32, window_id: u64, x: f64, y: f64) -> Value {
         let (reply, rx) = mpsc::channel();
-        if self.tx.send(UiaJob::CellAt { pid, window_id, x, y, reply }).is_err() {
+        if self
+            .tx
+            .send(UiaJob::CellAt {
+                pid,
+                window_id,
+                x,
+                y,
+                reply,
+            })
+            .is_err()
+        {
             return json!({});
         }
         rx.recv_timeout(UIA_TIMEOUT).unwrap_or_else(|_| json!({}))
@@ -119,7 +145,8 @@ fn uia_loop(rx: mpsc::Receiver<UiaJob>) {
                     let _ = reply.send(json!({}));
                 }
                 UiaJob::WindowState { reply, .. } => {
-                    let _ = reply.send(json!({ "blank": false, "complete": false, "documentKnown": false }));
+                    let _ = reply
+                        .send(json!({ "blank": false, "complete": false, "documentKnown": false }));
                 }
                 UiaJob::CellAt { reply, .. } => {
                     let _ = reply.send(json!({}));
@@ -128,13 +155,35 @@ fn uia_loop(rx: mpsc::Receiver<UiaJob>) {
             continue;
         };
         match job {
-            UiaJob::Focus { pid, window_id, reply } => {
+            UiaJob::Focus {
+                pid,
+                window_id,
+                reply,
+            } => {
                 let _ = reply.send(probe_focus(uia, pid, window_id));
             }
-            UiaJob::WindowState { pid, window_id, inspect, skip_table_cells, reply } => {
-                let _ = reply.send(probe_window_state(uia, pid, window_id, inspect, skip_table_cells));
+            UiaJob::WindowState {
+                pid,
+                window_id,
+                inspect,
+                skip_table_cells,
+                reply,
+            } => {
+                let _ = reply.send(probe_window_state(
+                    uia,
+                    pid,
+                    window_id,
+                    inspect,
+                    skip_table_cells,
+                ));
             }
-            UiaJob::CellAt { pid, window_id, x, y, reply } => {
+            UiaJob::CellAt {
+                pid,
+                window_id,
+                x,
+                y,
+                reply,
+            } => {
                 let _ = reply.send(probe_cell_at(uia, pid, window_id, x, y));
             }
         }
@@ -143,14 +192,23 @@ fn uia_loop(rx: mpsc::Receiver<UiaJob>) {
 
 fn var_to_string(v: &VARIANT) -> Option<String> {
     let s = v.to_string();
-    if s.is_empty() { None } else { Some(s) }
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
-fn prop_string(el: &IUIAutomationElement, id: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID) -> Option<String> {
+fn prop_string(
+    el: &IUIAutomationElement,
+    id: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID,
+) -> Option<String> {
     let v = unsafe { el.GetCurrentPropertyValueEx(id, true) }.ok()?;
     // VT_UNKNOWN means NotSupported when ignoreDefaultValue = true.
     let vt = unsafe { v.as_raw().Anonymous.Anonymous.vt };
-    if vt == 8 /* VT_BSTR */ {
+    if vt == 8
+    /* VT_BSTR */
+    {
         var_to_string(&v)
     } else {
         None
@@ -163,7 +221,9 @@ fn prop_bool_ex(
 ) -> Option<bool> {
     let v = unsafe { el.GetCurrentPropertyValueEx(id, true) }.ok()?;
     let vt = unsafe { v.as_raw().Anonymous.Anonymous.vt };
-    if vt == 11 /* VT_BOOL */ {
+    if vt == 11
+    /* VT_BOOL */
+    {
         let raw = unsafe { v.as_raw().Anonymous.Anonymous.Anonymous.boolVal };
         Some(raw != 0)
     } else {
@@ -177,7 +237,9 @@ fn prop_i32(
 ) -> Option<i32> {
     let v = unsafe { el.GetCurrentPropertyValueEx(id, true) }.ok()?;
     let vt = unsafe { v.as_raw().Anonymous.Anonymous.vt };
-    if vt == 3 /* VT_I4 */ {
+    if vt == 3
+    /* VT_I4 */
+    {
         Some(unsafe { v.as_raw().Anonymous.Anonymous.Anonymous.lVal })
     } else {
         None
@@ -332,7 +394,9 @@ fn probe_focus(uia: &IUIAutomation, pid: u32, window_id: u64) -> Value {
     let focus_pid = prop_i32(&el, UIA_ProcessIdPropertyId).map(|p| p as u32);
     let root_hwnd = owning_root_hwnd(uia, &el);
     let is_target_app = focus_pid == Some(pid)
-        || root_hwnd.map(|h| pid_matches_window(h, pid)).unwrap_or(false);
+        || root_hwnd
+            .map(|h| pid_matches_window(h, pid))
+            .unwrap_or(false);
 
     if !is_target_app {
         // Global focus is in another app (typical when Vixi works in the background!).
@@ -344,7 +408,11 @@ fn probe_focus(uia: &IUIAutomation, pid: u32, window_id: u64) -> Value {
                 return json!({ "password": true });
             }
             let gui_root = unsafe { GetAncestor(gui_focus_hwnd, GA_ROOT) };
-            let effective_root = if gui_root.0.is_null() { gui_focus_hwnd } else { gui_root };
+            let effective_root = if gui_root.0.is_null() {
+                gui_focus_hwnd
+            } else {
+                gui_root
+            };
             if effective_root == target_hwnd && gui_focus_hwnd != target_hwnd {
                 if let Ok(bg_el) = unsafe { uia.ElementFromHandle(gui_focus_hwnd) } {
                     return inspect_focus_element(
@@ -412,7 +480,9 @@ fn inspect_focus_element(
             t.contains("open") || t.contains("save") || t.contains("export") || t.contains("browse")
         })
         .unwrap_or(false);
-    let here = root_hwnd.map(|h| hwnd_to_u64(h) == window_id).unwrap_or(false);
+    let here = root_hwnd
+        .map(|h| hwnd_to_u64(h) == window_id)
+        .unwrap_or(false);
 
     if vague || !here || (ctrl_type == UIA_EditControlTypeId.0 && is_pw_prop.is_none()) {
         return json!({
@@ -420,7 +490,8 @@ fn inspect_focus_element(
         });
     }
 
-    let is_cell = (ctrl_type == UIA_DataItemControlTypeId.0 || ctrl_type == UIA_EditControlTypeId.0)
+    let is_cell = (ctrl_type == UIA_DataItemControlTypeId.0
+        || ctrl_type == UIA_EditControlTypeId.0)
         && name.as_deref().map(is_cell_address).unwrap_or(false);
 
     let mut out = json!({
@@ -526,11 +597,16 @@ fn probe_window_state(
             if ct == UIA_TitleBarControlTypeId.0 {
                 continue;
             }
-            if ct == UIA_PaneControlTypeId.0 || ct == UIA_CustomControlTypeId.0 || ct == UIA_GroupControlTypeId.0 {
+            if ct == UIA_PaneControlTypeId.0
+                || ct == UIA_CustomControlTypeId.0
+                || ct == UIA_GroupControlTypeId.0
+            {
                 // Only blank if it has no control-view children and no telling label beyond window title.
                 let has_grand = unsafe { walker.GetFirstChildElement(c) }.is_ok();
                 let cname = prop_string(c, UIA_NamePropertyId).unwrap_or_default();
-                if has_grand || (!cname.is_empty() && cname != cg_title && Some(&cname) != ax_title.as_ref()) {
+                if has_grand
+                    || (!cname.is_empty() && cname != cg_title && Some(&cname) != ax_title.as_ref())
+                {
                     is_blank = false;
                     break;
                 }
@@ -592,7 +668,9 @@ fn probe_window_state(
             let label = prop_string(&node, UIA_NamePropertyId);
             let mut val = prop_string(&node, UIA_ValueValuePropertyId);
             if let Some(ref s) = val {
-                if (ct == UIA_DocumentControlTypeId.0 || ct == UIA_EditControlTypeId.0) && s.len() > 256 {
+                if (ct == UIA_DocumentControlTypeId.0 || ct == UIA_EditControlTypeId.0)
+                    && s.len() > 256
+                {
                     let truncated: String = s.chars().take(256).collect();
                     val = Some(format!("{truncated}…"));
                 }
