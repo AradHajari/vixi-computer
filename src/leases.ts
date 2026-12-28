@@ -73,6 +73,8 @@ export class UserActiveError extends Error {
 export interface Front {
   readonly pid?: number | undefined;
   readonly windowId?: number | undefined;
+  /** No other window of its app will do. Without this, one that is gone, such as a bubble, stands for its app. */
+  readonly only?: boolean;
 }
 
 export interface ForegroundHooks {

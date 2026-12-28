@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Floats, floatFor } from "../src/float.ts";
+import type { Front } from "../src/leases.ts";
 import { noOverlay } from "../src/overlay.ts";
 import { type Look, PreviewSession } from "../src/preview/session.ts";
 import type { Camera } from "../src/views.ts";
@@ -154,6 +155,49 @@ describe("the windows of an agent's live preview", () => {
     w.press(press("takeover"));
     await vi.advanceTimersByTimeAsync(1100);
     expect(order).toEqual(["app", "driver", "keep behind"]);
+  });
+
+  it("come to the front only if they are still the same, and the guard is always back soon", async () => {
+    const seen = { layer: 0, bounds: { x: 0, y: 0, width: 600, height: 400 }, space_ids: [1] };
+    const notes = { ...seen, window_id: 11, pid: 100, title: "Groceries" };
+    const other = { ...seen, window_id: 21, pid: 200, title: "Calculator" };
+    const never = new Promise<never>(() => undefined);
+    const order: string[] = [];
+    let windows = [notes, other];
+    let isSlow = false;
+    const foreground = {
+      restore: async (front: Front) => void order.push(`window ${front.windowId} ${front.only}`),
+      frontmost: async () => ({ pid: 100 }),
+      letForward: async () => {
+        order.push("let forward");
+        return { end: async () => void order.push("keep behind") };
+      },
+    };
+    const tools = {
+      list_windows: () => (isSlow ? never : answer({ windows })),
+      bring_to_front: () => (order.push("app"), isSlow ? never : answer({})),
+    };
+    const w = desktop({ tools, engine: { platform: "darwin", foreground } });
+    await w.call("computer_observe", { app: "Notes" });
+    w.press(press("takeover"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(order.splice(0)).toEqual(["let forward", "app", "window 11 true", "keep behind"]);
+    isSlow = true;
+    w.press(press("takeover"));
+    await vi.advanceTimersByTimeAsync(900);
+    expect(order).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3200);
+    expect(order.splice(0)).toEqual(["let forward", "app", "window 11 true", "keep behind"]);
+    isSlow = false;
+    // Its app has closed it, or another app has its number now.
+    for (const now of [[other], [{ ...notes, pid: 300 }, other]]) {
+      windows = [notes, other];
+      await w.call("computer_list");
+      windows = now;
+      w.press(press("takeover"));
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(order).toEqual([]);
+    }
   });
 
   it("stay while the user has minimized them, and go when they are closed", async () => {

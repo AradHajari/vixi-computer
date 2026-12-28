@@ -7,6 +7,7 @@ private struct Request: Decodable {
     let pid: pid_t
     let windowId: CGWindowID?
     let again: Bool?
+    let only: Bool?
     let at: [Double]?
     let inspect: Bool?
     let skipTableCells: Bool?
@@ -128,7 +129,7 @@ final class Server {
       let point = CGPoint(x: at[0], y: at[1])
       peer.send(["cell": Focus.cell(pid: window.pid, window: window.windowId ?? 0, at: point)])
     } else if let window = request.bringForward {
-      KeyWindow.bringForward(window.pid, window.windowId)
+      KeyWindow.bringForward(window.pid, window.windowId, only: window.only == true)
       peer.send(["ok": true])
     } else if let app = request.keepBack {
       let id = onMain {

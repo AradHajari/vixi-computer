@@ -44,6 +44,8 @@ export type Args = Readonly<Record<string, unknown>>;
 export const SYSTEM = "vixi";
 /** How long a window may take to come to the front. */
 const RAISE_MS = 1000;
+/** How long its app may have the front for that. A minimized one takes the longest. */
+const FORWARD_MS = 3000;
 
 export const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 export const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
@@ -631,27 +633,34 @@ export class Desk {
 
   /** The user wants the window: its app, which is kept behind theirs, may come to the front and stay there. */
   async bringForward(windowId: number): Promise<void> {
+    const wanted = this.windows.knownAnywhere(windowId);
+    if (!wanted) return;
+    // Before the app may come: a listing can take long. One that fails says nothing against the window.
+    await Promise.race([this.windows.list().catch(() => undefined), pause(RAISE_MS)]);
     const window = this.windows.knownAnywhere(windowId);
-    if (!window) return;
-    const raise = () => this.system("bring_to_front", windowArgs(window));
+    if (window?.pid !== wanted.pid) return;
     const hold = await this.hooks.letForward(false).catch(() => undefined);
-    try {
-      const isMac = this.platform === "darwin";
-      if (isMac) await this.windows.list().catch(() => undefined);
-      // On Windows the driver can reset the system's last input time: only when the call that also gives the focus back fails.
-      const raised = this.platform === "win32" ? this.hooks.restore(window).catch(raise) : raise();
-      raised.catch(() => undefined);
-      if (!isMac) await raised;
-      for (const until = this.now() + RAISE_MS; this.now() < until; await pause(20))
-        if ((await this.hooks.frontmost())?.pid === window.pid) break;
-      // On a Mac the driver has the app in front at once, and the window a second later. Only it brings back a minimized one.
-      if (isMac && this.windows.known(windowId))
-        await this.hooks.restore(window).catch(() => undefined);
-      await raised;
-    } catch {
-      // It stays where it is, and the user can still click on it.
-    } finally {
-      await hold?.end().catch(() => undefined);
-    }
+    const turn = new AbortController();
+    // If it does not come, it stays where it is, and the user can still click on it.
+    const raised = this.putInFront(window, turn.signal).catch(() => undefined);
+    await Promise.race([raised, pause(FORWARD_MS)]);
+    turn.abort();
+    await hold?.end().catch(() => undefined);
+  }
+
+  private async putInFront(window: AppWindow, signal: AbortSignal): Promise<void> {
+    const raise = () => this.system("bring_to_front", windowArgs(window));
+    const front = { ...window, only: true };
+    // On Windows the driver can reset the system's last input time: only when the call that also gives the focus back fails.
+    const raised = this.platform === "win32" ? this.hooks.restore(front).catch(raise) : raise();
+    raised.catch(() => undefined);
+    const isMac = this.platform === "darwin";
+    if (!isMac) await raised;
+    for (const until = this.now() + RAISE_MS; this.now() < until; await pause(20, signal))
+      if ((await this.hooks.frontmost())?.pid === window.pid) break;
+    // On a Mac the driver has the app in front at once, and the window a second later. Only it brings back a minimized one.
+    if (isMac && !signal.aborted && this.windows.known(window.windowId))
+      await this.hooks.restore(front).catch(() => undefined);
+    await raised;
   }
 }

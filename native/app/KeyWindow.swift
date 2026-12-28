@@ -134,13 +134,14 @@ enum KeyWindow {
 
   /// Puts an app in front, with one window of it and no other, as when the user clicks on that window.
   /// When `window` is nil, prefers the app's focused window, then `fallback` (remembered across Space changes),
-  /// then its on-screen top content window.
-  static func bringForward(_ pid: pid_t, _ window: CGWindowID?, fallback: CGWindowID? = nil) {
+  /// then its on-screen top content window. With `only` it is this window or none.
+  static func bringForward(_ pid: pid_t, _ window: CGWindowID?, fallback: CGWindowID? = nil, only: Bool = false) {
     // What was on top may have been a bubble with a suggestion or a fullscreen toolbar strip. Verify ownership and normalize.
     let normalize: (CGWindowID) -> CGWindowID? = {
       SkyLight.owner(of: $0) == pid ? SkyLight.resolveContentWindow($0, pid: pid) : nil
     }
     let wanted = window.flatMap(normalize)
+    if only, wanted == nil { return }
     let remembered = fallback.flatMap(normalize)
     guard
       let window = wanted ?? SkyLight.focusedWindow(of: pid) ?? remembered ?? SkyLight.topWindow(of: pid)
