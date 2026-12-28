@@ -152,6 +152,13 @@ export function mainFirst(raw: unknown): RawWindow[] {
     );
 }
 
+/** So long after its first window, the driver may not have an app in its list of all apps yet. */
+const STARTING_MS = 10_000;
+
+const isCalled = ({ appId, name }: ComputerApp, wanted: unknown) =>
+  typeof wanted === "string" &&
+  [appId, name].some((own) => own.toLowerCase() === plainName(wanted).toLowerCase());
+
 export class WindowDirectory {
   /** Selectable windows of the last listing, blocked apps included (fullscreen toolbar strips excluded). */
   private targets = new Map<number, AppWindow>();
@@ -166,6 +173,10 @@ export class WindowDirectory {
   /** After each listing, with the windows that their apps no longer have. */
   onList: (gone: ReadonlyArray<AppWindow>) => void = () => undefined;
   readonly closings = new Closings();
+  /** All apps as the driver had them last, and the windows' processes of which that says for sure which app they are. */
+  private asked: { apps: RawApp[]; processes: ReadonlySet<string> } | undefined;
+  /** The processes that have windows, and since when. */
+  private since: ReadonlyMap<string, number> = new Map();
   private readonly read: (tool: string) => Promise<DriverResult>;
   private readonly isDarwin: boolean;
 
@@ -228,19 +239,36 @@ export class WindowDirectory {
   private listing = 0;
   private committedListing = 0;
 
-  /** Lists open windows and returns both the filtered app list and an immutable snapshot of all shown windows. */
-  async listSnapshot(): Promise<{ apps: ComputerApp[]; shown: AppWindow[] }> {
+  /**
+   * Lists open windows and returns both the filtered app list and an immutable snapshot of all shown windows. `isQuick`: which
+   * app a process is of never changes, so the driver is asked about apps, for which it looks through all that are installed,
+   * only when there is a window of a process that it has not told yet. Apps without windows, and the front one, may be old.
+   */
+  async listSnapshot(isQuick = false): Promise<{ apps: ComputerApp[]; shown: AppWindow[] }> {
     const seq = ++this.listing;
     const closings = this.closings.count;
-    const [appsResult, windowsResult] = await Promise.all([
-      this.read("list_apps"),
-      this.read("list_windows"),
-    ]);
+    const windowsResult = await this.read("list_windows");
+    // With the name: another process may have got the number of one that has ended.
+    const pids = new Map(
+      (windowsResult.data.windows as RawWindow[]).map((w) => [`${w.pid} ${w.app_name}`, w.pid]),
+    );
+    const now = performance.now();
+    const since = new Map([...pids.keys()].map((one) => [one, this.since.get(one) ?? now]));
+    this.since = since;
+    let { asked } = this;
+    const isKnown = isQuick && asked && [...pids.keys()].every((one) => asked!.processes.has(one));
+    if (!asked || !isKnown) {
+      const apps = (await this.read("list_apps")).data.apps as RawApp[];
+      const isSure = (one: string) =>
+        apps.some(({ pid }) => pid === pids.get(one)) || now - since.get(one)! > STARTING_MS;
+      asked = { apps, processes: new Set([...pids.keys()].filter(isSure)) };
+      this.asked = asked;
+    }
     const apps = new Map<
       number,
       ComputerApp & { windows: Array<ComputerApp["windows"][number]> }
     >();
-    const rawApps = (appsResult.data.apps ?? []) as RawApp[];
+    const rawApps = asked.apps;
     for (const app of rawApps) {
       if (app.running === false || !app.pid || app.pid <= 0) continue;
       const name = app.name ?? app.bundle_id ?? `pid ${app.pid}`;
@@ -297,7 +325,7 @@ export class WindowDirectory {
     // Only prevent older completions from overwriting a newer COMMITTED snapshot (a failing newer call never invalidates this one).
     if (seq >= this.committedListing) {
       this.committedListing = seq;
-      this.front = pid === undefined ? undefined : { pid, windowId };
+      if (!isKnown) this.front = pid === undefined ? undefined : { pid, windowId };
       const outOfSight = new Map<number, AppWindow>();
       for (const { window_id: id, pid } of windowsResult.data.windows as RawWindow[]) {
         if (id === undefined || targets.has(id) || stripOwners.has(id)) continue;
@@ -330,6 +358,11 @@ export class WindowDirectory {
     return (await this.listSnapshot()).apps;
   }
 
+  /** The same for those who only want to know which windows there are. */
+  async listWindows(): Promise<ComputerApp[]> {
+    return (await this.listSnapshot(true)).apps;
+  }
+
   /** What the system knows an app as, running or not, by its id, name or path. */
   async installed(wanted: string): Promise<Target> {
     const name = plainName(wanted);
@@ -358,8 +391,12 @@ export class WindowDirectory {
    * belong to the named app.
    */
   async resolve({ window_ids, ...args }: Args): Promise<Target[]> {
-    const apps = await this.list();
     const ids = Array.isArray(window_ids) ? [...new Set(window_ids as number[])] : undefined;
+    let apps = await this.listWindows();
+    const isWindowNamed = ids !== undefined || typeof args.window_id === "number";
+    // Without a window, the app may have been started or have ended meanwhile.
+    if (!isWindowNamed && !apps.find((one) => isCalled(one, args.app))?.windows.length)
+      apps = await this.list();
     const app = await this.idOf(apps, args.app);
     const wanted = ids?.map((window_id): Args => ({ window_id })) ?? [{ ...args, app }];
     return wanted.map((one) => this.match(apps, one));
@@ -368,23 +405,20 @@ export class WindowDirectory {
   /** An app may be called something else on this Mac than everywhere else: Preview is Aperçu on a French one. */
   private async idOf(apps: ReadonlyArray<ComputerApp>, app: unknown): Promise<unknown> {
     if (typeof app !== "string" || isBlockedApp({ appId: plainName(app) })) return app;
-    const name = plainName(app).toLowerCase();
-    if (apps.some((one) => [one.appId, one.name].some((own) => own.toLowerCase() === name)))
-      return app;
+    if (apps.some((one) => isCalled(one, app))) return app;
     const known = await this.installed(app).catch(() => undefined);
     return apps.some((one) => one.appId === known?.appId) ? known?.appId : app;
   }
 
   private match(apps: ReadonlyArray<ComputerApp>, args: Args): Target {
     const named = typeof args.app === "string" ? args.app : undefined;
-    const app = named && plainName(named).toLowerCase();
     const rawWindowId = typeof args.window_id === "number" ? args.window_id : undefined;
     const windowId =
       rawWindowId !== undefined ? (this.stripOwners.get(rawWindowId) ?? rawWindowId) : undefined;
-    if (app && isBlockedApp({ appId: app })) throw new Refused(blocked(named!));
+    if (named && isBlockedApp({ appId: plainName(named) })) throw new Refused(blocked(named));
     const match = apps.find(
       (a) =>
-        (!app || a.appId.toLowerCase() === app || a.name.toLowerCase() === app) &&
+        (!named || isCalled(a, named)) &&
         (windowId === undefined || a.windows.some((w) => w.windowId === windowId)),
     );
     if (!match) {

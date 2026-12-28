@@ -41,7 +41,11 @@ import { Views, type Camera } from "./views.ts";
 import { imageSize } from "./windowMemory.ts";
 import { blocked, type AppWindow } from "./windows.ts";
 
-const HEALTH_OK_TTL_MS = 60_000;
+/**
+ * How long a good report counts. A Mac's permissions can be taken away at any time. Windows has none, it is asked on each call
+ * anyway whether it is locked, and the report may take seconds there.
+ */
+const HEALTHY_MS = { darwin: 60_000, linux: 60_000, win32: 10 * 60_000 };
 /** How long a step without a visible effect gets to have one after all. */
 const LATE_MS = 250;
 
@@ -138,7 +142,7 @@ export class ComputerEngine {
     } catch (error) {
       if (signal?.aborted) throw error;
     }
-    this.healthyUntil = report.ok ? now() + HEALTH_OK_TTL_MS : 0;
+    this.healthyUntil = report.ok ? now() + HEALTHY_MS[platform] : 0;
     return { ...report, actions: setupActions(report.platform, report.missing) };
   }
 

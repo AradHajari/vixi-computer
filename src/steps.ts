@@ -325,7 +325,7 @@ class Trail {
     const { windows } = this.desk;
     const before = this.stack.at(-1);
     const app = this.top();
-    await windows.list();
+    await windows.listWindows();
     const appNow = app && this.known(app.windowId);
     // An app may keep a dialog it has closed off the screen, to show it again.
     const closed = [...this.shown].filter((id) => !this.known(id)?.isShown);

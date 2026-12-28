@@ -634,7 +634,7 @@ export class Desk {
         if (front.windowId === undefined) return verifyPointClear();
         let known = this.windows.known(front.windowId);
         if (!known) {
-          await this.windows.list().catch(() => undefined);
+          await this.windows.listWindows().catch(() => undefined);
           known = this.windows.known(front.windowId);
           const now = await this.hooks.frontmost();
           if (now?.pid !== pid || now.windowId !== front.windowId) return false;
@@ -673,7 +673,7 @@ export class Desk {
     const turn = new AbortController();
     const unwatch = this.windows.closings.watch(window, () => turn.abort());
     // Before the app may come: a listing can take long. One that fails says nothing against the window.
-    await Promise.race([this.windows.list().catch(() => undefined), pause(RAISE_MS)]);
+    await Promise.race([this.windows.listWindows().catch(() => undefined), pause(RAISE_MS)]);
     if (!turn.signal.aborted) {
       const hold = await this.hooks.letForward(false).catch(() => undefined);
       // If it does not come, it stays where it is, and the user can still click on it.
