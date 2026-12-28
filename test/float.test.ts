@@ -51,6 +51,7 @@ function daemon() {
   const shown: string[] = [];
   const isPrivate = vi.fn(() => false);
   const eraOf = vi.fn(() => "1");
+  const hasClosed = vi.fn(() => false);
   const doing = vi.fn<(threadId: string, id: string) => string | undefined>(() => undefined);
   const floats = new Floats(overlay, {
     shown: (_, id) => windows.get(id),
@@ -58,10 +59,11 @@ function daemon() {
     doing,
     isPrivate,
     eraOf,
+    hasClosed,
   });
   const press = (action: "open" | "close" | "off", view = "w", card = 1) =>
     emit({ event: "float_button", chat: "a", card, view, action });
-  return { floats, heard, press, windows, shown, doing, isPrivate, eraOf };
+  return { floats, heard, press, windows, shown, doing, isPrivate, eraOf, hasClosed };
 }
 const picture = { mime: "image/jpeg", data: "one", era: "1" } as const;
 
@@ -94,6 +96,39 @@ it("passes on no picture of a window that is no longer the agent's, and takes th
   const tab = { ...view, id: "t", kind: "tab", bounds } as const;
   expect(await floats.say({ ...state, view: tab, picture })).toEqual({ wants: true });
   expect(heard.at(-1)).toMatchObject(["a", { view: "t", kind: "tab", bounds, picture }]);
+});
+
+it("goes on with the last picture of a window that has been closed, unless the user has sent it away", async () => {
+  const { floats, heard, windows, doing, hasClosed, press } = daemon();
+  doing.mockReturnValue("Clicking Close");
+  await floats.say({ ...state, picture });
+  windows.clear();
+  hasClosed.mockReturnValue(true);
+  // The daemon knows it first, and then the server.
+  expect(await floats.say({ ...state, picture })).toEqual({ wants: true });
+  const { view: _, ...nothing } = state;
+  expect(await floats.say({ ...nothing, kept: "w", isWatched: true })).toEqual({ wants: true });
+  const { picture: __, ...message } = heard[0]![1]!;
+  expect(heard.slice(1)).toEqual([
+    ["a", { ...message, title: "Notes" }],
+    ["a", { ...message, title: "Notes", isWatched: true }],
+  ]);
+  press("close");
+  expect(await floats.say({ ...nothing, kept: "w" })).toEqual({ wants: false, isClosed: true });
+  expect(heard.at(-1)).toEqual(["a", undefined]);
+});
+
+it.each([
+  ["the user has the one before", { mustClear: true }],
+  ["the overlay has heard of another one", { view: { ...view, id: "x" } }],
+  ["it is of another reply", { card: 2 }],
+])("lets no picture stay for a window that has been closed when %s", async (_, more) => {
+  const { floats, heard, windows, hasClosed } = daemon();
+  await floats.say({ ...state, picture });
+  windows.clear();
+  hasClosed.mockReturnValue(true);
+  expect(await floats.say({ ...state, ...more })).toEqual({ wants: false });
+  expect(heard.at(-1)).toEqual(["a", undefined]);
 });
 
 it("passes on no picture of a window in which something private has been found since", async () => {
@@ -346,23 +381,29 @@ it("says what the agent is doing while the window is wanted", async () => {
   expect(said.at(-1)).not.toHaveProperty("doing");
 });
 
-it("is silent between a window that was closed and the next one", async () => {
+it("keeps what has been closed for as long as the card in the chat does, or until there is something else", async () => {
   const { start, said, end, set } = server();
   set({ answer: { wants: true } });
   start();
   await vi.advanceTimersByTimeAsync(600);
   set({ views: [], closed: ["w"] });
   await vi.advanceTimersByTimeAsync(300);
-  const { length } = said;
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(said).toHaveLength(length);
-  expect(said.every(({ view }) => view)).toBe(true);
+  let { length } = said;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(said.every(({ view, kept }) => (view ? !kept : kept === "w"))).toBe(true);
+  // The overlay forgets who is silent for 2 seconds.
+  expect(said.length - length).toBeGreaterThan(15);
+  expect(said.length - length).toBeLessThan(25);
+  ({ length } = said);
   set({ views: [{ id: "x", kind: "window", title: "Next", at: Date.now(), state: "live" }] });
   await vi.advanceTimersByTimeAsync(600);
-  expect(said[length]).toMatchObject({ view: { id: "x" }, mustClear: false });
+  expect(said.slice(length).every((now) => now.view?.id === "x" && !now.mustClear)).toBe(true);
   expect(said.slice(length).some((now) => now.picture)).toBe(true);
-  // It still says that the work is over.
   set({ views: [], closed: ["w", "x"] });
+  await vi.advanceTimersByTimeAsync(9000);
+  expect(said.at(-1)).not.toHaveProperty("kept");
+  expect(said.at(-1)).not.toHaveProperty("view");
+  // It still says that the work is over.
   end();
   await vi.advanceTimersByTimeAsync(92_000);
   expect(said.at(-1)).toMatchObject({ isOver: true });

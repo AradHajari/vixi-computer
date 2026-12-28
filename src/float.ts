@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import type { Overlay } from "./overlay.ts";
+import type { FloatMessage, Overlay } from "./overlay.ts";
 import { computerHome, ensurePrivateDir } from "./paths.ts";
 import type { Ask, Glance, Picture, PreviewSession } from "./preview/session.ts";
 import type { Views } from "./views.ts";
@@ -21,6 +21,8 @@ export interface FloatState extends Glance {
   readonly isLost: boolean;
   /** The user has what it was about before, or it is not Vixi's any more: no picture of it may stay until the next one. */
   readonly mustClear?: boolean;
+  /** The view it was about, if that has been closed and the agent may be about to open another: its picture stays so long. */
+  readonly kept?: string;
   /** What the agent is doing in the tab. Of a window the daemon knows better. */
   readonly doing?: string;
   /** A new picture of the view, once `wants` has been answered. */
@@ -56,12 +58,15 @@ export function setFloat(on: boolean): void {
 /** The daemon's side: passes on what the sessions say, except for those the user has sent away. */
 export class Floats {
   private readonly overlay: Overlay;
-  private readonly views: Pick<Views, "shown" | "show" | "doing" | "isPrivate" | "eraOf">;
+  private readonly views: Pick<
+    Views,
+    "shown" | "show" | "doing" | "isPrivate" | "eraOf" | "hasClosed"
+  >;
   /** The card of each session whose window the user has closed: it stays away until the next one. */
   private readonly closed = new Map<string, number>();
   private readonly opened = new Map<string, string>();
-  /** The sessions the overlay knows of, and whether it has a picture of theirs. */
-  private readonly told = new Map<string, boolean>();
+  /** The sessions the overlay knows of: what it heard last, and whether it has a picture of theirs. */
+  private readonly told = new Map<string, { message: FloatMessage; hasPicture: boolean }>();
 
   constructor(overlay: Overlay, views: Floats["views"]) {
     this.overlay = overlay;
@@ -83,6 +88,15 @@ export class Floats {
     const isClosed = isFloatOff() || this.closed.get(threadId) === card;
     const answer = { ...(opened ? { opened } : {}), ...(isClosed ? { isClosed } : {}) };
     const window = view?.kind === "window" ? this.views.shown(threadId, view.id) : undefined;
+    const last = this.told.get(threadId);
+    // The server may not know yet that it has been closed.
+    const kept = state.kept ?? (view && !window && this.views.hasClosed(view.id) ? view.id : "");
+    const isKept = last?.message.view === kept && last.message.card === card;
+    if (isKept && !isClosed && !state.mustClear)
+      return {
+        wants: await this.overlay.float(threadId, { ...last.message, isWatched }),
+        ...answer,
+      };
     // Meanwhile the user may have taken the window.
     const isShown = view && (view.kind === "tab" || window);
     if (isOver || isClosed || !isShown) {
@@ -98,13 +112,14 @@ export class Floats {
     const who = { from, card, hasCard, isWatched };
     const shown = isPast ? undefined : picture;
     // Also when there is another picture: the overlay may not show that one yet.
-    if ((isPrivate || state.mustClear) && this.told.get(threadId)) this.clear(threadId);
+    if ((isPrivate || state.mustClear) && last?.hasPicture) this.clear(threadId);
     // There is room for one line, and the picture shows which tab or window it is.
     const doing = window ? this.views.doing(threadId, id) : state.doing;
     const title = (!isPrivate && doing) || about.title;
-    const message = { ...who, ...about, title, view: id, isLost, pid, windowId, picture: shown };
-    this.told.set(threadId, !isPrivate && (!!shown || !!this.told.get(threadId)));
-    const wants = await this.overlay.float(threadId, message);
+    const message = { ...who, ...about, view: id, isLost, pid, windowId };
+    const hasPicture = !isPrivate && (!!shown || !!this.told.get(threadId)?.hasPicture);
+    this.told.set(threadId, { message, hasPicture });
+    const wants = await this.overlay.float(threadId, { ...message, title, picture: shown });
     return { wants, ...answer, ...(isPast ? { isPast } : {}) };
   }
 
@@ -126,6 +141,11 @@ export function floatFor(
   const viewer = randomUUID();
   let isRunning = false;
   let starts = 0;
+  /** It has been closed, and the agent may be about to open something else: the card in the chat stays for as long. */
+  const isIdle = async (id: string) => {
+    const { state, closed } = await session.look({ viewer, has: [id], ms: 0 });
+    return state === "idle" && !!closed?.includes(id);
+  };
   const run = async () => {
     let wants = false;
     let hasSaid = false;
@@ -141,19 +161,16 @@ export function floatFor(
       const look = wants ? await session.look(ask) : undefined;
       const now = await session.glance();
       if (now.isOver && !hasSaid) return;
-      // What it shows has been closed, and the agent may be about to open something else. Without news it goes by itself.
-      if (!now.isOver && !now.view && shown && session.mayKeep(shown)) {
-        await sleep(TICK_MS);
-        continue;
-      }
+      const kept = !now.view && shown && (await isIdle(shown)) ? shown : undefined;
       const isSame = look !== undefined && look.view === now.view?.id && card === now.card;
       ({ card } = now);
       const picture = isSame ? look.picture : undefined;
       const isLost = look?.state === "lost";
       const mustClear = shown !== undefined && shown !== now.view?.id && !session.mayKeep(shown);
       const doing = isSame && !isLost ? look.doing : undefined;
-      const state = { ...now, isLost, mustClear, ...(doing ? { doing } : {}) };
-      const answer = await say({ ...state, ...(picture ? { picture } : {}) });
+      const state = { ...now, isLost, mustClear, ...(kept ? { kept } : {}) };
+      const news = { ...(doing ? { doing } : {}), ...(picture ? { picture } : {}) };
+      const answer = await say({ ...state, ...news });
       hasSaid = true;
       if (answer.opened) void session.show(answer.opened).catch(() => undefined);
       // Unless the agent has started something else just now.
@@ -163,7 +180,7 @@ export function floatFor(
       if (picture && wants && !isPast) shown = now.view!.id;
       else if (mustClear) shown = undefined;
       has = wants && isSame && !isPast ? { version: look.version, seen: look.seen } : {};
-      if (!wants || isPast) await sleep(wants ? TICK_MS : REST_MS);
+      if (!wants || isPast || kept) await sleep(wants ? TICK_MS : REST_MS);
     }
   };
   return () => {

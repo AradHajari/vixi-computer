@@ -256,6 +256,11 @@ export class Views {
     if (this.closed.size > MOST_CLOSED) this.closed.delete(this.closed.values().next().value!);
   }
 
+  /** Whether its window has been closed. Not so if the user had it then, or something private was in it. */
+  hasClosed(id: string): boolean {
+    return this.closed.has(id);
+  }
+
   /** What the agent is doing in the window just now, whatever the last picture was made of. */
   doing(threadId: string, id: string): string | undefined {
     const found = this.find(threadId, id);

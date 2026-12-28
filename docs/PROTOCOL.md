@@ -113,7 +113,7 @@ The live preview lists windows on macOS and Windows. On Linux the list is empty.
 
 For when the user sees neither the chat nor the real window on macOS or Windows. While there is work, each
 MCP server sends `float` twice a second, and four times or with every picture while they are wanted:
-`{ threadId, from, card, isOver, hasCard, isWatched, isLost, mustClear?, view?, picture? }`. `from` is its own process,
+`{ threadId, from, card, isOver, hasCard, isWatched, isLost, mustClear?, kept?, view?, picture? }`. `from` is its own process,
 `hasCard` that the client can show the preview in the chat, and `isWatched` that somebody has it before
 them. `view` is the newest [view](#views) if it may be shown, with its `place` and `count` in the stack
 and, of a tab on top in its window, `bounds`: left, top, width and height on the screen.
@@ -126,8 +126,8 @@ and, of a tab on top in its window, `bounds`: left, top, width and height on the
 - `isClosed` says that the user wants no window for this card. The server rests until the next call.
 - After `isOver`, a disconnect or 2 s of silence the window goes. The daemon passes on no picture of a
   window that the session has no longer, or in which something private has been found since.
-- When the agent has closed the last view, the server is silent until there is another: if that comes
-  within those 2 s, the floating window stays.
+- `kept` is the last view if the agent has closed it, and may be about to open another. Its picture stays
+  until there is one of the next, and for 8 s at most, as in the card.
 - Its title gives way to what the agent is doing, for as long as `doing` does.
 - `doing` is what this agent does in the window, not another one. It is over at once when the user takes the window or
   something private is found in it.
