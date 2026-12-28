@@ -88,63 +88,97 @@ private func checkPicture(_ place: String) {
     seen.border && seen.green > 50 && seen.red < 50)
 }
 
-/// Looks at the window while something is done with it. No picture may be cut off, with a strip of nothing at an edge.
-private func checkWhole(_ name: String, _ act: () -> Void) {
+/// Looks at the window while something is done with it, which says whether it has happened. No picture may be cut off, with a
+/// strip of nothing at an edge.
+private func checkWhole(_ name: String, _ act: () -> Bool) {
   // Nothing at all is white in a JPEG.
   window.does("grey")
   pause(0.3)
   let looks = Looks(at: window, overlay)
   pause(0.2)
-  act()
+  let start = CACurrentMediaTime()
+  let hasHappened = act()
   let end = CACurrentMediaTime()
   pause(0.6)
   let all = looks.end()
   window.does("white")
   let cut = all.filter { isCut($0.answer) }
-  let times = all.map(\.at)
-  let gap = zip(times, times.dropFirst()).map { $1 - $0 }.max() ?? 99
-  let next = (times.first { $0 > end } ?? end + 99) - end
+  let meanwhile = all.filter { (start...end).contains($0.at) }.count
+  let next = (all.first { $0.at > end }?.at ?? end + 99) - end
   save(cut.first.flatMap { bitmap($0.answer) }?.cgImage, as: "\(name) cut off")
   // The card says that it is reconnecting after 3 s without any.
   check(
-    "\(name): \(cut.count) of \(all.count) pictures are cut off, \(Int(gap * 1000)) ms without one at most,"
-      + " and one \(Int(next * 1000)) ms after the end", all.count > 5 && cut.isEmpty && gap < 1 && next <= 0.2)
+    "\(name): \(cut.count) of \(all.count) pictures are cut off, \(meanwhile) of them are from meanwhile, \(Int(gap(all) * 1000)) ms"
+      + " without one at most, and one \(Int(next * 1000)) ms after the end",
+    hasHappened && meanwhile >= 2 && cut.isEmpty && gap(all) < 1 && next <= 0.2)
+  if !hasHappened { print("     it has not happened") }
+}
+private func gap(_ all: [(at: Double, answer: [String: Any?])]) -> Double {
+  zip(all, all.dropFirst()).map { $1.at - $0.at }.max() ?? 99
 }
 private func isCut(_ answer: [String: Any?]) -> Bool {
   guard let bitmap = bitmap(answer) else { return true }
   let (width, height) = (bitmap.pixelsWide, bitmap.pixelsHigh)
-  return [(2, height / 2), (width - 3, height / 2), (width / 3, height - 3)].contains { x, y in
+  return [(2, height / 2), (width - 3, height / 2), (width / 3, 2), (width / 3, height - 3)].contains { x, y in
     let color = bitmap.colorAt(x: x, y: y)!
     return min(color.redComponent, color.greenComponent, color.blueComponent) > 0.95
+  }
+}
+private func moveFast() {
+  let end = CACurrentMediaTime() + 2
+  var step = 0
+  while CACurrentMediaTime() < end {
+    step += 1
+    window.does("move \(100 + abs(step % 20 - 10) * 40) 200")
+    pause(0.002)
   }
 }
 
 /// While it moves, and where it is partly outside the display.
 private func checkMoved() {
   checkWhole("moved fast") {
-    let end = CACurrentMediaTime() + 2
-    var step = 0
-    while CACurrentMediaTime() < end {
-      step += 1
-      window.does("move \(100 + abs(step % 20 - 10) * 40) 200")
-      pause(0.002)
-    }
+    moveFast()
+    window.does("move 300 200")
+    return wait(0.2) { Desk.seen(window.id).frame.minX == 300 }
   }
-  let display = ui { NSScreen.screens[0].frame.width }
-  for (edge, x, y) in [("left", -300, 200), ("right", display - 600, 200), ("lower", 220, -300)] {
+  let display = ui { NSScreen.screens[0].frame.size }
+  for (edge, x, y) in [("left", -300, 200), ("right", display.width - 600, 200), ("lower", 220, -300)] {
     checkWhole("over the \(edge) edge of the display") {
       window.does("move \(x) \(y)")
-      pause(0.3)
+      pause(0.6)
+      return !CGRect(origin: .zero, size: display).contains(Desk.seen(window.id).frame)
     }
   }
+  window.does("hollow")
+  let looks = Looks(at: window, nil)
+  moveFast()
+  let all = looks.end()
+  check(
+    "moved fast, with nothing at its edges: \(all.count) pictures, \(Int(gap(all) * 1000)) ms without one at most",
+    all.count > 10 && gap(all) < 0.5)
+  window.does("white")
   window.does("move 220 200")
   pause(0.3)
 }
 
-/// A popover reaches over the window's edge. What of it is beside the window is not in the picture, and does not change it.
+/// Where the popover is in a picture, across at so many points from the top, in points.
+private func popoverPart(in answer: [String: Any?], at y: Double) -> ClosedRange<Double>? {
+  guard let bitmap = bitmap(answer)?.converting(to: .sRGB, renderingIntent: .default) else { return nil }
+  let scale = Double(bitmap.pixelsWide) / Subject.frame.width
+  let green = (0..<bitmap.pixelsWide).filter {
+    let color = bitmap.colorAt(x: $0, y: Int(y * scale))!
+    return color.greenComponent > 0.7 && color.redComponent < 0.5 && color.blueComponent < 0.5
+  }
+  return green.first.map { Double($0) / scale...Double(green.last! + 1) / scale }
+}
+
+/// What reaches over the window's edge, and what goes to another window.
 private func checkBeside() {
   let name = "a popover over the window's edge"
   let size = { (answer: [String: Any?]) in bitmap(answer).map { [$0.pixelsWide, $0.pixelsHigh] } }
+  // Its border may lie over the first points of it.
+  let isAtLeft = { (part: ClosedRange<Double>?) in part.map { $0.lowerBound < 12 && abs($0.upperBound - 100) < 4 } ?? false }
+  let isAtRight = { (part: ClosedRange<Double>?) in part.map { $0.upperBound > 888 && abs($0.lowerBound - 800) < 4 } ?? false }
   let rest = { () -> [String: Any?] in
     var answer = look(at: window, overlay)
     wait {
@@ -153,15 +187,17 @@ private func checkBeside() {
     }
     return answer
   }
+  window.does("size 900 560")
+  pause(0.3)
   let before = rest()
   window.does("reach 40")
   pause(0.1)
   let first = rest()
   save(bitmap(first)?.cgImage, as: "popover over the edge")
   check(
-    "\(name): there is a sharp picture, as large as without",
+    "\(name): there is a sharp picture, as large as without, with what of it is on the window",
     first["sharp"] as? Bool == true && size(first) != nil && size(first) == size(before)
-      && first["corner"] as? Double == before["corner"] as? Double)
+      && first["corner"] as? Double == before["corner"] as? Double && isAtLeft(popoverPart(in: first, at: 440)))
   var (last, changes) = (first["hash"] as? String, 0)
   for step in 0..<30 {
     window.does("reach \(step % 2 == 0 ? 140 : 40)")
@@ -172,7 +208,34 @@ private func checkBeside() {
   }
   // Meanwhile the bar becomes small and the cursor goes.
   check("\(name): what changes beside the window does not change the picture: \(changes) times in 30", last != nil && changes <= 5)
+
+  let looks = { (steps: [String]) -> [(at: Double, answer: [String: Any?])] in
+    let looks = Looks(at: window, overlay)
+    for step in 0..<120 {
+      window.does(steps[step % 2])
+      pause(0.03)
+    }
+    return looks.end()
+  }
+  // The picture of them all is as large as before, and the window is somewhere else in it.
+  var all = looks(["reach 40", "reach -40"])
+  var wrong = all.filter {
+    let part = popoverPart(in: $0.answer, at: 440)
+    return !isAtLeft(part) && !isAtRight(part)
+  }
+  save(wrong.first.flatMap { bitmap($0.answer) }?.cgImage, as: "popover wrong")
+  check("\(name) and then over the other one: \(wrong.count) of \(all.count) pictures show it somewhere else", all.count > 30 && wrong.isEmpty)
   window.does("popover")
+
+  window.does("cover")
+  all = looks(["lend", "return"])
+  wrong = all.filter { popoverPart(in: $0.answer, at: 120) != nil }
+  save(wrong.first.flatMap { bitmap($0.answer) }?.cgImage, as: "popover lent")
+  let kept = all.filter { popoverPart(in: $0.answer, at: 440) != nil }.count
+  check(
+    "a popover that goes to another document and back: \(wrong.count) of \(all.count) pictures show it there, \(kept) have it here",
+    all.count > 30 && wrong.isEmpty && kept > 5 && kept < all.count)
+  window.does("uncover")
   pause(0.3)
 }
 
@@ -488,10 +551,10 @@ private func checkElsewhere() {
   checkWhole("the user comes back to it") {
     window.does("front")
     // Its Space slides in, and the window with it.
-    wait { Desk.here == home && Desk.seen(window.id).drawn == place }
+    return wait { Desk.here == home && Desk.seen(window.id).drawn == place }
   }
   window.does("there")
-  wait { Desk.here == other }
+  check("the user goes there again", wait { Desk.here == other })
   pause(0.4)
 
   window.does("guest")

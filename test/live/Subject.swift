@@ -67,9 +67,23 @@ final class Subject {
       case "uncover": secret.orderOut(nil)
       case "move": window.setFrameOrigin(NSPoint(x: numbers[0], y: numbers[1]))
       case "size": window.setFrame(NSRect(x: window.frame.minX, y: window.frame.minY, width: numbers[0], height: numbers[1]), display: true)
-      // The popover reaches over the left edge. What of it is on the window stays as it is.
-      case "reach": popover.setFrame(NSRect(x: window.frame.minX - numbers[0], y: 280, width: numbers[0] + 100, height: 80), display: true)
+      // The popover reaches over the left edge, or with less than 0 over the right one. 100 points of it stay on the window.
+      case "reach":
+        let (reach, frame) = (abs(numbers[0]), window.frame)
+        let x = numbers[0] > 0 ? frame.minX - reach : frame.maxX - 100
+        popover.setFrame(NSRect(x: x, y: 280, width: reach + 100, height: 80), display: true)
       case "popover": popover.setFrame(NSRect(x: 260, y: 280, width: 200, height: 80), display: true)
+      // It goes to the other document and further up. It is there only as long as it is not this window's.
+      case "lend":
+        window.removeChildWindow(popover)
+        popover.setFrameOrigin(NSPoint(x: 260, y: 600))
+        secret.addChildWindow(popover, ordered: .above)
+      case "return":
+        secret.removeChildWindow(popover)
+        popover.setFrameOrigin(NSPoint(x: 260, y: 280))
+        window.addChildWindow(popover, ordered: .above)
+      // Nothing of it is left but the title bar.
+      case "hollow": (window.isOpaque, window.backgroundColor) = (false, .clear)
       case "minimize": window.miniaturize(nil)
       case "restore": window.deminiaturize(nil)
       case "hide": app.hide(nil)
@@ -97,8 +111,9 @@ final class Subject {
       case "front":
         app.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-      case "grey": window.backgroundColor = .init(srgbRed: 0.6, green: 0.6, blue: 0.6, alpha: 1)
-      case "white": window.backgroundColor = .white
+      // The title bar is not white then either.
+      case "grey": (window.backgroundColor, window.appearance) = (.init(srgbRed: 0.6, green: 0.6, blue: 0.6, alpha: 1), .init(named: .darkAqua))
+      case "white": (window.isOpaque, window.backgroundColor, window.appearance) = (true, .white, nil)
       case "clear": window.alphaValue = 0
       case "solid": window.alphaValue = 1
       case "space":

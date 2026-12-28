@@ -110,9 +110,9 @@ final class Overlay {
 }
 
 /// The picture of a window for the live preview.
-func look(at window: Subject, _ overlay: Overlay, hash: String? = nil, ms: Double = 0, px: Double? = nil) -> [String: Any?] {
+func look(at window: Subject, _ overlay: Overlay?, hash: String? = nil, ms: Double = 0, px: Double? = nil) -> [String: Any?] {
   Look.answer(
-    Look.Request(pid: window.pid, windowId: window.id, overlay: overlay.pid, hash: hash, sharp: false, ms: ms, px: px)
+    Look.Request(pid: window.pid, windowId: window.id, overlay: overlay?.pid, hash: hash, sharp: false, ms: ms, px: px)
   ) { false }
 }
 
@@ -123,7 +123,7 @@ final class Looks {
   private let lock = NSLock()
   private let done = DispatchSemaphore(value: 0)
 
-  init(at window: Subject, _ overlay: Overlay) {
+  init(at window: Subject, _ overlay: Overlay?) {
     Thread.detachNewThread { [self] in
       while !lock.withLock({ isOver }) {
         let answer = look(at: window, overlay, ms: 1000, px: 700)

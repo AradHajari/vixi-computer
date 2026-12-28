@@ -98,6 +98,18 @@ enum SkyLight {
     "SLSWindowQueryResultCopyWindows", as: (@convention(c) (CFTypeRef) -> Unmanaged<CFTypeRef>?).self)
   private static let advance = symbol("SLSWindowIteratorAdvance", as: (@convention(c) (CFTypeRef) -> Bool).self)
   private static let tags = symbol("SLSWindowIteratorGetTags", as: (@convention(c) (CFTypeRef) -> UInt64).self)
+  private typealias ReadFrame = @convention(c) (CFTypeRef) -> CGRect
+  private static let bounds = symbol("SLSWindowIteratorGetBounds", as: ReadFrame.self)
+  private static let screenRect = symbol("SLSWindowIteratorGetScreenRect", as: ReadFrame.self)
+
+  /// Reads something of a window, all of it at the same moment.
+  private static func read<T>(_ window: CGWindowID, _ read: (CFTypeRef) -> T) -> T? {
+    guard let mainConnection, let query, let found, let advance,
+      let result = query(mainConnection(), [window] as CFArray, 1)?.takeRetainedValue(),
+      let windows = found(result)?.takeRetainedValue(), advance(windows)
+    else { return nil }
+    return read(windows)
+  }
 
   /// What macOS says about a window, wherever it is. Nil only when there is none.
   static func info(of window: CGWindowID) -> [String: Any]? {
@@ -108,12 +120,15 @@ enum SkyLight {
   /// Open, or only minimized or hidden with its app, where macOS goes on drawing it. Otherwise the app may just have kept it.
   static func isKept(_ window: CGWindowID, pid: pid_t) -> Bool {
     if isOpen(window) || NSRunningApplication(processIdentifier: pid)?.isHidden == true { return true }
-    guard let mainConnection, let query, let found, let advance, let tags,
-      let result = query(mainConnection(), [window] as CFArray, 1)?.takeRetainedValue(),
-      let windows = found(result)?.takeRetainedValue(), advance(windows)
-    else { return false }
     let minimized: UInt64 = 0x1000_0000_0000_0000
-    return tags(windows) & minimized != 0
+    return tags.flatMap { tags in read(window) { tags($0) & minimized != 0 } } ?? false
+  }
+
+  /// Whether macOS draws a window beside its place, as it does while its Space slides in or away. One that is only moved is
+  /// drawn where it is.
+  static func isBesideItsPlace(_ window: CGWindowID) -> Bool {
+    guard let bounds, let screenRect else { return false }
+    return read(window) { abs(bounds($0).minX - screenRect($0).minX) > 1 || abs(bounds($0).minY - screenRect($0).minY) > 1 } ?? false
   }
 
   /// The windows that belong to one: its sheets, popovers and toolbars.

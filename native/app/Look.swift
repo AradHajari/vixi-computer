@@ -33,6 +33,7 @@ struct Look {
   static func answer(_ request: Request, isGone: () -> Bool) -> [String: Any?] {
     let start = CACurrentMediaTime()
     let end = start + min(request.ms, 5000) / 1000
+    var missed = 0
     while !isGone() {
       guard let info = SkyLight.info(of: request.windowId),
         info[kCGWindowOwnerPID as String] as? pid_t == request.pid
@@ -42,13 +43,15 @@ struct Look {
       }
       let now = CACurrentMediaTime()
       // One that is out may be closed, or on its way to full screen. If it does not come back, the overlay tells the daemon.
-      let shot = SkyLight.isKept(request.windowId, pid: request.pid) ? Shot(info, request) : nil
+      let isKept = SkyLight.isKept(request.windowId, pid: request.pid)
+      let shot = isKept ? Shot(request) : nil
       // Behind the lock screen there is nothing to see, and nobody to say that it may be shown. It may have come up just now.
       guard isLocked == false else { return ["locked": true] }
-      guard let shot, shot.isWhole else {
-        // Somebody who does not wait gets a picture too when one more look is all it takes.
-        if now >= (shot == nil ? end : max(end, start + resting)) { break }
-        Thread.sleep(forTimeInterval: shot == nil ? resting : moving)
+      guard let shot else {
+        // Something moved meanwhile. Somebody who does not wait gets two more looks.
+        missed += 1
+        if now >= end, !isKept || missed > 2 { break }
+        Thread.sleep(forTimeInterval: isKept ? moving : resting)
         continue
       }
       let since = lock.withLock {
@@ -79,28 +82,29 @@ struct Look {
     return [:]
   }
 
-  /// The window with what belongs to it, and nothing else: another window of the same app is not Vixi's to show.
-  private struct Shot {
+  /// The window with what belongs to it, the front one first, and where they are: all of it at one moment.
+  private struct Group {
     let title: String?
-    let hash: UInt64
-    /// In points.
-    let width: Double
-    /// It is all in the picture. When it moves meanwhile, macOS may draw it beside its place, or nobody knows where it is.
-    let isWhole: Bool
-    private let image: CGImage
-    private let bytes: CFData
+    let isHere: Bool
+    private(set) var ids: [CGWindowID] = []
+    /// All of them together, and the window.
+    private var whole: CGRect
+    let window: CGRect
 
-    init?(_ info: [String: Any], _ request: Request) {
-      let isHere = info[kCGWindowIsOnscreen as String] as? Bool == true
+    /// Nothing else is in it: another window of the same app is not Vixi's to show.
+    init?(_ request: Request) {
+      guard let info = SkyLight.info(of: request.windowId) else { return nil }
+      isHere = info[kCGWindowIsOnscreen as String] as? Bool == true
       // On a Space the user is not in there is no telling what is above it.
       let list: CGWindowListOption = isHere ? [.optionOnScreenAboveWindow, .optionIncludingWindow] : .optionAll
       let all = CGWindowListCopyWindowInfo(list, isHere ? request.windowId : 0) as? [[String: Any]] ?? []
-      // The window may be on the move. What is on it is told from where all of them are at the same moment.
-      guard let frame = Self.frame(of: request.windowId, in: all) ?? Self.frame(info) else { return nil }
+      let itself = all.first { $0[kCGWindowNumber as String] as? CGWindowID == request.windowId } ?? info
+      guard itself[kCGWindowOwnerPID as String] as? pid_t == request.pid, let window = Self.frame(itself) else { return nil }
       let attached = SkyLight.attached(to: request.windowId)
       let menu = Int(CGWindowLevelForKey(.popUpMenuWindow))
-      let layer = info[kCGWindowLayer as String] as? Int
-      var own: [CGWindowID] = []
+      let layer = itself[kCGWindowLayer as String] as? Int
+      title = itself[kCGWindowName as String] as? String
+      (self.window, whole) = (window, window)
       var panels: [CGWindowID] = []
       // Nothing says whose window a menu is on. It is the front one's: with another one of the app above, none is shown.
       var hasMenus = isHere
@@ -108,101 +112,102 @@ struct Look {
       for part in all.reversed() {
         guard let id = part[kCGWindowNumber as String] as? CGWindowID, id != request.windowId, let box = Self.frame(part)
         else { continue }
-        // What lies beside the window would only make the picture larger.
-        let isOnIt = frame.intersects(box)
         let owner = part[kCGWindowOwnerPID as String] as? pid_t
         let level = part[kCGWindowLayer as String] as? Int
-        if let owner, owner == request.overlay {
-          if part[kCGWindowName as String] as? String == "vixi:\(request.windowId)", isOnIt { panels.append(id) }
-        } else if attached.contains(id) {
-          if isOnIt { own.append(id) }
-        } else if owner == request.pid, level == layer {
-          hasMenus = false
-        } else if owner == request.pid, level == menu, hasMenus, isOnIt {
-          own.append(id)
+        let isPanel = owner != nil && owner == request.overlay
+        if isPanel {
+          guard part[kCGWindowName as String] as? String == "vixi:\(request.windowId)" else { continue }
+        } else if !attached.contains(id) {
+          guard owner == request.pid else { continue }
+          if level == layer { hasMenus = false }
+          guard level == menu, hasMenus else { continue }
         }
+        // What lies beside the window would only make the picture larger. Apps keep sheets they have closed.
+        guard window.intersects(box), isHere || SkyLight.isOpen(id) else { continue }
+        if isPanel { panels.append(id) } else { ids.append(id) }
+        whole = whole.union(box)
       }
-      if !isHere { (own, panels) = (own.filter(SkyLight.isOpen), panels.filter(SkyLight.isOpen)) }
-      // Quartz wants bare numbers, the front one first.
-      var ids = ([request.windowId] + own + panels).reversed().map { UnsafeRawPointer(bitPattern: UInt($0)) }
-      guard let windows = CFArrayCreate(nil, &ids, ids.count, nil), let before = Place(request.windowId, windows),
-        // Without bounds macOS draws the windows themselves. With them it would be a part of the screen, and nothing of a
-        // window that reaches over its edge.
-        let picture = CGImage(
-          windowListFromArrayScreenBounds: .null, windowArray: windows, imageOption: [.boundsIgnoreFraming, .bestResolution]),
-        let after = Place(request.windowId, windows)
-      else { return nil }
-      // The border follows the window a moment later. How large the picture is says where they were in it.
-      let place = before.isOf(picture) ? before : after
-      guard let image = place.window(in: picture),
-        image.width > 1, image.bitsPerPixel == 32, let bytes = image.dataProvider?.data
-      else { return nil }
-      title = info[kCGWindowName as String] as? String
-      width = place.window.width
-      self.image = image
-      self.bytes = bytes
-      hash = Self.hash(bytes, seed: UInt64(image.width) << 32 | UInt64(image.height))
-      let stands = {
-        Thread.sleep(forTimeInterval: moving)
-        return Place(request.windowId, windows) == before
-      }
-      // Of a window that slides in with its Space macOS may draw a part beside its place. Few have an empty edge at rest.
-      isWhole = place.isOf(picture) && (!Self.hasEmptyEdge(image, bytes) || stands())
+      ids = ([request.windowId] + ids + panels).reversed()
     }
 
     private static func frame(_ info: [String: Any]) -> CGRect? {
       (info[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }
     }
 
-    private static func frame(of window: CGWindowID, in all: [[String: Any]]) -> CGRect? {
-      all.first { $0[kCGWindowNumber as String] as? CGWindowID == window }.flatMap(frame)
+    /// The window's pixels in a picture of them all, if it can be one of them as they are here. A point has one, two or three
+    /// whole pixels.
+    func place(in picture: CGImage) -> CGRect? {
+      let scale = (Double(picture.width) / whole.width).rounded()
+      guard abs(whole.width * scale - Double(picture.width)) <= 1, abs(whole.height * scale - Double(picture.height)) <= 1
+      else { return nil }
+      let (left, right) = (((window.minX - whole.minX) * scale).rounded(), ((window.maxX - whole.minX) * scale).rounded())
+      let (top, bottom) = (((window.minY - whole.minY) * scale).rounded(), ((window.maxY - whole.minY) * scale).rounded())
+      return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+    }
+  }
+
+  /// There is none when something moved meanwhile, and nobody can tell what is where in it.
+  private struct Shot {
+    let title: String?
+    let hash: UInt64
+    /// In points.
+    let width: Double
+    private let image: CGImage
+    private let bytes: CFData
+
+    init?(_ request: Request) {
+      guard let before = Group(request) else { return nil }
+      // Quartz wants bare numbers.
+      var ids = before.ids.map { UnsafeRawPointer(bitPattern: UInt($0)) }
+      guard let windows = CFArrayCreate(nil, &ids, ids.count, nil),
+        // Without bounds macOS draws the windows themselves. With them it would be a part of the screen, and nothing of a
+        // window that reaches over its edge.
+        let picture = CGImage(
+          windowListFromArrayScreenBounds: .null, windowArray: windows, imageOption: [.boundsIgnoreFraming, .bestResolution]),
+        let after = Group(request)
+      else { return nil }
+      // They were as before or as after. If it can be both, it has to be the same part of the picture.
+      let places = [before, after].compactMap { $0.place(in: picture) }
+      guard let place = places.first, place == places.last, let image = Self.cut(picture, to: place),
+        image.width > 1, image.bitsPerPixel == 32, let bytes = image.dataProvider?.data
+      else { return nil }
+      // While its Space slides in, macOS may draw it somewhere else than it says, and an edge of the picture is empty.
+      if after.isHere, Self.hasEmptyEdge(image, bytes), SkyLight.isBesideItsPlace(request.windowId) { return nil }
+      title = after.title
+      width = after.window.width
+      self.image = image
+      self.bytes = bytes
+      hash = Self.hash(image, bytes)
+      // One of them may have gone to another window. macOS says so some milliseconds after it draws it there.
+      guard Group(request)?.ids == before.ids else { return nil }
     }
 
-    /// Where the window is in the picture of all that belongs to it. A sheet, a popover or a menu may reach over its edges.
-    private struct Place: Equatable {
-      let origin: CGPoint
-      let whole: CGSize
-      let window: CGRect
-
-      init?(_ window: CGWindowID, _ windows: CFArray) {
-        let all = CGWindowListCreateDescriptionFromArray(windows) as? [[String: Any]] ?? []
-        guard let place = frame(of: window, in: all) else { return nil }
-        let whole = all.compactMap(frame).reduce(place) { $0.union($1) }
-        origin = whole.origin
-        self.whole = whole.size
-        self.window = place.offsetBy(dx: -whole.minX, dy: -whole.minY)
-      }
-
-      /// A point has one, two or three whole pixels.
-      func isOf(_ picture: CGImage) -> Bool {
-        let scale = (Double(picture.width) / whole.width).rounded()
-        return abs(whole.width * scale - Double(picture.width)) <= 1 && abs(whole.height * scale - Double(picture.height)) <= 1
-      }
-
-      func window(in picture: CGImage) -> CGImage? {
-        guard window.size != whole else { return picture }
-        let scale = Double(picture.width) / whole.width
-        let at = CGPoint(x: (window.minX * scale).rounded(), y: (window.minY * scale).rounded())
-        let size = CGSize(width: (window.width * scale).rounded(), height: (window.height * scale).rounded())
-        // It gets pixels of its own: a part of an image still has the bytes of all of it.
-        guard let part = picture.cropping(to: CGRect(origin: at, size: size)),
-          let space = picture.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
-          let context = CGContext(
-            data: nil, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        else { return nil }
-        context.setBlendMode(.copy)
-        context.draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
-        return context.makeImage()
-      }
+    /// With pixels of its own: a part of an image still has the bytes of all of it.
+    private static func cut(_ picture: CGImage, to place: CGRect) -> CGImage? {
+      if place.size == CGSize(width: picture.width, height: picture.height) { return picture }
+      guard let part = picture.cropping(to: place), let space = picture.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB),
+        let context = CGContext(
+          data: nil, width: part.width, height: part.height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+          bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+      else { return nil }
+      context.setBlendMode(.copy)
+      context.draw(part, in: CGRect(x: 0, y: 0, width: part.width, height: part.height))
+      return context.makeImage()
     }
 
-    /// Whether two pictures are the same, in the time of one more look at them.
-    private static func hash(_ bytes: CFData, seed: UInt64) -> UInt64 {
+    /// Whether two pictures are the same, in the time of one more look at them. A row may have more bytes than its pixels.
+    private static func hash(_ image: CGImage, _ bytes: CFData) -> UInt64 {
+      let (length, row) = (image.width * 4, image.bytesPerRow)
       let raw = UnsafeRawPointer(CFDataGetBytePtr(bytes)!)
-      var sum = SIMD4<UInt64>(seed, 2, 3, 4)
-      for at in stride(from: 0, through: CFDataGetLength(bytes) - 32, by: 32) {
-        sum = (sum ^ raw.loadUnaligned(fromByteOffset: at, as: SIMD4<UInt64>.self)) &* 0x100_0000_01b3 &+ (sum &>> 29)
+      let blocks = length / 32 * 32
+      var sum = SIMD4<UInt64>(UInt64(image.width) << 32 | UInt64(image.height), 2, 3, 4)
+      for start in stride(from: 0, to: image.height * row, by: row) {
+        for at in stride(from: start, to: start + blocks, by: 32) {
+          sum = (sum ^ raw.loadUnaligned(fromByteOffset: at, as: SIMD4<UInt64>.self)) &* 0x100_0000_01b3 &+ (sum &>> 29)
+        }
+        var rest = SIMD4<UInt64>()
+        memcpy(&rest, raw + start + blocks, length - blocks)
+        sum = (sum ^ rest) &* 0x100_0000_01b3 &+ (sum &>> 29)
       }
       return (sum[0] ^ sum[1] &* 31) &+ (sum[2] ^ sum[3] &* 17) &* 0x9e37_79b9_7f4a_7c15
     }
