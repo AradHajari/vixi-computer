@@ -236,7 +236,9 @@ The chat shows the window an agent works in as it is, in clients with
   a handoff, a blocked or protected app, a private file and the lock screen each end the picture at
   once. While somebody looks, a window that changes is checked again and again. The checks take up a
   quarter of the time at most.
-- Capture starts only when somebody looks.
+- Capture starts only when somebody looks, and for one small picture a second after a call and again after
+  five: the last one [stays in the card](https://github.com/AradHajari/vixi-chrome/blob/main/docs/PREVIEW.md#when-the-work-is-over)
+  when the work is over.
 - The floating window on [macOS](../native/overlay/Floating.swift) and
   [Windows](../native/platform/windows-overlay/src/floating.rs) shows the same picture when the user
   sees neither the chat nor the real window. The overlay checks what is visible and

@@ -145,7 +145,11 @@ are on macOS and Windows.
   remove the picture at once.
 - **An app that opens a private file without a new title or document**, such as in a tab of an
   editor, can show it until [the next check](docs/PROTOCOL.md#views), about a second later.
-- **Vixi stores no picture**, and the agent's model does not get them. Its own screenshots are
+- **The last picture stays in the chat** when the work is over, one per card. The agent's server
+  keeps it in memory, for the last 20 cards and until the chat's agent stops. There is none of a
+  window that you had taken over or been handed, that Vixi may not show, or that somebody else had
+  by then. It is what the agent left, or in a card that was open, what that showed last.
+- **Vixi writes no picture to disk**, and the agent's model does not get them. Its own screenshots are
   separate.
 - The floating window hides when Vixi notices that the screen is shared or recorded, and asks the
   system to leave it out of captures. `node dist/cli.mjs float off` turns it off.
